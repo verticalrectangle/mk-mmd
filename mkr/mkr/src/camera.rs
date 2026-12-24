@@ -1,4 +1,4 @@
-//! A bake camera on a frame as Blender frames it (mkmmd/site/web/js/scene/shotcam.js, mkmmd/render/plan.py): the view
+//! A bake camera on a frame as Blender frames it (mkr/mk-tools/web/js/scene/shotcam.js, plan): the view
 //! takes glTF's world to Blender's camera axes (it looks down its -Z with +Y up), the projection is the lens on the sensor
 //! fitted to the picture (AUTO: the larger side), with the shift in fractions of that side. Depth is reversed ([0, 1],
 //! 1 at the near plane) for precision; the picture's row 0 is its top. With depth of field each sample looks from its

@@ -1,5 +1,5 @@
-//! slitscan (mkmmd.framefx.slitscan): each column (or row) of the picture from the frame of its own age; mkmmd.gpufx
-//! .slitscan works the ages out (mkmmd.framefx.slit_ages) and hands over the bands of columns that take one frame
+//! slitscan (framefx.slitscan): each column (or row) of the picture from the frame of its own age; gpufx
+//! .slitscan works the ages out (framefx.slit_ages) and hands over the bands of columns that take one frame
 //! (shaders/fx_slitscan.wgsl). Columns of age 0, or older than any frame there is, keep the picture.
 
 use std::sync::Arc;

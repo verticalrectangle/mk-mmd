@@ -1,6 +1,6 @@
-//! trails (mkmmd.mandala.MandalaFx._trails, blend, _box, _shifted): rainbow after-images of the figure, each copy the
+//! trails (mandala.MandalaFx._trails, blend, _box, _shifted): rainbow after-images of the figure, each copy the
 //! figure's coverage some frames before (moved, its picture too, when the trail steps) laid in its ramp colour over
-//! the box it covers, then the figure of this frame laid back on top (shaders/fx_trails.wgsl). mkmmd.gpufx.trails works
+//! the box it covers, then the figure of this frame laid back on top (shaders/fx_trails.wgsl). trails works
 //! the copies out with MandalaFx.trails_at.
 
 use std::sync::Arc;
@@ -16,7 +16,7 @@ use super::{Ctx, Decoded, Drawn, Effect, Input};
 use crate::pngio::Kind;
 
 const SRC: &str = include_str!("../shaders/fx_trails.wgsl");
-/// mkmmd.mandala._box's threshold.
+/// mandala._box's threshold.
 const BOX_CUT: f32 = 1.0 / 512.0;
 const BORDER_CONSTANT: u32 = 0;
 const BORDER_REPLICATE: u32 = 1;
@@ -34,12 +34,21 @@ pub struct Copy {
     pub shift: Option<[f64; 2]>,
 }
 
+/// The figure the copies are kept `inside` or outside of.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Keep {
+    pub figure: String,
+    pub inside: bool,
+}
+
 /// The copies oldest first, `blend` 0 over, 1 screen, 2 add, `tint` (float32), and this frame's figure layer.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Trails {
     pub copies: Vec<Copy>,
     pub blend: u32,
     pub tint: f32,
+    #[serde(default)]
+    pub keep: Option<Keep>,
     #[serde(default)]
     pub figure: Option<String>,
 }
@@ -81,6 +90,9 @@ impl Effect for Trails {
                 out.push(Input::Png(f.clone(), Kind::Picture));
             }
         }
+        if let Some(k) = &self.keep {
+            out.push(Input::Png(k.figure.clone(), Kind::Luma));
+        }
         if let Some(f) = &self.figure {
             out.push(Input::Png(f.clone(), Kind::Luma));
         }
@@ -114,6 +126,14 @@ impl Effect for Trails {
             });
             let k = cx.kernel("fx_trails", SRC, "copy");
             cx.pass(&k, &[(0, &p), (1, &out), (2, &cov), (3, &pic), (4, &b)], crate::gpu::tiles(w, h));
+        }
+        if let Some(keep) = &self.keep {
+            let fig = cx.upload(&all[at], &inputs[at]);
+            at += 1;
+            figure::unpack(cx, &fig, &cov, w, h);
+            let p = cx.uniform(&Params { w, h, mode: u32::from(keep.inside), ..Default::default() });
+            let k = cx.kernel("fx_trails", SRC, "keep");
+            cx.pass(&k, &[(0, &p), (1, &out), (2, &cov), (3, &img)], crate::gpu::tiles(w, h));
         }
         if self.figure.is_some() {
             let fig = cx.upload(&all[at], &inputs[at]);

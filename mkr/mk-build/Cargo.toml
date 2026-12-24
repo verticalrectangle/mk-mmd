@@ -1,0 +1,24 @@
+[package]
+name = "mk-build"
+description = "The build: every stage from mk.toml to the bake"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+glam.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+blake3.workspace = true
+bytemuck.workspace = true
+mk-base.workspace = true
+mk-geo.workspace = true
+mk-mat.workspace = true
+mkr-rig.workspace = true
+
+[dev-dependencies]
+flate2.workspace = true

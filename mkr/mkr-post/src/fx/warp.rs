@@ -1,5 +1,5 @@
 //! An affine warp: cv2.warpAffine(picture, m, size, INTER_LINEAR | WARP_INVERSE_MAP, border) as OpenCV 5 draws it
-//! (shaders/warp.wgsl, bit for bit). mkmmd.gpufx.zoom's punch on the hits.
+//! (shaders/warp.wgsl, bit for bit). zoom's punch on the hits.
 
 use std::sync::Arc;
 

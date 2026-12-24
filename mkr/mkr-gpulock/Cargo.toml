@@ -1,6 +1,6 @@
 [package]
 name = "mkr-gpulock"
-description = "One GPU job at a time: the lock mk-mmd's GPU jobs share (mkmmd/gpulock.py is the Python side)"
+description = "One GPU job at a time: the lock mk-mmd's GPU jobs share"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

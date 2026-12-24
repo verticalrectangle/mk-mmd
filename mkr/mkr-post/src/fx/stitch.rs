@@ -1,4 +1,4 @@
-//! stitch: the picture as counted cross-stitch on cloth (mkmmd.core.stitch; mkmmd.gpufx.stitch works out each frame's
+//! stitch: the picture as counted cross-stitch on cloth (stitch; stitch works out each frame's
 //! coverage, step, floats, slip and wash). Each cell's colour is a vote of its pixels, each drawn to its nearest floss,
 //! stitched as an X of two thread strokes over an even-weave; the cloth where the picture is its ground colour or the
 //! bare layer covers the cell; the cells stitched in a needle's order up to the coverage, the picture as it is under

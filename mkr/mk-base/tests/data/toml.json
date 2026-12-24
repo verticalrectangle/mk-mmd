@@ -1,0 +1,266 @@
+[
+[
+"",
+"{}"
+],
+[
+"a=1",
+"{\"a\": 1}"
+],
+[
+"a = 1\na = 2",
+"ERR Cannot overwrite a value (at end of document)"
+],
+[
+"[a]\n[a]",
+"ERR Cannot declare ('a',) twice (at line 2, column 3)"
+],
+[
+"[a.b]\nc=1\n[a]\nd=2",
+"{\"a\": {\"b\": {\"c\": 1}, \"d\": 2}}"
+],
+[
+"[[a]]\nx=1\n[[a]]\n[a.b]\ny=2\n[a.b]",
+"ERR Cannot declare ('a', 'b') twice (at line 6, column 5)"
+],
+[
+"a={b=1}\n[a.c]\n",
+"ERR Cannot declare ('a', 'c') twice (at line 2, column 5)"
+],
+[
+"a=[1]\n[[a]]\n",
+"ERR Cannot mutate immutable namespace ('a',) (at line 2, column 4)"
+],
+[
+"a.b=1\n[a]\n",
+"ERR Cannot declare ('a',) twice (at line 2, column 3)"
+],
+[
+"a.b.c=1\na.b.d=2\n[a.b]",
+"ERR Cannot declare ('a', 'b') twice (at line 3, column 5)"
+],
+[
+"a = {b.c=1, b.d=2}",
+"{\"a\": {\"b\": {\"c\": 1, \"d\": 2}}}"
+],
+[
+"a={b={c=1},b.d=2}",
+"ERR Cannot mutate immutable namespace ('b', 'd') (at line 1, column 17)"
+],
+[
+"a={b=1,b=2}",
+"ERR Duplicate inline table key 'b' (at line 1, column 11)"
+],
+[
+"a=[1,2",
+"ERR Unclosed array (at end of document)"
+],
+[
+"a=[1 2]",
+"ERR Unclosed array (at line 1, column 6)"
+],
+[
+"a={b=1",
+"ERR Unclosed inline table (at end of document)"
+],
+[
+"a=\"x",
+"ERR Unterminated string (at end of document)"
+],
+[
+"a=\"\\q\"",
+"ERR Unescaped '\\' in a string (at line 1, column 6)"
+],
+[
+"a=\"\\u00e9\\U0001F600\"",
+"{\"a\": \"é😀\"}"
+],
+[
+"a=\"\\ud800\"",
+"ERR Escaped character is not a Unicode scalar value (at line 1, column 10)"
+],
+[
+"a=\"\\u12\"",
+"ERR Invalid hex value (at line 1, column 6)"
+],
+[
+"a='x",
+"ERR Expected \"'\" (at end of document)"
+],
+[
+"a='''\nx''''\nb=1",
+"{\"a\": \"x'\", \"b\": 1}"
+],
+[
+"a=\"\"\"\nx\\\n   y\"\"\"\"\"",
+"{\"a\": \"xy\\\"\\\"\"}"
+],
+[
+"a=\"\"\"x\\ y\"\"\"",
+"ERR Unescaped '\\' in a string (at line 1, column 9)"
+],
+[
+"a=01",
+"ERR Expected newline or end of document after a statement (at line 1, column 4)"
+],
+[
+"a=1_000",
+"{\"a\": 1000}"
+],
+[
+"a=0x1F",
+"{\"a\": 31}"
+],
+[
+"a=0o17",
+"{\"a\": 15}"
+],
+[
+"a=0b11",
+"{\"a\": 3}"
+],
+[
+"a=1e5",
+"{\"a\": 100000.0}"
+],
+[
+"a=1.",
+"ERR Expected newline or end of document after a statement (at line 1, column 4)"
+],
+[
+"a=.5",
+"ERR Invalid value (at line 1, column 3)"
+],
+[
+"a=+1",
+"{\"a\": 1}"
+],
+[
+"a=1979-02-30",
+"ERR Invalid date or datetime (at line 1, column 3)"
+],
+[
+"a = tru",
+"ERR Invalid value (at line 1, column 5)"
+],
+[
+"a",
+"ERR Expected '=' after a key in a key/value pair (at end of document)"
+],
+[
+"=1",
+"ERR Invalid statement (at line 1, column 1)"
+],
+[
+"[a",
+"ERR Expected ']' at the end of a table declaration (at end of document)"
+],
+[
+"[a]]",
+"ERR Expected newline or end of document after a statement (at line 1, column 4)"
+],
+[
+"[[a]",
+"ERR Expected ']]' at the end of an array declaration (at line 1, column 4)"
+],
+[
+"[a] b=1",
+"ERR Expected newline or end of document after a statement (at line 1, column 5)"
+],
+[
+"a=1 b=2",
+"ERR Expected newline or end of document after a statement (at line 1, column 5)"
+],
+[
+"é=1",
+"ERR Invalid statement (at line 1, column 1)"
+],
+[
+"a=\"é\"é",
+"ERR Expected newline or end of document after a statement (at line 1, column 6)"
+],
+[
+"# \u0001",
+"ERR Found invalid character '\\x01' (at line 1, column 3)"
+],
+[
+"a=\"\u0001\"",
+"ERR Illegal character '\\x01' (at line 1, column 4)"
+],
+[
+"a.b=1\na=2",
+"ERR Cannot overwrite a value (at end of document)"
+],
+[
+"a=1\na.b=2",
+"ERR Cannot overwrite a value (at end of document)"
+],
+[
+"a=1\n[a]",
+"ERR Cannot overwrite a value (at line 2, column 3)"
+],
+[
+"[a]\nb=1\n[a.b]",
+"ERR Cannot overwrite a value (at line 3, column 5)"
+],
+[
+"[[a.b]]\n[a]\nc=1",
+"{\"a\": {\"b\": [{}], \"c\": 1}}"
+],
+[
+"[a.b]\n[[a]]",
+"ERR Cannot overwrite a value (at line 2, column 4)"
+],
+[
+"\"a b\".c=1",
+"{\"a b\": {\"c\": 1}}"
+],
+[
+"a = [ # c\n 1, # d\n 2,\n]\n",
+"{\"a\": [1, 2]}"
+],
+[
+"\r\na=1\r\n",
+"{\"a\": 1}"
+],
+[
+"a={ }",
+"{\"a\": {}}"
+],
+[
+"a={b=1,}",
+"ERR Invalid initial character for a key part (at line 1, column 8)"
+],
+[
+"[x]\na.b=1\n[x.a]\n",
+"ERR Cannot declare ('x', 'a') twice (at line 3, column 5)"
+],
+[
+"[x]\na.b=1\n[x.a.c]\n",
+"{\"x\": {\"a\": {\"b\": 1, \"c\": {}}}}"
+],
+[
+"fruit=[]\n[[fruit]]",
+"ERR Cannot mutate immutable namespace ('fruit',) (at line 2, column 8)"
+],
+[
+"a=1e",
+"ERR Expected newline or end of document after a statement (at line 1, column 4)"
+],
+[
+"a=\"\ty\"",
+"{\"a\": \"\\ty\"}"
+],
+[
+"[ a . b ]\n",
+"{\"a\": {\"b\": {}}}"
+],
+[
+"a=99999",
+"{\"a\": 99999}"
+],
+[
+"x=[[1,2],[\"a\",{b=[]}]]",
+"{\"x\": [[1, 2], [\"a\", {\"b\": []}]]}"
+]
+]

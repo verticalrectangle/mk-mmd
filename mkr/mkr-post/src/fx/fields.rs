@@ -1,4 +1,4 @@
-//! What the colour fields share (shaders/fields.wgsl; mkmmd.fields): the noise's bicubic weights and its calls, the
+//! What the colour fields share (shaders/fields.wgsl; fields): the noise's bicubic weights and its calls, the
 //! patterns' parameters, the region a masked field is kept to.
 
 use std::sync::Arc;
@@ -22,7 +22,7 @@ pub fn cubic32() -> [[f32; 4]; 32] {
     out
 }
 
-/// One call of mkmmd.fields.noise: its time slice k, seed and Catmull-Rom weights (float32), as Python works them out.
+/// One call of fields.noise: its time slice k, seed and Catmull-Rom weights (float32), as Python works them out.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable, Deserialize)]
 pub struct NoiseCall {
@@ -38,7 +38,7 @@ pub fn noise_tables(cx: &Ctx, calls: &[NoiseCall]) -> (wgpu::Buffer, wgpu::Buffe
     (cx.table("field.cubic", &cubic32()), cx.table("field.calls", calls))
 }
 
-/// A pattern as mkmmd.gpufx.fields works it out from mkmmd.fields.pattern's arguments: every constant float32 as
+/// A pattern as fields works it out from fields.pattern's arguments: every constant float32 as
 /// numpy makes it.
 #[derive(Debug, Clone, Deserialize)]
 pub struct PatternSpec {
@@ -110,7 +110,7 @@ impl PatternSpec {
 }
 
 /// The part of the picture a masked field works on (FrameFx._masked): the figure's coverage (`ground` false) or what
-/// it leaves (true), its figure layer read as mkmmd.cutfx.read_figure reads it.
+/// it leaves (true), its figure layer read as cutfx.read_figure reads it.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Region {
     pub layer: String,

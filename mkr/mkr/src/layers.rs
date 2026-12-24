@@ -1,6 +1,6 @@
-//! The layers `mk render` writes beside a frame (mkmmd.core.transition.demands; docs/design.md: Shots: Transitions and
+//! The layers `mk render` writes beside a frame (transition.demands; docs/design.md: Shots: Transitions and
 //! inserts, Glitches; Text: Screen type; Post: keep), drawn by mkr so that a frame needs no Blender. Files, relative to
-//! an output's frame folder, as Blender writes them (mkmmd/blender/transition.py, styles.py):
+//! an output's frame folder, as Blender writes them (transition, styles.py):
 //!
 //!   plate/<shot>/<f>.png  another shot seen through its own camera, lit: a frame like the cut's (same samples, motion
 //!                         blur and PNG)
@@ -19,7 +19,7 @@
 //!                         frame's screen/<f>.png (whose presence says it is there); mk post inverts the picture under
 //!                         its alpha
 //!
-//! A request (`--layers FILE`, written by mk render: mkmmd/render/mkr.py) lists the layers: {"items": {frame: [item]},
+//! A request (`--layers FILE`, written by mk render: mkr) lists the layers: {"items": {frame: [item]},
 //! "keep": {"materials": [bake material names], "frames": [...]} | null, "screen": [frames] | null}. `sort` says which
 //! of them mkr draws and why Blender must draw the others: a matte (a silhouette's figure), anything seen through a
 //! render-time look, a fisheye, what the lit bake cannot hold.
@@ -28,6 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use rayon::prelude::*;
 use glam::Vec3;
 use serde::Serialize;
 use serde_json::Value;
@@ -41,7 +42,7 @@ use crate::materials::Support;
 use crate::render::{Job, orthonormal};
 
 // ===================================================================================================== the request
-/// One layer of a frame (mkmmd.core.transition.demands): a figure's objects and a bare frame's hidden ones are the
+/// One layer of a frame (transition.demands): a figure's objects and a bare frame's hidden ones are the
 /// object names mk render resolved its patterns to on the bake (`names`). A plate, bare frame or matte seen through a
 /// render-time look names its look job per output (`look`, looks.rs); a figure seen through one has its names less what
 /// the look hides per output (`look_names`).
@@ -237,14 +238,10 @@ pub struct Verdicts {
 /// screen type of the others are Blender's, drawn with them).
 pub fn sort(bake: &Bake, support: &Support, output: &str, req: &Request, mine: &BTreeSet<i64>) -> Result<Verdicts> {
     let looks = req.looks_of(output);
-    let mut items = BTreeMap::new();
-    for (&f, list) in &req.items {
-        let mut out = Vec::with_capacity(list.len());
-        for item in list {
-            out.push(item_blocker(bake, support, output, f, item, looks)?);
-        }
-        items.insert(f, out);
-    }
+    let of = |(&f, list): (&i64, &Vec<Item>)| -> Result<_> {
+        Ok((f, list.iter().map(|item| item_blocker(bake, support, output, f, item, looks)).collect::<Result<Vec<_>>>()?))
+    };
+    let items = req.items.par_iter().map(of).collect::<Result<BTreeMap<_, _>>>()?;
     let mut keep = Sorted::default();
     if let Some(k) = &req.keep {
         for &f in k.frames.iter().filter(|f| mine.contains(f)) {
@@ -257,13 +254,15 @@ pub fn sort(bake: &Bake, support: &Support, output: &str, req: &Request, mine: &
         }
     }
     let mut screen = ScreenSorted::default();
-    for &f in req.screen.iter().filter(|f| mine.contains(f)) {
-        match screen_layer_blocker(bake, support, output, f, silhouette_frame(looks, f))? {
+    let screened: Vec<i64> = req.screen.iter().copied().filter(|f| mine.contains(f)).collect();
+    let why = |&f: &i64| screen_layer_blocker(bake, support, output, f, silhouette_frame(looks, f));
+    for (f, why) in screened.iter().zip(screened.par_iter().map(why).collect::<Result<Vec<_>>>()?) {
+        match why {
             None => {}
             Some(Ok(negative)) => {
-                screen.draw.push(f);
+                screen.draw.push(*f);
                 if negative {
-                    screen.negative.push(f);
+                    screen.negative.push(*f);
                 }
             }
             Some(Err(why)) => {

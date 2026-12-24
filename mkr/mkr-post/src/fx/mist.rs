@@ -1,10 +1,10 @@
-//! mist: a bloom (mkmmd.haze.mist, bloom, blur; HazeFx._mist): what each pixel's brightest channel has over the
+//! mist: a bloom (haze.mist, bloom, blur; HazeFx._mist): what each pixel's brightest channel has over the
 //! threshold (eased in over the knee) in its own colour, blurred at the radius and fainter at 2.5 times it, times the
 //! strength and the tint, screened or added over the picture (softened first by its diffusion: the picture blurred at
-//! half the radius, mixed in), clipped and kept to its mask (shaders/fx_mist.wgsl). Each blur is mkmmd.haze.blur's: the
+//! half the radius, mixed in), clipped and kept to its mask (shaders/fx_mist.wgsl). Each blur is haze.blur's: the
 //! picture shrunk by area to a size where the Gaussian's sigma is 4 px, blurred there with its edge repeated and
 //! enlarged back (OpenCV's INTER_AREA, Gaussian and INTER_LINEAR: fx/figure.rs), or blurred at full size where the
-//! sigma is that small. Python (mkmmd.gpufx.mist) works the numbers out.
+//! sigma is that small. Python (mist) works the numbers out.
 
 use std::sync::Arc;
 
@@ -18,7 +18,7 @@ use super::{Ctx, Decoded, Drawn, Effect, Input};
 
 const SRC: &str = concat!(include_str!("../shaders/exact.wgsl"), "\n", include_str!("../shaders/fx_mist.wgsl"));
 
-/// How mkmmd.haze.blur blurs: OpenCV's Gaussian of `sigma` px at `small` (w, h: the picture shrunk to it by area, the
+/// How haze.blur blurs: OpenCV's Gaussian of `sigma` px at `small` (w, h: the picture shrunk to it by area, the
 /// blur enlarged back), or at full size (None).
 #[derive(Debug, Clone, Deserialize)]
 pub struct Blur {
@@ -34,14 +34,14 @@ pub struct Diffuse {
     pub mix: f32,
 }
 
-/// Every number float32 as numpy rounds it in mkmmd.haze.mist.
+/// Every number float32 as numpy rounds it in haze.mist.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Mist {
     pub threshold: f32,
     /// The knee and 4 x it (None: no knee).
     #[serde(default)]
     pub knee: Option<[f32; 2]>,
-    /// mkmmd.haze's GLOW, the least brightest channel the light is divided by (1e-4), and BLOOM's near and far shares.
+    /// haze's GLOW, the least brightest channel the light is divided by (1e-4), and BLOOM's near and far shares.
     pub k: [f32; 4],
     /// The blurs at the radius and at 2.5 times it.
     pub blurs: [Blur; 2],
@@ -78,7 +78,7 @@ struct Params {
     pad: [f32; 3],
 }
 
-/// mkmmd.haze.blur of `src` (a picture or plane of the frame's size) into `dst`, as `b` says.
+/// haze.blur of `src` (a picture or plane of the frame's size) into `dst`, as `b` says.
 fn blur(cx: &mut Ctx, src: &wgpu::Buffer, dst: &wgpu::Buffer, b: &Blur) {
     let (w, h) = (cx.w, cx.h);
     match b.small {

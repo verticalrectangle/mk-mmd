@@ -57,50 +57,19 @@ struct Records {
     actions: Vec<Action>,
 }
 
-/// A record kind with a name.
-trait Named {
-    fn name(&self) -> &str;
-}
-
-macro_rules! named {
-    ($($t:ty),*) => {$(
-        impl Named for $t {
-            fn name(&self) -> &str {
-                &self.name
-            }
-        }
-    )*};
-}
-named!(Collection, Object, Armature, Mesh, ShapeKeys, CurveData, Camera, Light, World, Material, Action);
-
-/// `records` of one kind into `list`: a name it has is replaced in place, a new one appended. `kind`: the name index's
-/// kind of the list, if it has one. The records' indices in `list`.
-fn put<T: Named>(
-    list: &mut Vec<Arc<T>>,
-    records: Vec<T>,
-    what: &str,
-    kind: Option<Kind>,
-    by_name: &mut HashMap<(Kind, String), usize>,
-) -> Result<Vec<usize>> {
-    let first_new = list.len();
+/// `records` of one kind into the scene: a name it has is replaced in place, a new one appended. Their indices.
+fn put<T: Record>(sc: &mut Scene, records: Vec<T>, what: &str) -> Result<Vec<usize>> {
+    let first_new = T::list(sc).len();
     let mut at_list = Vec::with_capacity(records.len());
     for r in records {
-        let at = match kind {
-            Some(k) => by_name.get(&(k, r.name().to_string())).copied(),
-            None => list.iter().position(|x| x.name() == r.name()),
-        };
-        match at {
+        match sc.index_of::<T>(r.name()) {
             Some(i) => {
                 ensure!(i < first_new, "patch: two {what} named '{}'", r.name());
-                list[i] = Arc::new(r);
+                T::list_mut(sc)[i] = Arc::new(r);
                 at_list.push(i);
             }
             None => {
-                if let Some(k) = kind {
-                    by_name.insert((k, r.name().to_string()), list.len());
-                }
-                at_list.push(list.len());
-                list.push(Arc::new(r));
+                at_list.push(sc.add_record(r)?);
             }
         }
     }
@@ -108,7 +77,7 @@ fn put<T: Named>(
 }
 
 /// Removes record `name` from `list`; the name index is rebuilt after (indices shift).
-fn remove<T: Named>(list: &mut Vec<Arc<T>>, name: &str, what: &str) -> Result<()> {
+fn remove<T: Record>(list: &mut Vec<Arc<T>>, name: &str, what: &str) -> Result<()> {
     let i = list.iter().position(|x| x.name() == name).ok_or_else(|| anyhow!("patch: no {what} '{name}' to remove"))?;
     list.remove(i);
     Ok(())
@@ -154,22 +123,21 @@ impl Scene {
             }
         }
         if reindex {
-            sc.by_name = name_index(&sc)?;
+            sc.index_names("patch")?;
         }
         let r = p.records;
-        let b = &mut sc.by_name;
-        put(&mut sc.collections, r.collections, "collections", None, b)?;
-        put(&mut sc.objects, r.objects, "objects", Some(Kind::Object), b)?;
-        put(&mut sc.armatures, r.armatures, "armatures", Some(Kind::Armature), b)?;
-        put(&mut sc.meshes, r.meshes, "meshes", Some(Kind::Mesh), b)?;
-        put(&mut sc.shape_keys, r.shape_keys, "shape key datablocks", Some(Kind::ShapeKeys), b)?;
-        put(&mut sc.curves, r.curves, "curves", Some(Kind::Curve), b)?;
-        put(&mut sc.cameras, r.cameras, "cameras", Some(Kind::Camera), b)?;
-        put(&mut sc.lights, r.lights, "lights", Some(Kind::Light), b)?;
-        put(&mut sc.worlds, r.worlds, "worlds", None, b)?;
-        put(&mut sc.materials, r.materials, "materials", None, b)?;
+        put(&mut sc, r.collections, "collections")?;
+        put(&mut sc, r.objects, "objects")?;
+        put(&mut sc, r.armatures, "armatures")?;
+        put(&mut sc, r.meshes, "meshes")?;
+        put(&mut sc, r.shape_keys, "shape key datablocks")?;
+        put(&mut sc, r.curves, "curves")?;
+        put(&mut sc, r.cameras, "cameras")?;
+        put(&mut sc, r.lights, "lights")?;
+        put(&mut sc, r.worlds, "worlds")?;
+        put(&mut sc, r.materials, "materials")?;
         // The actions the patch gives, to check their curves below.
-        let actions = put(&mut sc.actions, r.actions, "actions", Some(Kind::Action), b)?;
+        let actions = put(&mut sc, r.actions, "actions")?;
 
         // Animation data, by owner.
         if !p.anim_removed.is_empty() {
@@ -182,7 +150,7 @@ impl Scene {
                     .ok_or_else(|| anyhow!("patch: no animation data of {owner:?} to remove"))?;
                 sc.anim.remove(i);
             }
-            sc.anim_by_owner = sc.anim.iter().enumerate().map(|(i, ad)| (ad.owner.clone(), i)).collect();
+            sc.anim_by_owner = Arc::new(sc.anim.iter().enumerate().map(|(i, ad)| (ad.owner.clone(), i)).collect());
         }
         let first_new_anim = sc.anim.len();
         let mut anims = Vec::with_capacity(p.anim.len());
@@ -194,7 +162,7 @@ impl Scene {
                     i
                 }
                 None => {
-                    sc.anim_by_owner.insert(ad.owner.clone(), sc.anim.len());
+                    Arc::make_mut(&mut sc.anim_by_owner).insert(ad.owner.clone(), sc.anim.len());
                     sc.anim.push(Arc::new(ad));
                     sc.anim.len() - 1
                 }
@@ -255,6 +223,9 @@ impl Scene {
 }
 
 fn check_ranges(fc: &FCurve, keys: &Keys) -> Result<()> {
+    if fc.own.is_some() {
+        return Ok(());
+    }
     let [start, count] = fc.keys;
     ensure!(start + count <= keys.frame.len(), "patch: F-curve '{}' keys out of range", fc.data_path);
     if let Some(e) = fc.ext {
@@ -263,22 +234,3 @@ fn check_ranges(fc: &FCurve, keys: &Keys) -> Result<()> {
     Ok(())
 }
 
-/// The name index of a scene's records (as [`Scene::read`] makes it).
-fn name_index(sc: &Scene) -> Result<HashMap<(Kind, String), usize>> {
-    let mut by_name = HashMap::new();
-    let mut index = |kind: Kind, names: &mut dyn Iterator<Item = &String>| -> Result<()> {
-        for (i, name) in names.enumerate() {
-            ensure!(by_name.insert((kind, name.clone()), i).is_none(), "patch: two {kind:?}s named '{name}'");
-        }
-        Ok(())
-    };
-    index(Kind::Object, &mut sc.objects.iter().map(|x| &x.name))?;
-    index(Kind::Armature, &mut sc.armatures.iter().map(|x| &x.name))?;
-    index(Kind::Mesh, &mut sc.meshes.iter().map(|x| &x.name))?;
-    index(Kind::ShapeKeys, &mut sc.shape_keys.iter().map(|x| &x.name))?;
-    index(Kind::Curve, &mut sc.curves.iter().map(|x| &x.name))?;
-    index(Kind::Camera, &mut sc.cameras.iter().map(|x| &x.name))?;
-    index(Kind::Light, &mut sc.lights.iter().map(|x| &x.name))?;
-    index(Kind::Action, &mut sc.actions.iter().map(|x| &x.name))?;
-    Ok(by_name)
-}

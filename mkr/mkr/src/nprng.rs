@@ -1,6 +1,6 @@
 //! NumPy's random numbers, bit for bit: `np.random.default_rng(entropy)` (SeedSequence into PCG64) and the draws the
 //! cut-out look takes from it (`uniform`, `integers(0, n)`), so the GPU cut-out (cutout.rs) cuts the paper with the
-//! scissors and the fibres mkmmd.core.cutout draws on the CPU.
+//! scissors and the fibres cutout draws on the CPU.
 
 /// SeedSequence's hash constants (numpy/random/bit_generator.pyx).
 const INIT_A: u32 = 0x43b0_d7e5;

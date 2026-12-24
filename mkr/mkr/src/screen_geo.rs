@@ -1,4 +1,4 @@
-//! Screen type as fitted geometry (bake_lit.py's docstring: SCREEN; mkmmd/core/fitgeo.py writes it and its `decode` is
+//! Screen type as fitted geometry (bake_lit.py's docstring: SCREEN; fitgeo writes it and its `decode` is
 //! the reference this follows): a word's frame rebuilt on the CPU from its geometry's prototype shapes, its islands
 //! (each a prototype through a map) and the frame's pose, handed over as `scene::by_frame_geom` hands over a frame of a
 //! frame-by-frame mesh, for the layers to upload.
@@ -289,7 +289,7 @@ mod tests {
     use serde_json::Value;
     use std::path::Path;
 
-    /// tests/fixtures/screen_geo: a synthetic word baked as fitted geometry by mkmmd/core/fitgeo.py and the frames it
+    /// tests/fixtures/screen_geo: a synthetic word baked as fitted geometry by fitgeo and the frames it
     /// was made of (`python tests/test_fitgeo.py` writes both).
     fn fixture() -> (Bake, Value) {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/screen_geo");

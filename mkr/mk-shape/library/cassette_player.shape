@@ -1,0 +1,1127 @@
+"""Bedroom tech props: a spring-arm desk lamp, a radio-cassette player and a compact cassette, for the 80s bedroom (`card =
+"library:desk_lamp"`, `"library:cassette_player"`, `"library:cassette_tape"`).
+
+All three: metres, Z up. The origin is on the support surface (the desk top) under the middle of the base ("floor_center"),
+the front is -Y (the side a person faces). Everything is named `<prop name>_<part>`, builds deterministically (no clock; the
+random picks are seeded from the instance name) and colours only by palette slot (blended in linear light, so a project can
+switch palettes; the dark tones are overlay / surface / base, never black). Materials are procedural Principled shaders for
+EEVEE Next. `[[prop]] slots` may carry options next to the palette (non-colour keys, listed per prop). Every card has the
+usual `size` (exact extent of the visible meshes), `origin`, `front`, `slots`, `use`, `colliders`, plus `bounds`
+{min, max} in the prop frame (the lamp's origin is under its base, its arms reach over one side of it) and, where the prop
+has custom properties on its root, `params` (their default values).
+
+Form. Nothing visible is a box. Small edges: every hard edge (two faces turning by 55 deg or more, convex or concave) is
+rounded by bedroom_tech_geo.soften (a bevel of 0.3-1.5 mm in one or two steps, 3.5 mm on the lamp's cross pieces; the
+new strips are smooth shaded, the flat faces stay flat); parts too thin for a bevel (tape ribbons, hub teeth, spring
+wire, pins) have no hard edges, and a frame whose back is hidden is built open. Big forms: the `form` check counts a
+part as a box when most of its surface faces along three orthogonal axes, bevelled or not, so the player's cabinet and
+the cassette's shell are moulded: real 5-12 mm fillets, domed ends, a dished underside and leaning walls, which keep
+less than 60 % of their surface within 10 deg of three axes (see the cabinet and the shell below). The blockiness audit
+(hard edges = dihedral >= 75 deg) is 0 m on the player and the cassette; on the lamp 0.06 m remain, the straight hook
+legs where each spring wire leaves its rivet.
+
+desk_lamp   an articulated spring-arm desk lamp that owns a warm spot light.
+  Pose: lower arm up and back, upper arm forward, the shade over the desk looking toward -Y, 35 deg below the horizon.
+    pivot (0, 0.012, 0.056); lower arm 0.38 m long, 12 deg back from vertical; elbow (0, 0.091, 0.428); upper arm 0.36 m,
+    3 deg below horizontal; head pivot (0, -0.269, 0.409); bulb centre (0, -0.328, 0.368). Size 0.160 x 0.512 x 0.446
+    (base diameter 0.160, height 0.446 to the elbow knob, the shade's rim 0.402 m in front of the base axis, the lower arm
+    leans 0.11 m behind it: bounds y -0.402 .. +0.110).
+  Options: `paint` = slot name (default "love"; also "iris", "pine", "gold" ...) or "#rrggbb" of the enamel; `power` = the
+    default of the custom property `power` (W).
+  Objects, a chain that can be posed by turning each part about its local X: `base` (weighted disc, felt pad, pivot boss,
+    two cheeks) > `arm_lower` (origin = base pivot, +Z along the arm: two bars, hinge barrels, steel pin, two springs) >
+    `arm_upper` (origin = elbow: forks, elbow knob, springs) > `shade` (origin = bulb centre, +Z toward the socket neck, the
+    opening toward -Z: dome with a rolled lip, enamel outside, glowing pale enamel inside, socket) > `bulb` (frosted glass,
+    emissive, casts no shadow) and `light`. Materials `paint`, `inner`, `steel`, `rubber`, `knob`, `bulb`.
+  Light: `<name>_light`, a SPOT in the shade frame at (0, 0, -0.002) (the bulb), colour of K.light(gold .75, rose .15, text
+    .10) (about 1.0, 0.59, 0.31), spot_size 75 deg, blend 0.5, soft radius 0.03 m, shadows on, energy driven as
+    `power * on`. A Blender spot shines along its local -Z, which is the shade's -Z: with the prop unrotated the beam axis is
+    (0, -0.819, -0.574) in the prop frame (35 deg below the horizon toward -Y). With the bulb 0.368 m over the desk top the
+    axis meets it 0.85 m from the base axis; the pool begins about 0.44 m from the base and runs on, fading, past 1.5 m.
+  Aiming: rotate the prop about Z. yaw 0 looks toward -Y; the beam's horizontal heading is (sin yaw, -cos yaw): yaw 90 ->
+    +X, -90 -> -X, 180 -> +Y. Keep the base about 0.15 m off a wall (the lower arm leans 0.11 m behind it).
+  Custom properties on the root: `power` (60 W, >= 0) the spot's energy at `on` = 1; `on` (1, 0..1) multiplies the spot's
+    energy, the bulb's emission (strength 7) and the glow of the shade's inside (up to 1.8), so keying `on` switches the lamp.
+  Card: use.look `shade` (centre of the opening, 0, -0.362, 0.344) and `bulb` (0, -0.328, 0.368); `lights` ["<name>_light"];
+    four hidden colliders: `col_base` cylinder R 0.080 half_h 0.0136 about the base, `col_arm_lower` / `col_arm_upper`
+    capsules R 0.030 on the arm objects (a (0,0,0), b (0,0,0.38) / (0,0,0.36) in their frames), `col_shade` sphere R 0.0675
+    on the shade. About 33k triangles.
+
+cassette_player   a compact 80s boombox: radio-cassette player, 0.340 x 0.115 x 0.155 on 5 mm feet.
+  Frame: origin = centre of the underside of the feet; size 0.346 x 0.127 x 0.160 (the domed ends reach x = +-0.172, the
+    side switches 1.5 mm further on the right, keys and knobs stand up to 7 mm off the front, the folded antenna 4 mm off
+    the back: bounds x -0.1723 .. +0.1735, y -0.065 .. +0.062); the top face is at z = 0.160.
+  Options: `label` = the colour (slot name or hex) of the label of the cassette in the bay (default "iris").
+  Cabinet (bedroom_tech_cabinet): a closed quad mesh swept along X from the side section (y, z): flat front (y = -0.0575, z
+    0.017 - 0.152), flat top (z = 0.160, y -0.0495 .. +0.0455) and vertical upper back (y = +0.0575, z >= 0.085), fillets of
+    8 mm (front-top) and 12 mm (top-back, front-bottom, back-bottom), a lower back that leans 16 mm in (13 deg) below z =
+    0.085, an underside dished 6 mm in the middle (quartic: horizontal where it meets the fillets), and ends that run out
+    in 5 mm quarter-round rims into a 4 mm parabolic dome (flat sides at x = +-0.168, the domes reach +-0.172). Every arc is
+    sampled with an ease (short segments next to the flat faces), long straight edges are cut every 20 mm so the domes
+    bend smoothly. The bay (a pocket 121 x 75 mm, 22 mm deep, walls leaning 12 deg) and the handle recess (240 x 22.5 mm, 4.5
+    mm deep, walls leaning 15 deg) are cut into the flat front and top.
+  Front, in the front plane y = -0.0575 (x to the right, z up): two speakers (centres x = +-0.1145, z = 0.0845: bezel radius
+    0.0455, cloth radius 0.0405 with six concentric ribs and a centre dome); between them a control column of three dark
+    plates 0.134 wide with 1 mm seams: the dial row (z 0.130 - 0.153: the dial window x -0.0605 .. 0.0175 in a chamfered
+    bezel, a backlit gold scale with ticks and a red pointer, a level meter of two columns of six segments at x 0.0325 /
+    0.0405, an LED at x 0.0555), the cassette door (z 0.049 - 0.129: a countersunk frame round a clear window x +-0.0585, z
+    0.0537 - 0.1245, two hinge knuckles at its foot, a cassette with two white six-tooth hubs and brown tape standing in
+    the pocket behind it) and the key row (z 0.015 - 0.048: five chunky keys at x -0.0551 + 0.0176 k, rec love, play pine,
+    rew and ff iris, stop gold, with their symbols, then three small knobs at x 0.0345 / 0.0455 / 0.0565 with scale dots).
+    Two thin accent stripes (pine, love) run along the foot of the front at z 0.0195 / 0.0221, behind the key plate.
+    Body: silver-grey satin plastic (subtle / text / hl_high), dark trim (overlay / surface), cloth overlay / muted, rubber
+    feet (four, at x +-0.145, y -0.035 / +0.018, standing 9.4 mm tall with their tops inside the dished underside). Sides
+    (built on the end planes and carried onto the domes): a seam, on the right a headphone socket and three slide switches,
+    on the left vent slots. Back: vents on the vertical part, the battery door, rating label and DC socket on the leaning
+    part, a telescopic antenna folded along the back at z 0.1385 with its rounded hinge bar at the right. Top: a handle
+    folded flat in the recess, flush with the top face.
+  Objects: `body` (one mesh: shell, plates, keys, knobs, bezels, details), `grilles`, `glass` (door window and dial glass,
+    clear, casts no shadow), `glow` (dial scale, ticks, LED, meter: emissive), `hinges`, `feet`, `antenna`, `cassette`
+    (opaque parts of the cassette) and `cassette_shell` (its smoky translucent shell, no shadow), the hidden collider
+    `col_body`. Materials `plastic`, `cloth`, `metal`, `rubber`, `glass`, `glow` and the cassette's `cass_*`.
+  Custom property on the root: `glow` (1, 0..1): scales the emission of the dial (strength 0.9 at 1, brightest in the middle
+    of the strip), the LED (strength 1.4) and the lit meter segments (0.9) through drivers; unlit segments keep 5 %.
+  Card: use.look `dial` (-0.0215, -0.060, 0.1415) and `bay` (0, -0.0595, 0.0891); use.surface `dial` (centre (-0.0215, -0.0597,
+    0.143), normal [0, -1, 0], up [0, 0, 1], size [0.072, 0.007]: the part of the strip above its tick marks, for text);
+    use.rest `top` (plane, centre (0, 0, 0.160), normal +Z, size [0.30, 0.09]); one hidden box collider `col_body`
+    (0.340 x 0.115 x 0.160, rnd 0.006). About 24k triangles.
+
+cassette_tape   a compact cassette lying on the desk, 0.100 x 0.0635 x 0.0125.
+  Frame: origin = centre of the underside, the long side along X, the label side up (+Z), the tape openings on the -Y edge.
+  Options: `label` = the label colour: a slot name (love, gold, foam, iris, rose, pine ...) or "#rrggbb". Without it the
+    colour is picked from (love, gold, foam, iris, rose, pine) by the instance name (bedroom_tech_maths.label_index: an md5
+    of the name without its trailing number, plus that number): tape1 ... tape6 get six different colours, any name always
+    gets the same one. The stripes and tabs use the colour's partner accent (love-pine, gold-love, foam-iris, iris-gold,
+    rose-foam, pine-gold), the paper and ink come from text and pine / base.
+  Objects: `shell` (smoky translucent overlay / hl_med plastic with a clear window; casts no shadow so the inside is lit
+    through it) and `body` (the label: a pastel ground, dark / light / accent stripes, two tabs, a paper writing field with
+    ruled lines and two lines of handwriting-like scribble that differ per instance, no text; two white hubs with six teeth
+    and brown tape on them, rollers, the run of tape and the openings on the near edge, three screws). Materials `shell`,
+    `window`, `label`, `hub`, `tape`, `dark`, `steel`. The shell is moulded, not a box: 3.5 mm top and 2.5 mm bottom
+    fillets, side walls leaning 13 deg (the base is 3.9 mm narrower per side than the top of the wall), plan corners of 4.5
+    mm, and a window hole whose wall tapers 14 deg; its size stays 0.100 x 0.0635 x 0.0125 (0.01245 to the label's ink).
+  Card: use.rest `top` (plane, centre (0, 0, 0.0125), normal +Z, size [0.1, 0.0635]: tapes can be stacked), use.look `label`
+    (0, 0.0161, 0.0125); no colliders; the extra key `label` is the colour spec used. About 2.7k triangles."""
+import math
+
+import numpy as np
+
+VC = "vc"                                   # name of the per-corner colour layer
+
+
+def Frame(o, u, v, d):
+    """origin `o`, plane axes `u`, `v` and outward depth axis `d` (unit vectors)."""
+    self = record()
+
+    def pt(u, v, d=0.0):
+        return self.o + self.u * u + self.v * v + self.d * d
+
+    self.pt = pt
+    self.o, self.u, self.v, self.d = geo.vec(o), geo.vec(u), geo.vec(v), geo.vec(d)
+    return self
+
+
+def front_frame(y, z=0.0):
+    """Frame of a face looking toward -Y: u = +X (right), v = +Z (up), depth outward = -Y."""
+    return Frame((0.0, y, z), (1, 0, 0), (0, 0, 1), (0, -1, 0))
+
+
+def top_frame(z, y=0.0):
+    """Frame of a face looking up: u = +X, v = +Y, depth = +Z."""
+    return Frame((0.0, y, z), (1, 0, 0), (0, 1, 0), (0, 0, 1))
+
+
+def back_frame(y, z=0.0):
+    """Frame of a face looking toward +Y: u = -X (so it is right-handed), v = +Z, depth = +Y."""
+    return Frame((0.0, y, z), (-1, 0, 0), (0, 0, 1), (0, 1, 0))
+
+
+# ================================================================= outlines
+def rrect(cx, cy, w, h, r, n=5):
+    """Counter-clockwise outline of a rounded rectangle, 4 * (n + 1) points: corner arcs bottom-right, top-right,
+    top-left, bottom-left, n + 1 points each. -> [(u, v)]. The radius is limited to what fits."""
+    hw, hh = w / 2.0, h / 2.0
+    r = max(min(r, hw - 1e-6, hh - 1e-6), 1e-5)
+    pts = []
+    for ccx, ccy, a0 in ((cx + hw - r, cy - hh + r, -90.0), (cx + hw - r, cy + hh - r, 0.0),
+                         (cx - hw + r, cy + hh - r, 90.0), (cx - hw + r, cy - hh + r, 180.0)):
+        for k in range(n + 1):
+            a = math.radians(a0 + 90.0 * k / n)
+            pts.append((ccx + r * math.cos(a), ccy + r * math.sin(a)))
+    return pts
+
+
+def circle(cx, cy, r, n=24):
+    return [(cx + r * math.cos(2 * math.pi * i / n), cy + r * math.sin(2 * math.pi * i / n)) for i in range(n)]
+
+
+# ================================================================= faces
+def make_face(bm, verts, want=None, mat=0, smooth=False, col=None):
+    """A face on `verts`, flipped to look along `want` (a vector, or a callable of the face centre -> vector). None for
+    a degenerate or duplicate face. `col` paints its corners."""
+    if len(set(verts)) < len(verts):
+        return None
+    if callable(want):
+        want = want(bm.centre(verts))
+    return bm.face(verts, mat, smooth, facing=want, **({} if col is None else {VC: col}))
+
+
+def bridge(bm, A, B, want=None, mat=0, smooth=False, col=None, close=True):
+    """Quads between two loops of equal length (the loops may be closed or open)."""
+    n = len(A)
+    out = []
+    for i in range(n if close else n - 1):
+        j = (i + 1) % n
+        out.append(make_face(bm, (A[i], A[j], B[j], B[i]), want, mat, smooth, col))
+    return out
+
+
+def loop_at(bm, fr, pts, d):
+    return [bm.vert(fr.pt(x, y, d)) for x, y in pts]
+
+
+# ================================================================= slab
+def slab(bm, fr, cx, cy, w, h, r, d0, d1, lip=0.0, n=5, ln=4, mat=0, col=None, base=False, lip_mat=None, lip0=0.0,
+         ln0=3):
+    """A rounded-rectangle block (a convex solid) from depth d0 to d1 in the plane of `fr`: centre (cx, cy), size w x h,
+    corner radius r. The outer edge at d1 is rounded with a fillet of radius `lip` (ln steps), the edge at d0 with one of
+    radius `lip0` (ln0 steps). Flat faces are flat shaded, fillets smooth. `base` adds the cap at d0 (leave it off for a
+    block standing on a face). Returns the front face."""
+    lm = mat if lip_mat is None else lip_mat
+    ctr = fr.pt(cx, cy, 0.5 * (d0 + d1))
+
+    def outward(c):
+        return c - ctr
+
+    def ring(inset, d):
+        return loop_at(bm, fr, rrect(cx, cy, w - 2 * inset, h - 2 * inset, max(r - inset, 1e-4), n), d)
+
+    prof = []                                                    # (inset, depth, smooth face leading to this ring)
+    if lip0 > 0.0:
+        prof.append((lip0, d0, False))
+        for k in range(1, ln0 + 1):
+            ps = 0.5 * math.pi * k / ln0
+            prof.append((lip0 * (1.0 - math.sin(ps)), d0 + lip0 * (1.0 - math.cos(ps)), True))
+    else:
+        prof.append((0.0, d0, False))
+    if lip > 0.0:
+        prof.append((0.0, d1 - lip, False))
+        for k in range(1, ln + 1):
+            ph = 0.5 * math.pi * k / ln
+            prof.append((lip * (1.0 - math.cos(ph)), d1 - lip + lip * math.sin(ph), True))
+    else:
+        prof.append((0.0, d1, False))
+    prev = ring(prof[0][0], prof[0][1])
+    if base:
+        make_face(bm, prev, outward, mat, False, col)
+    for inset, d, sm in prof[1:]:
+        cur = ring(inset, d)
+        bridge(bm, prev, cur, outward, lm if sm else mat, sm, col)
+        prev = cur
+    return make_face(bm, prev, outward, mat, False, col)
+
+
+def frame_ring(bm, fr, outer, inner, d_base, d_top, d_in, lip=0.0, n=5, ln=3, mat=0, col=None, inner_mat=None, lip0=0.0,
+               ln0=3, draft=0.0, in_shrink=0.0, closed=True):
+    """A window frame (an annulus solid): outer outline `outer` = (cx, cy, w, h, r) rises from d_base to d_top, the flat top
+    runs to the opening `inner` = (cx, cy, w, h, r), whose wall goes down to depth d_in (may be below d_base: a deep bezel);
+    the underside closes the ring unless `closed` is False (a frame whose back is hidden: no hard edge there). The outer top
+    edge has a fillet `lip` (ln steps), the outer bottom edge one of `lip0` (ln0 steps); `draft` leans the outer wall: it is
+    `draft` m inset at the bottom of the wall, full size at its top. `in_shrink` moves the lower edge of the opening wall in
+    by that much per side (negative: out), so the wall is not vertical. Returns the top faces."""
+    im = mat if inner_mat is None else inner_mat
+    ocx, ocy, ow, oh, orr = outer
+    icx, icy, iw, ih, irr = inner
+    c_out = fr.pt(ocx, ocy, 0.0)
+    c_in = fr.pt(icx, icy, 0.0)
+
+    def o_out(c):
+        v = c - c_out
+        return v - fr.d * v.dot(fr.d)
+
+    def o_in(c):
+        v = c_in - c
+        return v - fr.d * v.dot(fr.d)
+
+    def oring(inset, d):
+        return loop_at(bm, fr, rrect(ocx, ocy, ow - 2 * inset, oh - 2 * inset, max(orr - inset, 1e-4), n), d)
+
+    def iring(d, shrink=0.0):
+        return loop_at(bm, fr, rrect(icx, icy, iw - 2 * shrink, ih - 2 * shrink, max(irr - shrink, 1e-4), n), d)
+
+    prof = []                                          # (inset, depth, smooth, side) of the outer rings; side +1 top, -1 bottom
+    if lip0 > 0.0:
+        prof.append((draft + lip0, d_base, False, -1))
+        for k in range(1, ln0 + 1):
+            ps = 0.5 * math.pi * k / ln0
+            prof.append((draft + lip0 * (1.0 - math.sin(ps)), d_base + lip0 * (1.0 - math.cos(ps)), True, -1))
+    else:
+        prof.append((draft, d_base, False, -1))
+    prof.append((0.0, d_top - lip, False, 0))
+    if lip > 0.0:
+        for k in range(1, ln + 1):
+            ph = 0.5 * math.pi * k / ln
+            prof.append((lip * (1.0 - math.cos(ph)), d_top - lip + lip * math.sin(ph), True, 1))
+    base = oring(*prof[0][:2])
+    prev = base
+    for inset, d, sm, side in prof[1:]:
+        cur = oring(inset, d)
+        bridge(bm, prev, cur, (lambda c, s=side: o_out(c) + fr.d * s) if sm else o_out, mat, sm, col)
+        prev = cur
+    top_in = iring(d_top)
+    tops = bridge(bm, prev, top_in, fr.d, mat, False, col)
+    bot_in = iring(d_in, in_shrink)
+    bridge(bm, top_in, bot_in, o_in, im, False, col)
+    if closed:
+        bridge(bm, bot_in, base, -fr.d, mat, False, col)
+    return tops
+
+
+def flat_quad(bm, fr, cx, cy, w, h, d, mat=0, col=None, r=0.0, n=3):
+    """A flat rectangle (rounded when r > 0) facing +d at depth d: an n-gon face."""
+    pts = rrect(cx, cy, w, h, r, n) if r > 0 else [(cx + w / 2, cy - h / 2), (cx + w / 2, cy + h / 2),
+                                                   (cx - w / 2, cy + h / 2), (cx - w / 2, cy - h / 2)]
+    return make_face(bm, loop_at(bm, fr, pts, d), fr.d, mat, False, col)
+
+
+def flat_poly(bm, fr, pts, d, mat=0, col=None):
+    """A flat polygon (convex or not too concave: one n-gon) given counter-clockwise or not, facing +d."""
+    return make_face(bm, loop_at(bm, fr, pts, d), fr.d, mat, False, col)
+
+
+def flat_disc(bm, fr, cx, cy, r, d, n=24, mat=0, col=None):
+    return make_face(bm, loop_at(bm, fr, circle(cx, cy, r, n), d), fr.d, mat, False, col)
+
+
+def ribbon(bm, fr, pts, width, d, mat=0, col=None):
+    """A flat strip of constant width along the 2D polyline `pts` at depth d, facing +d (a pen stroke)."""
+    n = len(pts)
+    left, right = [], []
+    for i in range(n):
+        a = pts[max(i - 1, 0)]
+        b = pts[min(i + 1, n - 1)]
+        tx, ty = b[0] - a[0], b[1] - a[1]
+        ln = math.hypot(tx, ty) or 1.0
+        nx, ny = -ty / ln * width / 2, tx / ln * width / 2
+        left.append(bm.vert(fr.pt(pts[i][0] + nx, pts[i][1] + ny, d)))
+        right.append(bm.vert(fr.pt(pts[i][0] - nx, pts[i][1] - ny, d)))
+    out = []
+    for i in range(n - 1):
+        out.append(make_face(bm, (right[i], right[i + 1], left[i + 1], left[i]), fr.d, mat, False, col))
+    return out
+
+
+# ================================================================= pockets
+def coplanar_faces(bm, point, normal, tol=1e-6):
+    """The numbers of the faces lying in the plane through `point` with unit `normal` and facing along it."""
+    faces = bm.faces
+    return [int(f) for f in np.flatnonzero(bm.normals @ normal > 0.9999) if abs((bm.centre(faces[f]) - point).dot(normal)) < tol]
+
+
+def pocket(bm, fr, rect, depth, mat=0, col=None, floor_mat=None, d_plane=0.0, draft_deg=0.0):
+    """Cut a rectangular pocket into the flat face of `bm` that lies in the plane `d = d_plane` of `fr` and contains
+    `rect` = (u0, u1, v0, v1): the face is split along the rectangle, the rectangle region is pushed `depth` deeper
+    (against fr.d) and its floor drawn in by depth * tan(draft_deg) on every side, so the walls lean; walls get material
+    `mat`, the floor `floor_mat`. The mesh must be a closed solid (the pocket walls take their orientation from it)."""
+    u0, u1, v0, v1 = rect
+    plane_pt = fr.pt(0.0, 0.0, d_plane)
+    for co, no in ((fr.pt(u0, 0, d_plane), fr.u), (fr.pt(u1, 0, d_plane), fr.u),
+                   (fr.pt(0, v0, d_plane), fr.v), (fr.pt(0, v1, d_plane), fr.v)):
+        bm.bisect(co, no, coplanar_faces(bm, plane_pt, fr.d))
+    faces, V = bm.faces, bm.V
+    inside = []
+    for f in coplanar_faces(bm, plane_pt, fr.d):
+        c = bm.centre(faces[f]) - plane_pt
+        if u0 - 1e-6 <= c.dot(fr.u) <= u1 + 1e-6 and v0 - 1e-6 <= c.dot(fr.v) <= v1 + 1e-6:
+            inside.append(f)
+    rings = [faces[f] for f in inside]
+    twin = {}                                    # each vertex of the region: the floor's
+    for ring in rings:
+        for v in ring:
+            if v not in twin:
+                twin[v] = bm.vert(V[v])
+    paint = {} if col is None else {VC: col}
+    for ring in rings:
+        bm.face([twin[v] for v in ring], mat if floor_mat is None else floor_mat, **paint)
+    edges = [(ring[i], ring[(i + 1) % len(ring)]) for ring in rings for i in range(len(ring))]
+    known = set(edges)
+    for a, b in edges:
+        if (b, a) not in known:                  # an edge the region ends on: a wall down from it
+            bm.face((b, a, twin[a], twin[b]), mat, **paint)
+    V = bm.V
+    t = depth * math.tan(math.radians(draft_deg))
+    uc, vc, hu, hv = 0.5 * (u0 + u1), 0.5 * (v0 + v1), 0.5 * (u1 - u0), 0.5 * (v1 - v0)
+    for v in twin.values():
+        p = V[v] - fr.d * depth
+        rel = p - plane_pt
+        du, dv = rel.dot(fr.u) - uc, rel.dot(fr.v) - vc
+        V[v] = p - fr.u * (du * t / hu) - fr.v * (dv * t / hv)
+    bm.V = V
+    bm.delete_faces(inside)
+    bm.recalc_face_normals()
+
+
+def from_arrays(bm, V, Q, T, col=None, mat=0, smooth=True):
+    """Append the numpy mesh (V (n, 3), quads Q (m, 4), triangles T (k, 3)) to `bm`: faces smooth shaded when `smooth`, material
+    `mat`, corner colour `col`."""
+    verts = [bm.vert(p) for p in V]
+    paint = {} if col is None else {VC: col}
+    for ids in Q.tolist() + T.tolist():
+        if len(set(ids)) == len(ids):
+            bm.face([verts[i] for i in ids], mat, smooth, **paint)
+
+
+def conform(bm, fn):
+    """Move every vertex of `bm` by fn(co) -> vector (a displacement): a small detail built on a plane takes the shape of
+    the curved surface it sits on."""
+    bm.V = np.array([v + fn(v) for v in bm.V])
+
+
+# ================================================================= placing round parts
+def put(dst, src, loc=(0, 0, 0), rot=None, scale=1.0):
+    """Append the polygons `src` to `dst` transformed by rotation (a matrix, default none), uniform scale and `loc`; colour
+    layers are kept."""
+    geo.bm_append(dst, src, geo.translation(loc) @ (rot if rot is not None else np.eye(4)) @ geo.scaling(scale))
+
+
+def rot_z_to(direction):
+    """The rotation (a 4x4 matrix) taking +Z onto `direction`."""
+    return geo.turn_between((0, 0, 1), direction)
+
+
+def paint_all(bm, col):
+    """Give every corner of every face the colour `col`."""
+    bm.layer(VC, col, "corner")
+
+
+def soften(bm, width, segments=2, angle=55.0, smooth=True):
+    """Round the hard edges of the solids in `bm`: every edge shared by two faces whose normals differ by `angle` degrees or
+    more (convex or concave) is beveled `width` m wide in `segments` steps (clamped so neighbouring bevels never overlap); the
+    new faces are smooth shaded, the flat faces stay flat. Returns the number of edges beveled."""
+    # the roundings are of material 0 whatever they round, as Blender's operator leaves them
+    return bm.bevel(width, segments, angle=angle, clamp=True, smooth=smooth, mat=0)
+
+
+def seed_of(name):
+    """Stable 32-bit seed from a name (for random.Random)."""
+    return md5(name)[1]
+
+
+def ticks(n, span):
+    """n tick positions across a dial of width `span` centred on 0 -> [(x, kind)], kind 2 every 10th, 1 every 5th."""
+    out = []
+    for i in range(n):
+        k = 2 if i % 10 == 0 else 1 if i % 5 == 0 else 0
+        out.append((-span / 2.0 + span * i / (n - 1), k))
+    return out
+
+
+def rib_radii(r_in, r_out, n):
+    """n radii evenly spread over a grille from r_in to r_out (inclusive)."""
+    return [r_in + (r_out - r_in) * i / (n - 1) for i in range(n)]
+
+
+# ================================================================= handwriting-like scribble
+def scribble(rng, width, height, lines=2, size=0.0030, step=0.0005):
+    """Strokes that look like a line or two of cursive handwriting without being text: words of looped, wavy curves
+    on baselines. Returns a list of polylines [(x, y), ...] inside [0, width] x [0, height] (metres, y up). `size`
+    is the x-height; the strokes lean right and loop on the ascenders."""
+    out = []
+    pitch = height / max(lines, 1)
+    for ln in range(lines):
+        base = pitch * (ln + 0.28)
+        x = rng.uniform(0.0, 0.08) * width
+        limit = width * (0.97 if ln == 0 else rng.uniform(0.55, 0.9))      # the last line stops short
+        while x < limit - 0.012:
+            n_letters = rng.randint(3, 8)
+            wlen = min(n_letters * size * rng.uniform(0.85, 1.15), limit - x)
+            if wlen < 0.006:
+                break
+            pts = []
+            steps = max(int(wlen / step), 8)
+            om = 2.0 * math.pi * n_letters / wlen                 # loops per metre
+            ph = rng.uniform(0.0, 2.0 * math.pi)
+            asc = [rng.random() < 0.28 for _ in range(n_letters + 1)]
+            for i in range(steps + 1):
+                s = i / steps
+                xx = x + wlen * s
+                k = min(int(s * n_letters), n_letters)
+                loop = size * 0.30 * math.cos(om * wlen * s + ph)           # backward loop of the stroke: x wiggle
+                yy = base + size * (0.5 + 0.5 * math.sin(om * wlen * s + ph + 1.1)) * (1.9 if asc[k] else 1.0)
+                pts.append((min(max(xx + loop, 0.0), width), min(max(yy, 0.0), height)))
+            out.append(pts)
+            x += wlen + size * rng.uniform(1.2, 2.2)                # a space
+    return out
+
+
+def new_rng(name, salt=""):
+    return random.Random(seed_of(name + salt))
+
+
+W, D, T = 0.100, 0.0635, 0.0125            # the cassette (x, y, z); the label's ink is the top
+ZS = T - 0.00025                            # top face of the shell (decals stand on it, up to T)
+CORNER = 0.0045                             # plan corner radius of the shell
+LIP_TOP, LIP_BOT, DRAFT = 0.0035, 0.0025, 0.0016    # edge fillets of the shell (top, bottom) and the lean of its side walls
+LABEL = (-0.046, 0.046, 0.0030, 0.0292)     # label sticker rectangle on the top face: x0, x1, y0, y1
+WINDOW = (-0.0265, 0.0265, -0.0185, 0.0005)         # clear window below the label
+HUB_X, HUB_Y = 0.0210, -0.0090              # hub centres (+-HUB_X, HUB_Y)
+HUB_R, HUB_HOLE = 0.0056, 0.0031            # hub outer radius and the radius of its toothed bore
+PACK_L, PACK_R = 0.0132, 0.0104             # radius of the tape wound on the left and right hub
+ROLLER_X, ROLLER_Y, ROLLER_R = 0.0300, -0.0268, 0.0033
+TAPE_Y = -0.0299                            # the exposed run of tape along the front edge
+ACCENT_PAIR = {"love": "pine", "gold": "love", "foam": "iris", "iris": "gold", "rose": "foam", "pine": "gold"}
+
+
+def accent(K, spec):
+    """(rgba, slot name or None) of a label colour spec: a palette slot name, or a '#rrggbb' value."""
+    if isinstance(spec, str) and spec.startswith("#"):
+        return (*kit.linear(spec), 1.0), None
+    return K.slot(spec), spec
+
+
+def bedroom_tech_tape_colours(K, spec):
+    """The colours of one cassette: shell smoke, label ground / dark stripe / light stripe / second accent / paper /
+    ink / rules, hub white, tape brown, floor. `spec`: the label colour (see label_spec)."""
+    a, slot = accent(K, spec)
+    other = K.slot(ACCENT_PAIR.get(slot, "gold"))
+    paper = K.blend(text=.9, rose=.1)
+    dark = kit.mix(a, K.slot("base"), 0.72)
+    return record(
+        smoke=K.blend(overlay=.55, hl_med=.45), glass=K.blend(hl_high=.6, text=.4),
+        ground=kit.mix(a, K.slot("text"), 0.20), dark=dark, light=K.blend(text=.9, gold=.1), second=other,
+        paper=paper, ink=K.blend(pine=.30, base=.70), rule=kit.mix(paper, K.slot("subtle"), 0.55),
+        hub=K.blend(text=.9, gold=.05, rose=.05), tape=K.blend(k=.55, base=.80, gold=.12, rose=.08),
+        floor=K.blend(surface=.7, base=.3), steel=K.blend(subtle=.5, text=.5), accent=a)
+
+
+# ================================================================= mesh
+def _paint_label(bm, fr, C, rng):
+    """The printed label on the top face: pastel ground, stripes, a paper writing field with ruled lines and a
+    handwriting-like scribble (no text), at depths just above the shell."""
+    x0, x1, y0, y1 = LABEL
+    d0 = ZS + 0.00005
+    step = 0.00005
+    cx, cy, w, h = (x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0
+    flat_quad(bm, fr, cx, cy, w, h, d0, 0, C.ground, r=0.0008)
+    # stripes along the lower edge of the label: dark, light, second accent
+    sy = y0
+    for hh, col in ((0.0014, C.dark), (0.0006, C.light), (0.0018, C.second)):
+        flat_quad(bm, fr, cx, sy + hh / 2, w, hh, d0 + step, 0, col)
+        sy += hh
+    # a small second-accent tab at the top right corner of the label, a dark one at the left
+    flat_quad(bm, fr, x1 - 0.0075, y1 - 0.0033, 0.0100, 0.0042, d0 + step, 0, C.second, r=0.0010)
+    flat_quad(bm, fr, x0 + 0.0050, y1 - 0.0033, 0.0060, 0.0042, d0 + step, 0, C.dark, r=0.0010)
+    # writing field
+    fx0, fx1, fy0, fy1 = x0 + 0.0045, x1 - 0.0045, y0 + 0.0075, y1 - 0.0075
+    flat_quad(bm, fr, (fx0 + fx1) / 2, (fy0 + fy1) / 2, fx1 - fx0, fy1 - fy0, d0 + step, 0, C.paper, r=0.0005)
+    n_rules = 3
+    for i in range(n_rules):
+        yy = fy0 + (fy1 - fy0) * (i + 0.8) / (n_rules + 0.1)
+        flat_quad(bm, fr, (fx0 + fx1) / 2, yy, fx1 - fx0 - 0.002, 0.00022, d0 + 2 * step, 0, C.rule)
+    # scribble on the field: two lines of cursive-like strokes in ink
+    sx0, sy0 = fx0 + 0.0020, fy0 + 0.0008
+    for pts in scribble(rng, fx1 - fx0 - 0.0040, fy1 - fy0 - 0.0016, lines=2, size=0.0028):
+        ribbon(bm, fr, [(sx0 + p[0], sy0 + p[1]) for p in pts], 0.00034, d0 + 3 * step, 0, C.ink)
+
+
+def _hub(bm, x, y):
+    """One reel hub: a white tube standing from the floor to just under the window, with six flat white teeth reaching over
+    its bore (thin tabs: no edges to round)."""
+    zt, zb = T - 0.0013, 0.0016
+    b = geo.Poly()
+    geo.bm_lathe(b, [(HUB_HOLE, zb), (HUB_R, zb), (HUB_R, zt), (HUB_HOLE, zt), (HUB_HOLE, zb)], segs=16, mat=1, uv=False)
+    for k in range(6):
+        a = 2 * math.pi * k / 6
+        c, s = math.cos(a), math.sin(a)
+        r0, r1, w = HUB_HOLE + 0.0004, HUB_HOLE - 0.0010, 0.0007            # a tab: base on the rim, tip toward the axis
+        tab = [(r0 * c - w * s, r0 * s + w * c, zt), (r0 * c + w * s, r0 * s - w * c, zt), (r1 * c, r1 * s, zt)]
+        b.face([b.vert(p) for p in tab], 1)
+    put(bm, b, loc=(x, y, 0.0))
+
+
+def _pack(bm, x, y, r):
+    """Tape wound on a hub: a brown ring from the hub to radius r (a visible rim, a groove-less side)."""
+    z0, z1 = 0.0034, 0.0080
+    b = geo.Poly()
+    geo.bm_lathe(b, [(HUB_R, z0), (r, z0), (r, z1), (HUB_R, z1)], segs=28, mat=2, uv=False)
+    put(bm, b, loc=(x, y, 0.0))
+
+
+def _tape_run(bm, p0, p1, z0=0.0034, z1=0.0072):
+    """A length of tape standing on edge between two points: one open face (a ribbon: it has no edges to round)."""
+    bm.face([bm.vert((p0[0], p0[1], z0)), bm.vert((p1[0], p1[1], z0)), bm.vert((p1[0], p1[1], z1)), bm.vert((p0[0], p0[1], z1))], 2)
+
+
+def bedroom_tech_tape_build_cassette(K, C, rng, with_label=True):
+    """The cassette as two bmeshes in the prop frame: (shell, body), materials as in the module docstring (`vc` corner
+    colours on the label and the dark parts)."""
+    shell = geo.Poly()
+    bm = geo.Poly()
+    fr = top_frame(0.0)
+    wx0, wx1, wy0, wy1 = WINDOW
+    grey = (0.5, 0.5, 0.5, 1.0)
+    # shell: a plate with the window hole through the top (its wall tapers in), and the clear window a little below the top
+    # face. Every edge is a real fillet and the side walls lean (13 deg), so no face of the shell stands on a box axis.
+    frame_ring(shell, fr, (0.0, 0.0, W, D, CORNER), ((wx0 + wx1) / 2, (wy0 + wy1) / 2, wx1 - wx0, wy1 - wy0, 0.0012),
+                 0.0, ZS, 0.0, lip=LIP_TOP, n=4, ln=4, mat=0, col=grey, lip0=LIP_BOT, ln0=3, draft=DRAFT, in_shrink=0.0030)
+    flat_quad(shell, fr, (wx0 + wx1) / 2, (wy0 + wy1) / 2, wx1 - wx0, wy1 - wy0, ZS - 0.0004, 1, grey, r=0.0012)
+    # inside: floor plate, hubs with their tape, rollers and the run of tape across the front
+    flat_quad(bm, fr, 0.0, 0.0, W - 0.0050, D - 0.0050, 0.0014, 3, grey, r=0.0022)
+    for sgn, r in ((-1, PACK_L), (1, PACK_R)):
+        _pack(bm, sgn * HUB_X, HUB_Y, r)
+        _hub(bm, sgn * HUB_X, HUB_Y)
+    for sgn in (-1, 1):
+        b = geo.Poly()
+        geo.bm_lathe(b, [(0.0, 0.0016), (ROLLER_R, 0.0016), (ROLLER_R, 0.0090), (0.0, 0.0090)], segs=14, mat=3, uv=False)
+        put(bm, b, loc=(sgn * ROLLER_X, ROLLER_Y, 0.0))
+    soften(bm, 0.0004, segments=1)           # the solid parts (a 0.4 mm chamfer); the pins and the tape ribbons below have none
+    for sgn in (-1, 1):
+        b = geo.Poly()
+        geo.bm_lathe(b, [(0.0, 0.0016), (0.0006, 0.0016), (0.0009, 0.0020), (0.0009, 0.0098), (0.0006, 0.0102), (0.0, 0.0102)],
+                 segs=12, mat=4, uv=False)
+        put(bm, b, loc=(sgn * ROLLER_X, ROLLER_Y, 0.0))
+    # tape path: pack -> roller -> along the front edge (round the rollers' near side) -> roller -> pack
+    for sgn, r in ((-1, PACK_L), (1, PACK_R)):
+        _tape_run(bm, (sgn * (HUB_X + 0.0025), HUB_Y - r * 0.99), (sgn * ROLLER_X, ROLLER_Y + ROLLER_R * 0.9))
+    _tape_run(bm, (-ROLLER_X, TAPE_Y + 0.0002), (ROLLER_X, TAPE_Y + 0.0002))
+    # the near (-Y) edge: openings for the rollers and the head and the run of tape, just behind the shell's wall (seen
+    # through it), so the cassette keeps its 63.5 mm depth
+    fy = front_frame(-D / 2)
+    for sgn in (-1, 1):
+        flat_quad(bm, fy, sgn * ROLLER_X, 0.0063, 0.0090, 0.0064, -0.00030, 3, grey, r=0.0012)
+    flat_quad(bm, fy, 0.0, 0.0063, 0.0200, 0.0068, -0.00030, 3, grey, r=0.0006)
+    flat_quad(bm, fy, 0.0, 0.0063, 0.0640, 0.0010, -0.00020, 2)
+    if with_label:
+        _paint_label(bm, fr, C, rng)
+    # three small screws on the top face below the window
+    for sx in (-0.0455, 0.0, 0.0455):
+        flat_disc(bm, fr, sx, -0.0262, 0.0017, ZS + 0.00004, 12, 3, grey)
+    soften(shell, 0.0005)
+    return shell, bm
+
+
+def _graded(n):
+    """n + 1 fractions 0..1 with short steps at both ends (a cosine ease)."""
+    return 0.5 * (1.0 - np.cos(np.pi * np.arange(n + 1) / n))
+
+
+def _arc(c, R, a0, a1, n):
+    t = a0 + (a1 - a0) * _graded(n)
+    return np.stack([c[0] + R * np.cos(t), c[1] + R * np.sin(t)], 1)
+
+
+def section(yf, yb, z0, z1, r_ft, r_bt, r_fb, r_bb, dish=0.0, lean=0.0, knee=0.0, n=6, n_dish=14, step=0.02):
+    """Closed side section (m, 2) of (y, z), counter-clockwise with y to the right and z up: the front face is the straight
+    edge at y = yf, the top the straight edge at z = z1 between the two top fillets, the back the straight edge at y = yb
+    above height `knee` and a slope to the underside below it (`lean` m shallower at the bottom: the lower back leans in).
+    r_*: fillet radii (front/back, top/bottom), `dish`: how far the middle of the underside is lifted (a quartic dish with
+    a horizontal tangent at both ends). Straight edges longer than `step` get extra points, so the domed ends, which are
+    built from scaled copies of this outline, bend smoothly along them."""
+    ybl = yb - lean
+    pts = [_arc((yf + r_fb, z0 + r_fb), r_fb, math.pi, 1.5 * math.pi, n)]
+    a, b = yf + r_fb, ybl - r_bb
+    if dish > 0:
+        u = np.linspace(-1.0, 1.0, n_dish + 2)[1:-1]
+        pts.append(np.stack([0.5 * (a + b) + 0.5 * (b - a) * u, z0 + dish * (1.0 - u * u) ** 2], 1))
+    pts.append(_arc((ybl - r_bb, z0 + r_bb), r_bb, 1.5 * math.pi, 2.0 * math.pi, n))
+    if lean > 0:                                              # slope up to the knee, then the vertical back
+        pts.append(np.array([[ybl, z0 + r_bb], [yb, z0 + knee]]))
+    pts.append(_arc((yb - r_bt, z1 - r_bt), r_bt, 0.0, 0.5 * math.pi, n))
+    pts.append(_arc((yf + r_ft, z1 - r_ft), r_ft, 0.5 * math.pi, math.pi, n))
+    P = np.concatenate(pts)
+    keep = np.r_[True, np.linalg.norm(np.diff(P, axis=0), axis=1) > 1e-9]
+    return resample(P[keep], step)
+
+
+def resample(P, step):
+    """The closed polygon P with extra points on every edge longer than `step` (evenly spaced)."""
+    out = []
+    for i in range(len(P)):
+        a, b = P[i], P[(i + 1) % len(P)]
+        m = max(1, int(math.ceil(float(np.linalg.norm(b - a)) / step)))
+        out.append(a + (b - a) * (np.arange(m) / m)[:, None])
+    return np.concatenate(out)
+
+
+def cabinet(L, P, r_end, k=5, dome=0.0, rings=6, tol=1e-7):
+    """Sweep the section P (counter-clockwise in (y, z)) along X from -L to +L. Each end is a quarter-round rim of radius
+    `r_end` (the section moves in by r_end (1 - sin a) along its mitre vectors while x runs in by r_end (1 - cos a)), then a
+    cap of `rings` concentric rings that rises `dome` beyond x = +-L toward the middle (a parabola). r_end must not exceed
+    the smallest fillet radius of P. Returns welded (V (n, 3), Q (m, 4), T (k, 3)), normals outward."""
+    P = np.asarray(P, float)
+    n = len(P)
+    M = geo.mitre_offsets(P)
+    ang = (0.5 * math.pi) * _graded(k)                       # 0 = the cap boundary, 90 deg = the full section
+
+    def ring_pts(x, s):
+        return np.concatenate([np.full((n, 1), x), P + M * s], 1)
+
+    # rim rings: the +X end first (x runs in from +L), then the -X end (mirror): one sequence of rings of n points
+    seq = [ring_pts(L - r_end * (1.0 - math.cos(a)), r_end * (1.0 - math.sin(a))) for a in ang]
+    seq += [ring_pts(-L + r_end * (1.0 - math.cos(a)), r_end * (1.0 - math.sin(a))) for a in ang[::-1]]
+    V = [np.concatenate(seq)]
+    idx = np.arange(len(seq) * n).reshape(len(seq), n)
+    j, j2 = np.arange(n), (np.arange(n) + 1) % n
+    Q = [np.stack([idx[t][j], idx[t + 1][j], idx[t + 1][j2], idx[t][j2]], 1) for t in range(len(seq) - 1)]
+    T = []
+    nv = len(V[0])
+    for sign, first in ((1, 0), (-1, len(seq) - 1)):          # the caps: scaled copies of the boundary ring, lifted by the dome
+        b = seq[first]
+        c = b[:, 1:].mean(0)
+        chain = [idx[first]]
+        for lm in (1.0 - np.arange(1, rings) / rings):
+            V.append(np.concatenate([np.full((n, 1), sign * (L + dome * (1.0 - lm * lm))), c + (b[:, 1:] - c) * lm], 1))
+            chain.append(nv + np.arange(n))
+            nv += n
+        V.append(np.array([[sign * (L + dome), c[0], c[1]]]))
+        ci = nv
+        nv += 1
+        for t in range(len(chain) - 1):
+            a, bb = chain[t], chain[t + 1]
+            Q.append(np.stack([a[j], bb[j], bb[j2], a[j2]], 1)[:, ::-1 if sign > 0 else 1])
+        last = chain[-1]
+        tri = np.stack([last[j], np.full(n, ci), last[j2]], 1)
+        T.append(tri[:, ::-1] if sign > 0 else tri)
+    m = geo.Mesh(np.concatenate(V), np.concatenate(Q), np.concatenate(T)).weld(tol)
+    V2, Q2, T2 = m.V, m.Q, m.T
+    if volume(V2, Q2, T2) < 0:                                 # safety net: a wrong global orientation
+        Q2, T2 = Q2[:, ::-1], T2[:, ::-1]
+    return V2, np.ascontiguousarray(Q2), np.ascontiguousarray(T2)
+
+
+def volume(V, Q, T):
+    tri = np.concatenate([T, Q[:, [0, 1, 2]], Q[:, [0, 2, 3]]])
+    a, b, c = V[tri[:, 0]], V[tri[:, 1]], V[tri[:, 2]]
+    return float(np.einsum("ij,ij->i", a, np.cross(b, c)).sum() / 6.0)
+
+
+def cap_lift(P, r_end, dome):
+    """f(y, z) -> how far the domed end surface stands beyond the end plane x = +-L at (y, z) (0 on and outside the cap
+    boundary): dome (1 - lam^2), lam = distance from the cap centre over the distance of the boundary in that direction. A
+    small detail built on the plane x = +-L is carried onto the dome by moving each vertex by this much along X."""
+    B = np.asarray(P, float) + geo.mitre_offsets(P) * r_end
+    c = B.mean(0)
+    ang = np.arctan2(B[:, 1] - c[1], B[:, 0] - c[0])
+    rad = np.hypot(B[:, 0] - c[0], B[:, 1] - c[1])
+    order = np.argsort(ang)
+    ang, rad = ang[order], rad[order]
+    keep = np.r_[True, np.diff(ang) > 1e-9]
+    ang, rad = ang[keep], rad[keep]
+
+    def f(y, z):
+        a = math.atan2(z - c[1], y - c[0])
+        rho = float(np.interp(a, ang, rad, period=2.0 * math.pi))
+        lam = min(math.hypot(y - c[0], z - c[1]) / max(rho, 1e-9), 1.0)
+        return dome * (1.0 - lam * lam)
+    return f
+
+
+# ------------------------------------------------------------------ body (m)
+BODY_W, BODY_D = 0.340, 0.115
+Z0, Z1 = 0.005, 0.160                   # underside of the body (the feet are below) and its top
+YF = -BODY_D / 2                        # front wall plane
+# the moulded cabinet (bedroom_tech_cabinet): flat front / top / upper back, rounded rims and domed ends, a dished underside
+# and a leaning lower back
+CAB_L, CAB_DOME = 0.168, 0.004          # flat sides at x = +-0.168, the domed ends reach +-0.172
+R_FT, R_BT, R_FB, R_BB, R_END = 0.008, 0.012, 0.012, 0.012, 0.005     # fillets: front-top, back-top, front/back-bottom, ends
+DISH, LEAN, KNEE = 0.006, 0.016, 0.080  # underside lift in the middle, how far the lower back leans in, height of its knee
+# ------------------------------------------------------------------ front layout
+PLATE_W = 0.134                         # width of the control column (x +-0.067)
+PLATE_D = 0.0012                        # plates stand this far off the wall
+TOP_PLATE = (0.1302, 0.1528)            # z range of the dial row plate
+BAY_FRAME = (0.0492, 0.1290)            # z range of the bay door frame
+KEY_PLATE = (0.0150, 0.0480)            # z range of the key row plate
+BAY_WIN = (-0.0585, 0.0585, 0.0537, 0.1245)      # clear window of the door: x0, x1, z0, z1
+BAY_CAV = (-0.0605, 0.0605, 0.0517, 0.1265)      # the pocket behind it
+BAY_DEPTH = 0.022
+BAY_ZC = 0.5 * (BAY_WIN[2] + BAY_WIN[3])         # 0.0891: centre of the window
+CASSETTE_D = 0.0045                              # the cassette's label face is this far behind the front plane
+SPK_X, SPK_Z, SPK_R = 0.1145, 0.0845, 0.0455     # speaker centre (+-x), height, bezel outer radius
+GRILLE_R = 0.0405                                # radius of the cloth inside the bezel
+PUMP_SWELL, PUMP_PUSH = 0.12, 0.004              # `pump` at 1: a grille swells this share (inside its bezel), comes this far out
+DIAL_CX, DIAL_Z = -0.0215, 0.5 * (TOP_PLATE[0] + TOP_PLATE[1])      # dial window centre
+DIAL_OUT = (0.086, 0.0170)              # bezel outer size
+DIAL_IN = (0.078, 0.0108)               # opening = the glowing scale
+LED_X = 0.0555
+METER_X = (0.0325, 0.0405)              # the two columns of the level meter
+KEY_X0, KEY_PITCH, KEY_W, KEY_H = -0.0630, 0.0176, 0.0158, 0.0240      # first key's left edge, pitch, size
+KEY_Z = 0.5 * (KEY_PLATE[0] + KEY_PLATE[1])
+KEY_D = 0.0072                          # keys stand this far off the wall
+KNOB_X = (0.0345, 0.0455, 0.0565)       # three small knobs right of the keys
+KNOB_S = 0.78                           # their size relative to the profile in build_body
+HANDLE = (0.232, 0.0190)                # handle bar: length (x) and width (y); folded flat in a recess of the top face
+RECESS = (0.240, 0.0225, 0.0045)        # x length, y width, depth of that recess
+
+
+def dial_text_surface():
+    """(centre, size) of the usable part of the dial strip (above the tick marks), in the prop frame (m)."""
+    return ([DIAL_CX, round(YF - 0.0022, 4), round(DIAL_Z + 0.0015, 4)], [0.072, 0.0070])
+
+
+# ================================================================= colours
+def colours(K):
+    b, s = K.blend, K.slot
+    return record(
+        body=b(subtle=.50, text=.40, hl_high=.10), bezel=b(subtle=.40, text=.60), panel=b(overlay=.65, surface=.35),
+        pocket=b(surface=.60, base=.40), trough=b(surface=.7, base=.3),
+        stripe1=s("pine"), stripe2=s("love"), cloth=b(overlay=.55, muted=.45), rib=b(subtle=.5, text=.5),
+        key_rec=s("love"), key_play=s("pine"), key_rew=s("iris"), key_ff=s("iris"), key_stop=s("gold"),
+        ink_dark=b(base=.6, surface=.4), ink_light=b(text=.9, rose=.1),
+        knob=b(overlay=.6, hl_med=.4), cap=b(subtle=.55, text=.45), point=s("love"),
+        handle=b(subtle=.40, text=.60), recess=b(k=.40, subtle=.5, text=.4, hl_high=.1),
+        dial=s("gold"), dial_tick=b(base=.55, overlay=.45), pointer=s("love"),
+        led=s("love"), seg_lo=s("foam"), seg_mid=s("gold"), seg_hi=s("love"), seg_off=b(overlay=.7, muted=.3),
+        glass=b(overlay=.5, hl_med=.5), rubber=b(surface=.6, base=.4), metal=b(subtle=.5, text=.5),
+        vent=b(base=.6, surface=.4))
+
+
+# ================================================================= small helpers
+_TO_FRONT = rot_z_to((0.0, -1.0, 0.0))         # +Z of a lathe -> out of the front face
+_TO_X = geo.rotation(math.pi / 2, "Y")      # +Z -> +X
+
+
+def front_lathe(bm, prof, x, z, col, segs=32, mat=0, y=YF, smooth=True, scale=1.0):
+    """Revolve `prof` [(r, h)] (h outward) about an axis out of the front wall through (x, z); `scale` shrinks the part about
+    its base point."""
+    b = geo.Poly()
+    geo.bm_lathe(b, prof, segs=segs, mat=mat, uv=False, smooth=smooth)
+    paint_all(b, col)
+    put(bm, b, loc=(x, y, z), rot=_TO_FRONT, scale=scale)
+
+
+def cyl_x(bm, x0, x1, r, y, z, col=None, mat=0, segs=12):
+    b = geo.Poly()
+    geo.bm_lathe(b, [(0.0, 0.0), (r, 0.0), (r, x1 - x0), (0.0, x1 - x0)], segs=segs, mat=mat, uv=False)
+    if col is not None:
+        paint_all(b, col)
+    put(bm, b, loc=(x0, y, z), rot=_TO_X)
+
+
+def icon(bm, ff, kind, cx, cz, d, col):
+    """Transport symbol on a key face (flat shapes): play, rew, ff, stop, rec."""
+    if kind == "play":
+        flat_poly(bm, ff, [(cx - 0.0030, cz - 0.0042), (cx + 0.0046, cz), (cx - 0.0030, cz + 0.0042)], d, 0, col)
+    elif kind == "stop":
+        flat_quad(bm, ff, cx, cz, 0.0074, 0.0074, d, 0, col, r=0.0006)
+    elif kind == "rec":
+        flat_disc(bm, ff, cx, cz, 0.0040, d, 20, 0, col)
+    elif kind == "ff":
+        for dx in (-0.0034, 0.0030):
+            flat_poly(bm, ff, [(cx + dx - 0.0027, cz - 0.0038), (cx + dx + 0.0027, cz), (cx + dx - 0.0027, cz + 0.0038)],
+                        d, 0, col)
+    elif kind == "rew":
+        for dx in (-0.0030, 0.0034):
+            flat_poly(bm, ff, [(cx + dx + 0.0027, cz - 0.0038), (cx + dx - 0.0027, cz), (cx + dx + 0.0027, cz + 0.0038)],
+                        d, 0, col)
+
+
+# ================================================================= body and its plates
+def cabinet_mesh():
+    """(section polygon (y, z), V, Q, T) of the moulded cabinet (bedroom_tech_cabinet) in the prop frame."""
+    P = section(YF, -YF, Z0, Z1, R_FT, R_BT, R_FB, R_BB, dish=DISH, lean=LEAN, knee=KNEE)
+    return (P,) + cabinet(CAB_L, P, R_END, dome=CAB_DOME)
+
+
+def build_body(C):
+    """Body shell with the bay pocket and the handle recess, front plates, bezels, keys, knobs, stripes, speaker bezels,
+    back details and the handle: one mesh, material 0 (plastic, colour per corner)."""
+    bm = geo.Poly()
+    ft = top_frame(0.0)
+    P, V, Q, T = cabinet_mesh()
+    from_arrays(bm, V, Q, T, col=C.body, mat=0, smooth=True)
+    ff = front_frame(YF)
+    pocket(bm, ff, BAY_CAV, BAY_DEPTH, mat=0, col=C.pocket, draft_deg=12.0)
+    pocket(bm, top_frame(Z1), (-RECESS[0] / 2, RECESS[0] / 2, -RECESS[1] / 2, RECESS[1] / 2), RECESS[2], mat=0,
+             col=C.recess, draft_deg=15.0)
+    lift = cap_lift(P, R_END, CAB_DOME)
+
+    # accent stripes along the foot of the front
+    flat_quad(bm, ff, 0.0, 0.0195, 0.3180, 0.0020, 0.0002, 0, C.stripe1)
+    flat_quad(bm, ff, 0.0, 0.0221, 0.3180, 0.0020, 0.0002, 0, C.stripe2)
+
+    # the three plates of the control column and the frame of the bay door
+    def plate(z0, z1, col):
+        slab(bm, ff, 0.0, 0.5 * (z0 + z1), PLATE_W, z1 - z0, 0.0030, 0.0, PLATE_D, lip=0.0006, ln=2, mat=0, col=col)
+    plate(*TOP_PLATE, C.panel)
+    plate(*KEY_PLATE, C.panel)
+    bx0, bx1, bz0, bz1 = BAY_WIN
+    frame_ring(bm, ff, (0.0, 0.5 * (BAY_FRAME[0] + BAY_FRAME[1]), PLATE_W, BAY_FRAME[1] - BAY_FRAME[0], 0.0035),
+                 (0.0, BAY_ZC, bx1 - bx0 + 0.004, bz1 - bz0 + 0.004, 0.0022), -0.0003, 0.0018, 0.0, lip=0.0008, n=5, ln=3,
+                 mat=0, col=C.panel, in_shrink=0.002, closed=False)      # a countersunk opening: 117 x 71 mm at the bottom
+    # a lug and a latch on the door frame
+    flat_quad(bm, ff, 0.0, BAY_FRAME[1] - 0.0022, 0.016, 0.0016, 0.0018 + 0.0001, 0, C.bezel, r=0.0006)
+    flat_quad(bm, ff, 0.0, BAY_FRAME[0] + 0.0022, 0.040, 0.0010, 0.0018 + 0.0001, 0, C.stripe2, r=0.0004)
+
+    # dial bezel, the meter's dark window and the LED's ring
+    dz = DIAL_Z
+    frame_ring(bm, ff, (DIAL_CX, dz, DIAL_OUT[0], DIAL_OUT[1], 0.0030),
+                 (DIAL_CX, dz, DIAL_IN[0] + 0.0024, DIAL_IN[1] + 0.0024, 0.0020), PLATE_D, PLATE_D + 0.0012, PLATE_D,
+                 lip=0.0005, n=4, ln=2, mat=0, col=C.bezel, in_shrink=0.0012, closed=False)
+    flat_quad(bm, ff, 0.5 * (METER_X[0] + METER_X[1]), dz, 0.0170, 0.0180, PLATE_D + 0.0002, 0, C.trough, r=0.0012)
+    r_led, d_led = 0.0031, PLATE_D + 0.0004           # a small bead ring round the LED: a half circle of 0.5 mm radius
+    arch = [(r_led + 0.0005 * math.cos(math.radians(a)), d_led + 0.0005 * math.sin(math.radians(a)))
+            for a in (30, 60, 90, 120, 150)]
+    front_lathe(bm, [(0.0036, PLATE_D), (0.0036, d_led)] + arch + [(0.0026, d_led), (0.0026, PLATE_D)], LED_X, dz, C.bezel,
+                segs=20)
+    # pointer of the dial (a thin red bar standing on the scale)
+    px = DIAL_CX - DIAL_IN[0] / 2 + 0.30 * DIAL_IN[0]
+    slab(bm, ff, px, dz, 0.0013, DIAL_IN[1] - 0.0008, 0.0004, PLATE_D + 0.0002, PLATE_D + 0.0014, lip=0.0003, ln=1, mat=0,
+           col=C.pointer)
+
+    # key trough, keys and their symbols
+    kx_mid = KEY_X0 + 2 * KEY_PITCH + KEY_W / 2
+    flat_quad(bm, ff, kx_mid, KEY_Z, 5 * KEY_PITCH + 0.0030, KEY_H + 0.0030, PLATE_D + 0.0002, 0, C.trough, r=0.0016)
+    keys = [("rec", C.key_rec, C.ink_light), ("play", C.key_play, C.ink_light), ("rew", C.key_rew, C.ink_dark),
+            ("ff", C.key_ff, C.ink_dark), ("stop", C.key_stop, C.ink_dark)]
+    for i, (kind, kc, ic) in enumerate(keys):
+        cx = KEY_X0 + i * KEY_PITCH + KEY_W / 2
+        slab(bm, ff, cx, KEY_Z, KEY_W, KEY_H, 0.0022, PLATE_D, KEY_D, lip=0.0018, ln=3, mat=0, col=kc)
+        icon(bm, ff, kind, cx, KEY_Z, KEY_D + 0.0001, ic)
+    # knobs: skirt, cap, pointer (profiles from the front wall's plate face; scaled to KNOB_S)
+    for kx in KNOB_X:
+        k0 = (YF - PLATE_D)
+        front_lathe(bm, [(0.0, 0.0), (0.0066, 0.0), (0.0066, 0.0026), (0.0058, 0.0032), (0.0058, 0.0056), (0.0, 0.0056)],
+                    kx, KEY_Z, C.knob, segs=24, y=k0, scale=KNOB_S)
+        front_lathe(bm, [(0.0, 0.0056), (0.0052, 0.0056), (0.0050, 0.0066), (0.0, 0.0068)], kx, KEY_Z, C.cap, segs=24, y=k0,
+                    scale=KNOB_S)
+        flat_quad(bm, ff, kx, KEY_Z + 0.0027 * KNOB_S * 1.1, 0.0009, 0.0034, PLATE_D + 0.0067 * KNOB_S, 0, C.point)
+    # scale dots on an arc above each knob
+    for kx in KNOB_X:
+        for k in range(5):
+            ang = math.radians(-60 + 30 * k)
+            flat_disc(bm, ff, kx + 0.0074 * math.sin(ang), KEY_Z + 0.0074 * math.cos(ang), 0.00036, PLATE_D + 0.0002, 8, 0,
+                        C.ink_light)
+
+    # speaker bezels
+    for sgn in (-1, 1):
+        front_lathe(bm, [(SPK_R, 0.0), (SPK_R, 0.0012), (SPK_R - 0.0009, 0.0020), (GRILLE_R + 0.0006, 0.0020),
+                         (GRILLE_R, 0.0017), (GRILLE_R, 0.0)], sgn * SPK_X, SPK_Z, C.bezel, segs=72)
+    # back: vents on the vertical upper part; the battery door, rating label and DC socket on the leaning lower part
+    fb = back_frame(-YF)
+    for i in range(14):
+        flat_quad(bm, fb, -0.0780 + i * 0.0120, 0.1175, 0.0035, 0.0140, 0.0006, 0, C.vent, r=0.0012)
+    z_lo, z_kn = Z0 + R_BB, Z0 + KNEE
+    up = geo.vec((0.0, LEAN, z_kn - z_lo)).normalized()
+    fs = Frame((0.0, -YF - 0.5 * LEAN, 0.5 * (z_lo + z_kn)), (-1, 0, 0), up, geo.vec((0.0, up.z, -up.y)))
+    flat_quad(bm, fs, 0.0, 0.0, 0.1700, 0.0500, 0.0006, 0, C.panel, r=0.0040)              # battery door
+    flat_quad(bm, fs, 0.0, 0.0, 0.1580, 0.0380, 0.0010, 0, C.body, r=0.0030)
+    flat_quad(bm, fs, 0.1250, 0.0, 0.0400, 0.0240, 0.0006, 0, C.bezel, r=0.0020)           # rating label
+    flat_quad(bm, fs, -0.1300, 0.0, 0.0160, 0.0160, 0.0006, 0, C.vent, r=0.0050)           # DC socket
+
+    # sides, built on the end planes and carried onto the domed ends: a seam; on the right a headphone socket and three slide
+    # switches, on the left vent slots
+    for sign in (1, -1):
+        sb = geo.Poly()
+        fr = Frame((sign * CAB_L, 0.0, 0.0), (0, sign, 0), (0, 0, 1), (sign, 0, 0))
+        ribbon(sb, fr, [(-0.043 + 0.086 * i / 12, 0.0950) for i in range(13)], 0.0009, 0.0002, 0, C.pocket)
+        if sign > 0:
+            jk = geo.Poly()
+            geo.bm_lathe(jk, [(0.0058, 0.0), (0.0058, 0.0008), (0.0050, 0.0014), (0.0034, 0.0014), (0.0034, 0.0)], segs=24, mat=0,
+                     uv=False)
+            paint_all(jk, C.bezel)
+            put(sb, jk, loc=(CAB_L, -0.0150, 0.0450), rot=rot_z_to((1.0, 0.0, 0.0)))
+            flat_disc(sb, fr, -0.0150, 0.0450, 0.0030, 0.0004, 16, 0, C.vent)
+            for z, cap in ((0.0680, C.key_play), (0.0820, C.key_rec), (0.0960, C.key_stop)):
+                flat_quad(sb, fr, 0.0090, z, 0.0200, 0.0052, 0.0003, 0, C.trough, r=0.0024)
+                slab(sb, fr, 0.0090 + (0.0045 if cap is C.key_rec else -0.0045), z, 0.0090, 0.0042, 0.0014, 0.0003, 0.0015,
+                       lip=0.0005, ln=2, mat=0, col=cap)
+        else:
+            for k in range(7):
+                ribbon(sb, fr, [(-0.023 + 0.046 * i / 6, 0.0420 + k * 0.0072) for i in range(7)], 0.0026, 0.0003, 0, C.vent)
+        conform(sb, lambda co, s=sign: geo.vec((s * lift(co.y, co.z), 0.0, 0.0)))
+        put(bm, sb)
+
+    # folded handle in its recess
+    hb = geo.Poly()
+    slab(hb, ft, 0.0, 0.0, HANDLE[0], HANDLE[1], 0.0045, Z1 - RECESS[2] + 0.0006, Z1 - 0.0003, lip=0.0012, ln=3, mat=0,
+           col=C.handle, base=True)
+    put(bm, hb)
+    ab = geo.Poly()                                      # hinge block of the folded antenna: a rounded bar along X at the back
+    geo.bm_lathe(ab, [(0.0, 0.0), (0.0026, 0.0003), (0.0038, 0.0020), (0.0040, 0.0045), (0.0040, 0.0195), (0.0038, 0.0220),
+                  (0.0026, 0.0237), (0.0, 0.0240)], segs=16, mat=0, uv=False)
+    paint_all(ab, C.knob)
+    put(bm, ab, loc=(0.1310, -YF + 0.0005, 0.1385), rot=_TO_X)
+    soften(bm, 0.0015)
+    return bm
+
+
+# ================================================================= glass, glow, grilles, feet, antenna
+def build_glass(C):
+    """The clear window of the bay door and the glass of the dial (material 0)."""
+    bm = geo.Poly()
+    ff = front_frame(YF)
+    bx0, bx1, bz0, bz1 = BAY_WIN
+    flat_quad(bm, ff, 0.0, BAY_ZC, bx1 - bx0, bz1 - bz0, -0.0008, 0, None, r=0.0020)
+    flat_quad(bm, ff, DIAL_CX, DIAL_Z, DIAL_IN[0], DIAL_IN[1], PLATE_D + 0.0016, 0, None, r=0.0014)
+    return bm
+
+
+def _glow_plate(bm, ff, cx, cz, w, h, d, col, nx=24, ny=3):
+    """The backlit scale: a grid of quads whose corner alpha (the emission gain) falls off toward the ends and the edges, as a
+    light box behind a dial does."""
+    rows = []
+    for j in range(ny + 1):
+        row = []
+        for i in range(nx + 1):
+            u, v = 2.0 * i / nx - 1.0, 2.0 * j / ny - 1.0
+            gain = (1.0 - 0.42 * u ** 2) * (1.0 - 0.18 * v ** 2)
+            row.append((bm.vert(ff.pt(cx + u * w / 2, cz + v * h / 2, d)), (*col[:3], gain)))
+        rows.append(row)
+    for j in range(ny):
+        for i in range(nx):
+            four = rows[j][i], rows[j][i + 1], rows[j + 1][i + 1], rows[j + 1][i]
+            make_face(bm, [v for v, _ in four], ff.d, 0, False, [c for _, c in four])
+
+
+def build_glow(C):
+    """Backlit dial scale and its tick marks, the LED and the level meter (material 0 glow: colour per corner, alpha =
+    relative emission)."""
+    bm = geo.Poly()
+    ff = front_frame(YF)
+    dz = DIAL_Z
+    _glow_plate(bm, ff, DIAL_CX, dz, DIAL_IN[0], DIAL_IN[1], PLATE_D + 0.0004, C.dial)
+    span = DIAL_IN[0] - 0.0080
+    for x, kind in ticks(41, span):
+        h = (0.0020, 0.0028, 0.0036)[kind]
+        flat_quad(bm, ff, DIAL_CX + x, dz - DIAL_IN[1] / 2 + 0.0004 + h / 2, 0.00040, h, PLATE_D + 0.0006, 0,
+                    (*C.dial_tick[:3], 0.0))
+    # a few station marks: dashes in two groups under the strip's centre line (no text)
+    # LED
+    b = geo.Poly()
+    geo.bm_lathe(b, [(0.0022, 0.0), (0.0022, 0.0006), (0.0016, 0.0013), (0.0007, 0.0017), (0.0, 0.0018)], segs=16, mat=0, uv=False)
+    paint_all(b, (*C.led[:3], 1.5))
+    put(bm, b, loc=(LED_X, YF - PLATE_D, dz), rot=_TO_FRONT)
+    # level meter: two columns of six segments, the lower ones lit
+    lit = (5, 4)
+    cols = [C.seg_lo, C.seg_lo, C.seg_lo, C.seg_mid, C.seg_mid, C.seg_hi]
+    for ci, mx in enumerate(METER_X):
+        for k in range(6):
+            on = k < lit[ci]
+            col = cols[k] if on else C.seg_off
+            flat_quad(bm, ff, mx, dz - 0.0057 + k * 0.0023, 0.0050, 0.0016, PLATE_D + 0.0004, 0,
+                        (*col[:3], 1.0 if on else 0.05), r=0.0004)
+    return bm
+
+
+def build_grille():
+    """One speaker grille about its centre on the front face: cloth (material 0), concentric ribs and the centre dome
+    (1 metal)."""
+    bm = geo.Poly()
+    cl = geo.Poly()
+    geo.bm_lathe(cl, [(GRILLE_R, 0.0004), (GRILLE_R - 0.0004, 0.0006), (0.0, 0.0010)], segs=72, mat=0, uv=False)
+    put(bm, cl, loc=(0.0, 0.0, 0.0), rot=_TO_FRONT)
+    mt = geo.Poly()
+    for r in rib_radii(0.0118, 0.0372, 6):
+        w = 0.0011
+        geo.bm_lathe(mt, [(r + w, 0.0006), (r + w * 0.7, 0.0014), (r, 0.0017), (r - w * 0.7, 0.0014), (r - w, 0.0006)],
+                 segs=72, mat=1, uv=False)
+    geo.bm_lathe(mt, [(0.0090, 0.0008), (0.0086, 0.0016), (0.0064, 0.0027), (0.0030, 0.0033), (0.0, 0.0034)], segs=32, mat=1,
+             uv=False)
+    put(bm, mt, loc=(0.0, 0.0, 0.0), rot=_TO_FRONT)
+    return bm
+
+
+def build_hinges():
+    """Two steel hinge knuckles on the lower edge of the cassette door (material 0 metal)."""
+    bm = geo.Poly()
+    for sx in (-0.047, 0.047):
+        cyl_x(bm, sx - 0.0070, sx + 0.0070, 0.0017, YF - 0.0012, BAY_FRAME[0] + 0.0010, segs=12)
+    soften(bm, 0.0004)
+    return bm
+
+
+def build_feet():
+    bm = geo.Poly()
+    for sx in (-0.145, 0.145):
+        for sy in (-0.035, 0.018):
+            b = geo.Poly()
+            geo.bm_lathe(b, [(0.0, 0.0), (0.0078, 0.0), (0.0085, 0.0012), (0.0085, 0.0072), (0.0078, 0.0086), (0.0060, 0.0092),
+                         (0.0, 0.0094)], segs=24, mat=0, uv=False)
+            put(bm, b, loc=(sx, sy, 0.0))
+    return bm
+
+
+def build_antenna(C):
+    """Telescopic antenna folded along the back, near the top: base block at the right, three sections, a tip ball."""
+    bm = geo.Poly()
+    y, z = -YF + 0.0004, 0.1385
+    secs = [(0.1330, 0.0560, 0.0028), (0.0560, -0.0200, 0.0022), (-0.0200, -0.0850, 0.0017)]
+    for x1, x0, r in secs:
+        cyl_x(bm, x0, x1, r, y, z, segs=14)
+    b = geo.Poly()
+    geo.bm_lathe(b, [(0.0, -0.0030), (0.0020, -0.0020), (0.0030, 0.0), (0.0020, 0.0020), (0.0, 0.0030)], segs=14, mat=0, uv=False)
+    put(bm, b, loc=(-0.0880, y, z))
+    soften(bm, 0.0003)
+    return bm
+
+
+# ================================================================= the bay's cassette
+def build_cassette(K, label_spec, rng):
+    """The standing cassette in the bay: (shell bmesh, body bmesh, shell materials, body materials, loc, rot) for K.to_obj
+    (its label faces front)."""
+    C = bedroom_tech_tape_colours(K, label_spec)
+    shell, body = bedroom_tech_tape_build_cassette(K, C, rng)
+    sm, bmats = kit.materials.bedroom_tech_tape.cassette_materials(K, C, prefix="cass_")
+    loc = (0.0, YF + CASSETTE_D + T, BAY_ZC)
+    return shell, body, sm, bmats, loc, (math.pi / 2, 0.0, 0.0)
+
+
+# ================================================================= assembly
+def assemble(K, label_spec, rng):
+    """Build the player's objects and custom properties; -> (use dict, collider specs) for the card."""
+    K.prop("glow", 1.0, 0.0, 1.0, "emission of the dial, LED and level meter (0 = dark, 1 = normal)")
+    K.prop("pump", 0.0, 0.0, 1.0, "the speakers' kick (0 = at rest, 1 = both grilles swollen and pushed out of the front)")
+    C = colours(K)
+    mats = kit.materials.bedroom_tech_player.make_materials(K, C)
+    seen = []                                                       # (world matrix, vertices) of what is seen
+
+    def show(bm, loc=(0.0, 0.0, 0.0), tip=0.0):
+        seen.append((geo.translation(loc) @ geo.rotation(tip, "X"), bm.V))
+        return bm
+
+    K.to_obj("body", show(build_body(C)), [mats["plastic"]])
+    var = ("pump", K.root, '["pump"]')
+    for side, sgn in (("L", 1.0), ("R", -1.0)):                  # its own left is +x: it faces -y
+        g = K.to_obj(f"grille_{side}", show(build_grille(), (sgn * SPK_X, YF, SPK_Z)), [mats["cloth"], mats["metal"]], loc=(sgn * SPK_X, YF, SPK_Z))
+        for i in (0, 2):
+            kit.drive(g, "scale", f"1 + {PUMP_SWELL} * min(max(pump, 0), 1)", i, var)
+        kit.drive(g, "location", f"{YF} - {PUMP_PUSH} * min(max(pump, 0), 1)", 1, var)
+    K.to_obj("glass", show(build_glass(C)), [mats["glass"]]).visible_shadow = False
+    K.to_obj("glow", show(build_glow(C)), [mats["glow"]])
+    K.to_obj("hinges", show(build_hinges()), [mats["metal"]])
+    K.to_obj("feet", show(build_feet()), [mats["rubber"]])
+    K.to_obj("antenna", show(build_antenna(C)), [mats["metal"]])
+    shell, body, sm, bmats, loc, rot = build_cassette(K, label_spec, rng)
+    K.to_obj("cassette", show(body, loc, rot[0]), bmats, loc=loc, rot=rot)
+    K.to_obj("cassette_shell", show(shell, loc, rot[0]), sm, loc=loc, rot=rot).visible_shadow = False
+    bm = geo.Poly()
+    geo.bm_box(bm, (BODY_W, BODY_D, Z1), loc=(0.0, 0.0, Z1 / 2))
+    col = K.collider(K.to_obj("col_body", bm, []))
+    centre, size = dial_text_surface()
+    use = {
+        "look": [{"name": "dial", "point": [DIAL_CX, round(YF - 0.0025, 4), round(DIAL_Z, 4)]},
+                 {"name": "bay", "point": [0.0, round(YF - 0.0020, 4), round(BAY_ZC, 4)]}],
+        "surface": [{"name": "dial", "center": centre, "normal": [0, -1, 0], "up": [0, 0, 1], "size": size}],
+        "rest": [{"name": "top", "type": "plane", "center": [0.0, 0.0, Z1], "normal": [0, 0, 1], "size": [0.30, 0.09]}],
+    }
+    colliders = [{"type": "box", "object": col.name, "rnd": 0.006, "tag": K.name}]
+    return use, colliders, seen
+
+
+def _bounds(seen):
+    """Exact (min, max) of the visible meshes' vertices in the prop frame -> (size, {"min", "max"}); `seen`: (matrix, vertices) of
+    each. The origin of the lamp is not the centre of its footprint, so the card also carries the extent on each side."""
+    V = np.concatenate([moved(M_, V_) for M_, V_ in seen])
+    lo, hi = V.min(axis=0), V.max(axis=0)
+    r5 = lambda v: [round(float(x), 5) for x in v]            # 0.01 mm: a cassette's 0.0635 must stay 0.0635 (stacking)
+    return r5(hi - lo), {"min": r5(lo), "max": r5(hi)}
+
+
+name = kit.name
+root = kit.root
+K = kit.Kit(name, root, slots)
+spec = K.slots.get("label", "iris")
+use, colliders, seen = assemble(K, spec, new_rng(name, "label"))
+size, bounds = _bounds(seen)
+kit.card(K.card(use=use, colliders=colliders, origin="floor_center", front="-Y", size=size, bounds=bounds,
+              label=spec, params={"glow": K.root["glow"], "pump": K.root["pump"]}))

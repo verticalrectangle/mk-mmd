@@ -28,7 +28,7 @@
 //! [`TOL`]); a NaN equals a NaN, an infinity only itself. Keys are Blender's 32-bit floats as stored, compared in
 //! 64-bit. Names that differ only by a per-run hash are mapped first ([`map_names`], `--map 'mmd_bind*'`): in each
 //! `scene.json`'s text, before it is read, every name the pattern matches becomes `PREFIX#N[SUFFIX]`, numbered in the
-//! order the names first come in that text (as `mkmmd/bakediff.py` does for bake.json): the dump writes the objects
+//! order the names first come in that text (as `bakediff` does for bake.json): the dump writes the objects
 //! (and their custom properties) before the actions, so a model's hashed nodes take their numbers from the order its
 //! custom properties hold them, the same in two builds.
 //!
@@ -664,7 +664,10 @@ impl Walk<'_> {
     }
 
     fn map(&mut self, item: Item, x: &Map<String, Value>, y: &Map<String, Value>) {
-        let (mut i, mut j) = (x.iter().peekable(), y.iter().peekable());
+        // side by side in the order of their names, whatever order each file has them in
+        let mut sides = [x, y].map(|m| m.iter().collect::<Vec<_>>());
+        sides.iter_mut().for_each(|s| s.sort_unstable_by_key(|(k, _)| *k));
+        let [mut i, mut j] = sides.map(|s| s.into_iter().peekable());
         loop {
             let (k, va, vb) = match (i.peek(), j.peek()) {
                 (None, None) => break,

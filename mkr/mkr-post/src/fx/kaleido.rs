@@ -1,6 +1,6 @@
-//! kaleido (mkmmd.remap.RemapFx._kaleido, kaleido, half_map, sample, seam_blend; mkmmd.core.remap.kaleido_coords): the
+//! kaleido (remap.RemapFx._kaleido, kaleido, half_map, sample, seam_blend; remap.kaleido_coords): the
 //! frame folded into mirrored wedges (or plain copies) about a centre, under a `mask` the ground or the figure alone
-//! (fx/masked.rs), mixed in by the strength (shaders/fx_kaleido.wgsl). mkmmd.gpufx.kaleido works the wedges, turns,
+//! (fx/masked.rs), mixed in by the strength (shaders/fx_kaleido.wgsl). kaleido works the wedges, turns,
 //! zoom and levels out with RemapFx.kaleido_at.
 
 use std::sync::Arc;

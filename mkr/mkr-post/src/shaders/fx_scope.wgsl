@@ -1,4 +1,4 @@
-// mkmmd.framefx.draw_trace: a scope's trace added to the picture in place. The CPU draws the line (cv2.polylines,
+// framefx.draw_trace: a scope's trace added to the picture in place. The CPU draws the line (cv2.polylines,
 // LINE_AA) and hands over its coverage a = mask / 255 over the box (x0, y0, cw, ch) it touches; outside it 0.
 //   place  the coverage as a plane (.x), 0 outside the box
 //   add    a (with a glow, a + glow * blurred a * 3) times the opacity and the colour added, clip(img + .., 0, 1)

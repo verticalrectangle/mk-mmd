@@ -1,0 +1,755 @@
+"""    [[prop]]
+    name = "road"
+    card = "library:paper_road"
+    slots = { lanes = 2, lane = 1.7, end = 60.0, cars = [[-0.85, 3.2], [-0.85, 6.4], [0.85, 4.8]],
+              crawl = [[13.0, 0.4], [18.2, 0.8]], step = 12, step_from = 12.5, backcloth = "#0099CD" }
+
+Objects (`<name>_`): `road` (the strip, its dashes, kerbs and verges), `queue` (every car of the queue, one mesh),
+`scenery` (the trees, poles and bushes; keyed along y by `crawl`), `horizon` (the sky flat and the hills) and
+`backcloth` (one flat colour, between the hills and the sky)."""
+import math
+
+import numpy as np
+
+LENGTH, WIDTH = 2.6, 1.3
+SIDE_T = 0.012                  # the side panels' card
+WHEEL = {"r": 0.30, "y": 0.85, "t": 0.05, "hub": 0.17}      # radius, centres at +-y, the tyre's thickness, the hub disc
+Z_FLOOR = 0.24                  # the underside of the body and the cockpit's floor
+DOOR_Z = 0.62                   # the doors' tops: a seated figure's lap below them
+COWL_Z = 0.70                   # the dash's top edge (the bonnet rises to it)
+COWL_Y, TAIL_Y = -0.30, 0.62    # the firewall (the bonnet's back) and the rear deck's front: the cockpit between them
+UNDER = 0.22                    # how far a dash that reaches back over the footwell (`cowl_depth`) hangs from its top
+SEAT_X = 0.30                   # the driver +X, the passenger -X
+SEAT = {"y": 0.33, "top": 0.42, "w": 0.40, "d": 0.38, "back_y": 0.56, "back_h": 0.42, "recline": 8.0}
+STEER = {"y": 0.16, "z": 0.66, "r": 0.11, "tube": 0.015, "rake": 40.0}   # the wheel's centre, radius, its axis' rise
+EXHAUST = (-0.48, LENGTH / 2 - 0.16, 1.02)    # the top of an upright stack at the tail's left corner
+HONK_AT = (0.0, -0.98, 0.74)    # the blast's middle over the bonnet (`honk_at` moves it)
+CABIN = {"front": -0.40, "rear": 0.62, "base": 0.55, "top": 0.98, "inset": 0.05}
+KINDS = ("open", "saloon")
+MATS = ("body", "stripe", "inside", "seat", "dash", "steering", "tyre", "hub", "trim", "lamp", "glass", "brad",
+        "blast", "blast_core", "smoke")
+MI = {paper_car_k: paper_car_i for paper_car_i, paper_car_k in enumerate(MATS)}
+paper_car_ROLES = {"body": "love", "stripe": "surface", "inside": "love:text:0.35", "seat": "gold:overlay:0.45",
+         "dash": "love:text:0.2", "steering": "text:surface:0.35", "tyre": "text:surface:0.3", "hub": "overlay",
+         "trim": "overlay:text:0.12", "lamp": "gold", "glass": "foam:surface:0.45", "brad": "gold",
+         "blast": "gold", "blast_core": "surface", "smoke": "overlay:surface:0.35"}
+
+
+def _times(v, key):
+    if v is None:
+        return []
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        v = [v]
+    if not isinstance(v, (list, tuple)) or not all(isinstance(t, (int, float)) and not isinstance(t, bool) for t in v):
+        raise ValueError(f"paper_car: {key} is a clip second or a list of them (got {v!r})")
+    return sorted(float(t) for t in v)
+
+
+def keys(v, key, lo=-math.inf, hi=math.inf):
+    """`[[t, value], ...]` sorted by time, values in lo..hi; None -> []."""
+    if v is None:
+        return []
+    ok = isinstance(v, (list, tuple)) and all(isinstance(k, (list, tuple)) and len(k) == 2 for k in v)
+    if ok:
+        out = [(float(t), float(x)) for t, x in v]
+        ok = all(lo <= x <= hi for _, x in out) and all(b[0] > a[0] for a, b in zip(out, out[1:]))
+    if not ok:
+        raise ValueError(f"paper_car: {key} is [[t, value], ...] in time order, values {lo:g} .. {hi:g} (got {v!r})")
+    return out
+
+
+def windows(v, key):
+    if v is None:
+        return []
+    ok = isinstance(v, (list, tuple)) and all(isinstance(w, (list, tuple)) and len(w) == 2 and w[1] > w[0] for w in v)
+    if not ok:
+        raise ValueError(f"paper_car: {key} is [[from, to], ...] (got {v!r})")
+    return [(float(a), float(b)) for a, b in v]
+
+
+def paper_car_num(s, key, default, lo, hi):
+    v = s.get(key, default)
+    if not isinstance(v, (int, float)) or isinstance(v, bool) or not lo <= v <= hi:
+        raise ValueError(f"paper_car: {key} is {lo:g} .. {hi:g} (got {v!r})")
+    return float(v)
+
+
+def paper_car_cockpit(s):
+    """The open car's cockpit: the dash's top edge `cowl` (z), how far the dash reaches back from the firewall over
+    the footwell `cowl_depth` (its face at COWL_Y + depth, hanging UNDER from its top), the doors' tops `door` (z),
+    the steering wheel's centre `wheel` ([y, z]), its radius `wheel_r` and its axis' rise `rake` (degrees). A high
+    cowl hides a seated figure's lap from a camera above her hips; a wider wheel then puts her hands higher and
+    further apart, over the dash and clear of her face."""
+    cowl = paper_car_num(s, "cowl", COWL_Z, 0.5, 1.2)
+    depth = paper_car_num(s, "cowl_depth", 0.0, 0.0, 0.4)
+    door = paper_car_num(s, "door", DOOR_Z, Z_FLOOR + 0.1, cowl)
+    wheel = s.get("wheel", [STEER["y"], STEER["z"]])
+    if not (isinstance(wheel, (list, tuple)) and len(wheel) == 2
+            and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in wheel)):
+        raise ValueError(f"paper_car: wheel is [y, z], the steering wheel's centre in the car's frame (got {wheel!r})")
+    if not COWL_Y + depth < wheel[0] < TAIL_Y:
+        raise ValueError(f"paper_car: wheel's y is between the dash's face ({COWL_Y + depth:g}) and the deck ({TAIL_Y:g})")
+    return {"cowl": cowl, "dash_y": COWL_Y + depth, "door": door, "wheel": (float(wheel[0]), float(wheel[1])),
+            "wheel_r": paper_car_num(s, "wheel_r", STEER["r"], 0.06, 0.25), "rake": paper_car_num(s, "rake", STEER["rake"], 0.0, 90.0)}
+
+
+def paper_car_options(slots):
+    """The prop's options from its `slots`, checked."""
+    s = dict(slots or {})
+    kind = s.get("kind", "open")
+    if kind not in KINDS:
+        raise ValueError(f"paper_car: kind is one of {', '.join(KINDS)} (got {kind!r})")
+    step = s.get("step", 12)
+    if not isinstance(step, (int, float)) or isinstance(step, bool) or step < 0:
+        raise ValueError(f"paper_car: step is poses a second, 0 or more (got {step!r})")
+    shiver = s.get("shiver", 0.004)
+    if not isinstance(shiver, (int, float)) or isinstance(shiver, bool) or not 0 <= shiver <= 0.05:
+        raise ValueError(f"paper_car: shiver is metres, 0 .. 0.05 (got {shiver!r})")
+    honk_at = s.get("honk_at", HONK_AT)
+    if not (isinstance(honk_at, (list, tuple)) and len(honk_at) == 3
+            and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in honk_at)):
+        raise ValueError(f"paper_car: honk_at is [x, y, z] in the car's frame (got {honk_at!r})")
+    honk_size = s.get("honk_size", 1.0)
+    if not isinstance(honk_size, (int, float)) or isinstance(honk_size, bool) or not 0.1 <= honk_size <= 3.0:
+        raise ValueError(f"paper_car: honk_size is 0.1 .. 3 (got {honk_size!r})")
+    lines, kick = s.get("bonnet_lines", False), s.get("cough_kick", False)
+    if not isinstance(lines, bool) or not isinstance(kick, bool):
+        raise ValueError(f"paper_car: bonnet_lines and cough_kick are true or false (got {lines!r}, {kick!r})")
+    return {"kind": kind, "bonnet_lines": lines, "cough_kick": kick, "honk": _times(s.get("honk"), "honk"), "honk_at": tuple(float(v) for v in honk_at),
+            "honk_size": float(honk_size), "cough": _times(s.get("cough"), "cough"),
+            "idle": windows(s.get("idle"), "idle"), "steer": keys(s.get("steer"), "steer", -180.0, 180.0),
+            "shiver": float(shiver), "step": float(step), "step_from": float(s.get("step_from", 0.0)),
+            "on": _times(s.get("on"), "on"), "seed": int(s.get("seed", 1)), "cockpit": paper_car_cockpit(s)}
+
+
+def side_profile(O):
+    """The side panel's outline: nose, bonnet up to the cowl, the cockpit's dip to the door's top, the rear deck, the
+    tail. The saloon's sides are the same (its cabin stands on them)."""
+    h, c = LENGTH / 2, O["cockpit"]
+    pts = [(-h, Z_FLOOR), (h, Z_FLOOR), (h, 0.48), (h - 0.12, 0.60), (TAIL_Y, 0.64), (TAIL_Y - 0.07, c["door"]),
+           (c["dash_y"] + 0.07, c["door"]), (c["dash_y"], c["cowl"]), (-0.80, 0.66), (-h + 0.08, 0.58), (-h, 0.44)]
+    return np.array(pts, float)
+
+
+def bonnet_profile(O):
+    """The front block, nose to the dash's face (the cockpit's front wall); a dash that reaches back over the footwell
+    (`cowl_depth`) hangs UNDER from its top, the feet under it."""
+    h, c = LENGTH / 2, O["cockpit"]
+    back = [(COWL_Y, c["cowl"])]
+    if c["dash_y"] > COWL_Y:
+        back = [(COWL_Y, c["cowl"] - UNDER), (c["dash_y"], c["cowl"] - UNDER), (c["dash_y"], c["cowl"])]
+    return np.array([(-h, Z_FLOOR), (COWL_Y, Z_FLOOR)] + back + [(-0.80, 0.66), (-h + 0.08, 0.58), (-h, 0.44)])
+
+
+def bonnet_top(O, y):
+    """The bonnet's top (z) at y, on its slope from (-0.80, 0.66) up to the dash's top edge."""
+    c = O["cockpit"]
+    return 0.66 + (y + 0.80) / (c["dash_y"] + 0.80) * (c["cowl"] - 0.66)
+
+
+VENT_X, VENT_LEN = 0.36, 0.22        # the vent slits: either side of the crease, from just in front of the firewall
+
+
+def bonnet_lines(O):
+    """`bonnet_lines`: a centre crease from the firewall down the slope to the nose's brow and two vent slits either
+    side of it just in front of the firewall (the part of the bonnet a camera on the cockpit sees), on the bonnet's top
+    (a dash reaching back over the footwell has its own card): [(outline (y, z), x0, x1)], strips of card 4 mm proud
+    of the top, drawn as (y, z) and cut across x."""
+    if not O["bonnet_lines"]:
+        return []
+
+    def strip(y0, y1):
+        ys = np.linspace(y0, y1, 6)
+        return np.array([(y, bonnet_top(O, y) - 0.003) for y in ys[::-1]] + [(y, bonnet_top(O, y) + 0.004) for y in ys])
+
+    y0 = COWL_Y - 0.01
+    return [(strip(-0.78, y0), -0.006, 0.006)] + [(strip(y0 - VENT_LEN, y0), x - 0.011, x + 0.011)
+                                                  for x in (-VENT_X, VENT_X)]
+
+
+def deck_profile():
+    """The rear block, from behind the seats to the tail."""
+    h = LENGTH / 2
+    return np.array([(TAIL_Y, Z_FLOOR), (h, Z_FLOOR), (h, 0.48), (h - 0.12, 0.60), (TAIL_Y, 0.64)])
+
+
+def cabin_profile():
+    c = CABIN
+    return np.array([(c["front"], c["base"]), (c["rear"], c["base"]), (c["rear"] - 0.12, c["top"]),
+                     (c["front"] + 0.26, c["top"])])
+
+
+def window_profile():
+    """The saloon's side window, inside the cabin's outline."""
+    c = CABIN
+    return np.array([(c["front"] + 0.12, c["base"] + 0.10), (c["rear"] - 0.10, c["base"] + 0.10),
+                     (c["rear"] - 0.19, c["top"] - 0.07), (c["front"] + 0.30, c["top"] - 0.07)])
+
+
+def steer_axis(O):
+    """The steering wheel's axis (toward the driver and up) and its centre."""
+    c = O["cockpit"]
+    a = math.radians(c["rake"])
+    return np.array([0.0, math.cos(a), math.sin(a)]), np.array([SEAT_X, c["wheel"][0], c["wheel"][1]])
+
+
+ROLES = {"road": "overlay:text:0.2", "line": "surface", "kerb": "surface", "grass": "pine:surface:0.25",
+         "sky": "surface", "hill_back": "foam:surface:0.35", "hill_front": "pine:surface:0.1",
+         "tree": "pine", "trunk": "gold:text:0.45", "pole": "gold:overlay:0.5", "bush": "pine:foam:0.4",
+         "backcloth": "foam", "stick": "gold:overlay:0.62",
+         "car1": "iris", "car2": "gold", "car3": "foam", "car4": "rose"}
+PAINTS = ("car1", "car2", "car3", "car4")
+SCENERY = ("tree", "pole", "bush")
+
+
+def _num(s, key, default, lo, hi):
+    v = s.get(key, default)
+    if not isinstance(v, (int, float)) or isinstance(v, bool) or not lo <= v <= hi:
+        raise ValueError(f"paper_road: {key} is {lo:g} .. {hi:g} (got {v!r})")
+    return float(v)
+
+
+def options(slots):
+    s = dict(slots or {})
+    O = {"start": _num(s, "start", -20.0, -500.0, 0.0), "end": _num(s, "end", 60.0, 1.0, 500.0),
+         "lanes": int(_num(s, "lanes", 2, 1, 8)), "lane": _num(s, "lane", 1.7, 0.5, 6.0),
+         "verge": _num(s, "verge", 3.0, 0.2, 50.0), "spacing": _num(s, "spacing", 3.5, 0.5, 50.0),
+         "horizon": _num(s, "horizon", 9.0, 0.5, 100.0), "width": _num(s, "width", 40.0, 2.0, 500.0),
+         "scenery_size": _num(s, "scenery_size", 1.0, 0.1, 3.0),
+         "step": _num(s, "step", 12, 0, 60), "step_from": float(s.get("step_from", 0.0)),
+         "on": _times(s.get("on"), "on"),
+         "seed": int(s.get("seed", 1))}
+    O["sky_top"] = _num(s, "sky_top", O["horizon"] - 0.5, O["horizon"] - 0.5, 500.0)   # the sky flat's top edge (z)
+    if O["end"] <= O["start"]:
+        raise ValueError("paper_road: end is past start")
+    cars = s.get("cars", [])
+    if not isinstance(cars, (list, tuple)) or not all(isinstance(c, (list, tuple)) and len(c) == 2 for c in cars):
+        raise ValueError(f"paper_road: cars is [[x, y], ...] in the road's frame (got {cars!r})")
+    O["cars"] = [(float(x), float(y)) for x, y in cars]
+    crawl = s.get("crawl", [])
+    ok = isinstance(crawl, (list, tuple)) and all(isinstance(k, (list, tuple)) and len(k) == 2 for k in crawl)
+    if not ok or any(b[0] <= a[0] for a, b in zip(crawl, crawl[1:])):
+        raise ValueError(f"paper_road: crawl is [[t, metres], ...] in time order (got {crawl!r})")
+    O["crawl"] = [(float(t), float(m)) for t, m in crawl]
+    kinds = s.get("scenery", list(SCENERY))
+    if not isinstance(kinds, (list, tuple)) or not kinds or any(k not in SCENERY for k in kinds):
+        raise ValueError(f"paper_road: scenery is a list of {', '.join(SCENERY)} (got {kinds!r})")
+    O["scenery"] = list(kinds)
+    return O
+
+
+def half_width(O):
+    return 0.5 * O["lanes"] * O["lane"]
+
+
+def lane_x(O, k):
+    """The middle of lane k (0 the leftmost seen from behind: -x)."""
+    return -half_width(O) + (k + 0.5) * O["lane"]
+
+
+def dashes(O, length=0.8, every=2.4):
+    """(x, y0, y1) of the dashes between the lanes."""
+    out = []
+    for k in range(1, O["lanes"]):
+        x = -half_width(O) + k * O["lane"]
+        y = O["start"] + 0.5
+        while y + length < O["end"]:
+            out.append((x, y, y + length))
+            y += every
+    return out
+
+
+def paper_road_scenery(O):
+    """The pieces on the verges: (kind, x, y, size), the kinds of `scenery` in turn, along both sides every `spacing`,
+    from `start` to the horizon and as far again behind `start` (the runner is pulled back toward +Y)."""
+    rng = np.random.default_rng(O["seed"])
+    hw = half_width(O)
+    out = []
+    span = O["end"] - O["start"]
+    for side in (-1.0, 1.0):
+        y = O["start"] - 0.5 * span
+        k = 0
+        while y < O["end"] - 1.0:
+            kind = O["scenery"][(k + (side > 0)) % len(O["scenery"])]
+            x = side * (hw + 0.4 + rng.uniform(0.2, 0.75) * O["verge"])
+            if kind == "pole":
+                x = side * (hw + 0.6)
+            out.append((kind, float(x), float(y), float(rng.uniform(0.85, 1.2)) * O["scenery_size"]))
+            y += O["spacing"] * rng.uniform(0.7, 1.2)
+            k += 1
+    return out
+
+
+def runner(O, t, arrive=None):
+    """The runner's y on the times t: each crawl key's metres from the step held on its t, 0 before the first."""
+    t = np.asarray(t, float)
+    arrive = arrive or (lambda x: x - 0.5 / 60.0)
+    y = np.zeros(t.shape)
+    for tk, m in O["crawl"]:
+        y[t >= arrive(tk)] = m
+    return y
+
+
+def hills(width, height, seed, n=48, bumps=5):
+    """A row of rounded hills (x, z) across `width`, base at z 0, as one outline."""
+    rng = np.random.default_rng(seed)
+    x = np.linspace(-0.5 * width, 0.5 * width, n)
+    ph = rng.uniform(0, 2 * math.pi, 3)
+    z = height * (0.62 + 0.22 * np.sin(2 * math.pi * bumps * x / width + ph[0])
+                  + 0.12 * np.sin(2 * math.pi * 2.3 * bumps * x / width + ph[1]))
+    return np.vstack([np.column_stack([x, z]), [(0.5 * width, 0.0), (-0.5 * width, 0.0)]])[::-1].copy()
+
+
+def tree(size):
+    """A lollipop tree: a round crown (x, z) on its trunk (x, z), 2.4 m at size 1."""
+    a = 2 * np.pi * np.arange(36) / 36
+    r = 0.75 * size * (1 + 0.06 * np.sin(5 * a))
+    crown = np.column_stack([r * np.cos(a), 1.6 * size + r * np.sin(a)])
+    trunk = np.array([(-0.09, 0.0), (0.09, 0.0), (0.07, 1.1), (-0.07, 1.1)]) * [size, size]
+    return crown, trunk
+
+
+def pole(size):
+    """A telegraph pole (x, z) with its cross-arm, 3.4 m at size 1."""
+    s = size
+    return np.array([(-0.06, 0.0), (0.06, 0.0), (0.05, 2.9), (0.45, 2.9), (0.45, 3.0), (0.05, 3.0), (0.045, 3.4),
+                     (-0.045, 3.4), (-0.05, 3.0), (-0.45, 3.0), (-0.45, 2.9), (-0.05, 2.9)]) * s
+
+
+def bush(size):
+    a = np.linspace(0, math.pi, 25)
+    r = 0.55 * size * (1 + 0.1 * np.sin(6 * a))
+    return np.column_stack([1.4 * r * np.cos(a), 0.8 * r * np.sin(a)])[::-1].copy()
+
+
+def card(name, O, roles):
+    hw = half_width(O)
+    return {"size": [2 * hw + 2 * O["verge"], O["end"] - O["start"], O["horizon"]], "origin": "floor_center",
+            "front": "-Y", "slots": dict(roles),
+            "use": {"look": [{"name": "horizon", "point": [0.0, O["end"], 1.0]}],
+                    "anchor": [{"name": f"lane{k}", "point": [round(lane_x(O, k), 4), 0.0, 0.0]}
+                               for k in range(O["lanes"])]},
+            "road": {"half_width": hw, "start": O["start"], "end": O["end"], "lanes": O["lanes"], "lane": O["lane"],
+                     "cars": [list(c) for c in O["cars"]],
+                     "objects": {k: f"{name}_{k}" for k in ("road", "queue", "scenery", "horizon", "backcloth")}}}
+
+
+# ===================================================================================================================
+# outlines (closed polygons (n, 2) of (x, z))
+# ===================================================================================================================
+def normals(P):
+    """Outward unit normals at the vertices of the counter-clockwise closed polygon P."""
+    a = np.roll(P, -1, 0) - P
+    b = P - np.roll(P, 1, 0)
+    t = a / np.maximum(np.linalg.norm(a, axis=1), 1e-12)[:, None] + b / np.maximum(np.linalg.norm(b, axis=1), 1e-12)[:, None]
+    t = t / np.maximum(np.linalg.norm(t, axis=1), 1e-12)[:, None]
+    return np.stack([t[:, 1], -t[:, 0]], 1)
+
+
+def resample(P, step):
+    """Points every `step` metres along the closed polygon P (from its first point)."""
+    P = np.asarray(P, float)
+    Q = np.vstack([P, P[:1]])
+    s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(Q, axis=0), axis=1))])
+    n = max(int(round(s[-1] / step)), 8)
+    q = np.linspace(0.0, s[-1], n + 1)[:-1]
+    return np.stack([np.interp(q, s, Q[:, 0]), np.interp(q, s, Q[:, 1])], 1)
+
+
+def subdivide(P, step):
+    """The closed polygon P with every edge cut into pieces no longer than `step` (its vertices kept)."""
+    P = np.asarray(P, float)
+    E = np.roll(P, -1, 0) - P
+    k = np.maximum(np.ceil(np.linalg.norm(E, axis=1) / step).astype(int), 1)
+    return np.concatenate([P[i] + E[i] * (np.arange(k[i])[:, None] / k[i]) for i in range(len(P))])
+
+
+def scissor(P, seed, step, snip=0.08, turn=7.0, wobble=0.0016, least=0.004, sag=0.00025):
+    """The smooth closed outline P as scissors cut it: straight snips at most `snip` long (varying) that turn at most `turn`
+    degrees of the curve (none shorter than `least`), their joints up to `wobble` off the line (less on short snips), cut
+    into pieces no longer than `step`; the points inside a snip sag in by `sag` (no three ring points in a line: the face's
+    Delaunay fill keeps every edge of a slightly concave run)."""
+    P = geo.ccw(resample(P, 0.003))
+    e = np.roll(P, -1, 0) - P
+    ang = np.arctan2(e[:, 1], e[:, 0])
+    bend = np.degrees(np.abs((np.diff(np.concatenate([ang, ang[:1]])) + math.pi) % (2.0 * math.pi) - math.pi))
+    seg = np.linalg.norm(e, axis=1)
+    rng = np.random.default_rng(seed)
+    keep, s, b = [0], 0.0, 0.0
+    lim = snip * rng.uniform(0.6, 1.3)
+    for i in range(1, len(P)):
+        s += seg[i - 1]
+        b += bend[i - 1]
+        if s >= least and (s >= lim or b >= turn):
+            keep.append(i)
+            s, b = 0.0, 0.0
+            lim = snip * rng.uniform(0.6, 1.3)
+    if len(keep) > 3 and np.linalg.norm(P[keep[-1]] - P[0]) < least:
+        keep.pop()
+    Q = P[keep]
+    ln = np.linalg.norm(np.roll(Q, -1, 0) - Q, axis=1)
+    short = np.minimum(ln, np.roll(ln, 1))
+    Q = Q + normals(Q) * (rng.uniform(-wobble, wobble, len(Q)) * np.clip(short / 0.02, 0.0, 1.0))[:, None]
+    k = np.maximum(np.ceil(np.linalg.norm(np.roll(Q, -1, 0) - Q, axis=1) / step).astype(int), 1)
+    out = subdivide(Q, step)
+    inner = np.ones(len(out), bool)
+    inner[np.concatenate([[0], np.cumsum(k)[:-1]])] = False             # the snips' joints stay where they are
+    out[inner] -= sag * normals(out)[inner]
+    return out
+
+
+def cut(P, seed, spec, hole=False):
+    """The outline P as scissors cut it, `spec` (snip, wobble, step) (None: as drawn, counter-clockwise). The points
+    inside a snip sag a hair into the paper (a hole's: away from the hole), so the face's fill keeps every edge."""
+    if spec is None:
+        return geo.ccw(np.asarray(P, float))
+    snip, wobble, step = spec
+    return scissor(P, seed, step, snip=snip, wobble=wobble, least=min(0.004, 0.25 * snip),
+                       sag=(-1.0 if hole else 1.0) * min(0.00025, 0.04 * step))
+
+
+SNIP_CAR = (0.10, 0.002, 0.012)          # scissors at a car's size: snip, wobble, step
+SNIP_SMALL = (0.04, 0.001, 0.006)
+SWAP_XY = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+BLOCK_R = 0.03                           # the rolled ends of a block of card extruded across the car (the open bonnet)
+M = MI
+
+
+def _flat(y):
+    return lambda x, z: np.full(np.shape(x), float(y))
+
+
+def plate(outline, y0, y1, mat, edge=None, back=None, spacing=0.03, r=None):
+    """A card plate in the x-z plane from y0 (its face, looking at -y) to y1."""
+    r = 0.35 * (y1 - y0) if r is None else r
+    return geo.slab(outline, _flat(y0), _flat(y1), r=r, n=2, wall=1, spacing=spacing, mat=mat,
+                    mat_wall=mat if edge is None else edge, mat_back=mat if back is None else back)
+
+
+def side_plate(outline_yz, x0, x1, mat, edge=None, back=None, spacing=0.05, r=None):
+    """A plate drawn as (y, z) and extruded across x from x0 (its face, looking at -x) to x1."""
+    return plate(outline_yz, x0, x1, mat, edge, back, spacing, r).apply(SWAP_XY)
+
+
+def disc(r, thick, mat, n=40, seed=None):
+    a = 2 * np.pi * np.arange(n) / n
+    ring = np.stack([r * np.cos(a), r * np.sin(a)], 1)
+    if seed is not None:
+        ring = cut(ring, seed, (0.3 * r, 0.004 * r, 0.06 * r))
+    return geo.rounded_panel(ring, thick, r_edge=0.3 * thick, n=2, r_back=0.3 * thick, mat=mat)
+
+
+def shell(O):
+    """The body: everything but the wheels, the steering wheel, the blast and the puffs (the prop's frame)."""
+    seed = kit.seed_of("paper_car", O["seed"])
+    hw = WIDTH / 2
+    t = SIDE_T
+    side = cut(side_profile(O), seed, SNIP_CAR)
+    # the open car's bonnet carries the dash: its ends rolled as card (a roll of a third of the car's width would
+    # round the dash's top edge down toward the sides, and fold the overhang over the footwell into flaps)
+    bonnet_r = BLOCK_R if O["kind"] == "open" else None
+    parts = [side_plate(side, hw - t, hw, M["inside"], M["body"], M["body"]),
+             side_plate(side, -hw, -hw + t, M["body"], M["body"], M["inside"]),
+             side_plate(cut(bonnet_profile(O), seed + 1, SNIP_CAR), -hw + t, hw - t, M["body"], r=bonnet_r),
+             side_plate(cut(deck_profile(), seed + 2, SNIP_CAR), -hw + t, hw - t, M["body"])]
+    stripe = cut(geo.rrect(2.3, 0.05, 0.02), seed + 3, SNIP_SMALL) + np.array([0.0, 0.43])
+    parts += [side_plate(stripe, hw, hw + 0.004, M["stripe"]), side_plate(stripe, -hw - 0.004, -hw, M["stripe"])]
+    parts.append(geo.rounded_box((WIDTH - 2 * t, TAIL_Y - COWL_Y, 0.02),
+                               center=(0.0, 0.5 * (TAIL_Y + COWL_Y), Z_FLOOR + 0.01), r=0.006, mat=M["inside"]))
+    h = LENGTH / 2
+    for y in (-h - 0.03, h + 0.03):
+        parts.append(geo.rounded_box((WIDTH + 0.06, 0.07, 0.09), center=(0.0, y, 0.30), r=0.03, mat=M["trim"]))
+    grille = cut(geo.rrect(0.46, 0.12, 0.04), seed + 4, SNIP_SMALL) + np.array([0.0, 0.39])
+    parts.append(plate(grille, -h - 0.008, -h + 0.002, M["trim"]))
+    for k, x in enumerate((-0.40, 0.40)):
+        lamp = disc(0.075, 0.03, M["lamp"], seed=seed + 5 + k)
+        parts.append(geo.place(lamp, (x, -h + 0.10, 0.66), (0.0, -1.0, 0.0)))
+    ex = np.array(EXHAUST)                       # an upright stack from the rear deck, its mouth at EXHAUST
+    parts.append(geo.tube(np.array([(ex[0], ex[1], 0.45), ex]), 0.035, sides=12, mat=M["trim"]))
+    for k, (line, x0, x1) in enumerate(bonnet_lines(O)):      # a crease and vents of darker card
+        parts.append(side_plate(cut(line, seed + 20 + k, SNIP_SMALL), x0, x1, M["dash"]))
+    if O["kind"] == "open":
+        parts += _cockpit(O, seed)
+    else:
+        parts += _cabin(seed)
+    return geo.merge(parts)
+
+
+def _cockpit(O, seed):
+    t = SIDE_T
+    s = SEAT
+    c = O["cockpit"]
+    out = []
+    lo, hi = (0.30 if c["dash_y"] <= COWL_Y else c["cowl"] - UNDER + 0.02), c["cowl"] - 0.04
+    dash = cut(geo.rrect(WIDTH - 2 * t - 0.02, hi - lo, 0.05), seed + 10, SNIP_SMALL) + np.array([0.0, 0.5 * (lo + hi)])
+    out.append(plate(dash, c["dash_y"] - 0.001, c["dash_y"] + 0.006, M["dash"]))     # its back looks at the driver
+    if c["dash_y"] > COWL_Y:      # a dash that reaches back over the footwell: a dashboard of darker card on its top
+        z = lambda y: 0.66 + (y + 0.80) / (c["dash_y"] + 0.80) * (c["cowl"] - 0.66)
+        a, b = np.array([0.0, COWL_Y, z(COWL_Y)]), np.array([0.0, c["dash_y"], c["cowl"]])
+        d = b - a
+        nrm = np.array([0.0, -d[2], d[1]]) / np.linalg.norm(d)
+        board = cut(geo.rrect(WIDTH - 2 * t - 0.04, np.linalg.norm(d) - 0.01, 0.03), seed + 11, SNIP_SMALL)
+        out.append(geo.place(geo.rounded_panel(board, 0.006, r_edge=0.002, n=2, mat=M["dash"]), 0.5 * (a + b) + 0.001 * nrm,
+                           nrm, up=d))
+    for sx in (1.0, -1.0):
+        x = sx * SEAT_X
+        out.append(geo.rounded_box((s["w"], s["d"], 0.12), center=(x, s["y"], s["top"] - 0.06), r=0.04, mat=M["seat"]))
+        back = geo.rounded_box((s["w"], 0.08, s["back_h"]), center=(0.0, 0.0, 0.5 * s["back_h"]), r=0.035, mat=M["seat"])
+        out.append(back.rot(rx=-s["recline"]).moved((x, s["back_y"], s["top"] - 0.04)))
+    A, C = steer_axis(O)
+    end = C - A * ((C[1] - c["dash_y"]) / A[1])
+    out.append(geo.tube(np.array([C - 0.02 * A, end]), 0.018, sides=10, mat=M["steering"]))
+    return out
+
+
+def _cabin(seed):
+    c = CABIN
+    hw = WIDTH / 2 - c["inset"]
+    out = [side_plate(cut(cabin_profile(), seed + 20, SNIP_CAR), -hw, hw, M["body"])]
+    win = cut(window_profile(), seed + 21, SNIP_SMALL)
+    out += [side_plate(win, hw, hw + 0.004, M["glass"]), side_plate(win, -hw - 0.004, -hw, M["glass"])]
+    for k, (a, b) in enumerate(((c["front"], c["front"] + 0.26), (c["rear"], c["rear"] - 0.12))):
+        p0, p1 = np.array([0.0, a, c["base"]]), np.array([0.0, b, c["top"]])
+        mid, d = 0.5 * (p0 + p1), p1 - p0
+        n = np.array([0.0, -d[2], d[1]]) * (1 if k == 0 else -1)
+        n = n / np.linalg.norm(n)
+        pane = geo.rounded_panel(cut(geo.rrect(2 * hw - 0.16, 0.7 * np.linalg.norm(d), 0.04), seed + 22 + k,
+                                     SNIP_SMALL), 0.006, r_edge=0.002, n=2, mat=M["glass"])
+        out.append(geo.place(pane, mid + 0.004 * n, n, up=d))
+    return out
+
+
+def wheels():
+    """The four wheels: a tyre disc, a hub disc and a fastener's head, stuck on the sides."""
+    w = WHEEL
+    out = []
+    hw = WIDTH / 2
+    for k, (sx, y) in enumerate(((1, -w["y"]), (1, w["y"]), (-1, -w["y"]), (-1, w["y"]))):
+        seed = kit.seed_of("paper_car_wheel", k)
+        n = (float(sx), 0.0, 0.0)
+        out.append(geo.place(disc(w["r"], w["t"], M["tyre"], seed=seed), (sx * hw, y, w["r"]), n))
+        out.append(geo.place(disc(w["hub"], 0.012, M["hub"], seed=seed + 1), (sx * (hw + w["t"]), y, w["r"]), n))
+        out.append(geo.place(disc(0.035, 0.014, M["brad"], n=20), (sx * (hw + w["t"] + 0.012), y, w["r"]), n))
+    return geo.merge(out)
+
+
+ROAD_MATS = tuple(ROLES) + tuple(MATS)          # the road's own, then a car's (its body takes a paint per car)
+ROAD_MI = {k: i for i, k in enumerate(ROAD_MATS)}
+
+
+def road(O):
+    hw, L = half_width(O), O["end"] - O["start"]
+    mid = 0.5 * (O["end"] + O["start"])
+    parts = [geo.rounded_box((2 * hw, L, 0.012), center=(0.0, mid, 0.006), r=0.004, mat=ROAD_MI["road"])]
+    for sx in (-1.0, 1.0):
+        parts.append(geo.rounded_box((0.10, L, 0.05), center=(sx * (hw + 0.05), mid, 0.025), r=0.012, mat=ROAD_MI["kerb"]))
+        parts.append(geo.rounded_box((O["verge"], L, 0.01), center=(sx * (hw + 0.1 + 0.5 * O["verge"]), mid, 0.005),
+                                   r=0.004, mat=ROAD_MI["grass"]))
+    for x, y0, y1 in dashes(O):
+        parts.append(geo.rounded_box((0.09, y1 - y0, 0.004), center=(x, 0.5 * (y0 + y1), 0.013), r=0.0015,
+                                   mat=ROAD_MI["line"]))
+    return geo.merge(parts)
+
+
+def horizon(O, seed):
+    W, H, y = O["width"], O["horizon"], O["end"]
+    snip = (0.6, 0.01, 0.08)
+    tall = O["sky_top"] + 0.5                         # from half a metre under the floor to its top edge
+    sky = plate(cut(geo.rrect(W, tall, 0.2) + [0.0, 0.5 * tall - 0.5], seed, snip), y + 1.5, y + 1.53, ROAD_MI["sky"],
+                   spacing=0.5)
+    back = plate(cut(hills(W, 0.32 * H, seed + 1), seed + 2, snip), y + 0.6, y + 0.63, ROAD_MI["hill_back"],
+                    spacing=0.5)
+    front = plate(cut(hills(W, 0.18 * H, seed + 3, bumps=7), seed + 4, snip), y, y + 0.03, ROAD_MI["hill_front"],
+                     spacing=0.5)
+    return geo.merge([sky, back, front])
+
+
+def backcloth(O, seed):
+    W, H, y = O["width"], O["horizon"], O["end"]
+    return plate(geo.rrect(0.98 * W, 0.9 * H, 0.05) + [0.0, 0.45 * H - 0.4], y + 1.0, y + 1.02, ROAD_MI["backcloth"],
+                    spacing=0.5)
+
+
+def scenery(O, seed):
+    snip = (0.12, 0.003, 0.02)
+    parts = []
+    for k, (kind, x, y, s) in enumerate(paper_road_scenery(O)):
+        sd = seed + 100 + 3 * k
+        if kind == "tree":
+            crown, trunk = tree(s)
+            parts.append(plate(cut(trunk, sd, snip), 0.006, 0.02, ROAD_MI["trunk"], spacing=0.2).moved((x, y, 0.0)))
+            parts.append(plate(cut(crown, sd + 1, snip), -0.01, 0.006, ROAD_MI["tree"], spacing=0.2)
+                         .moved((x, y, 0.0)))
+        elif kind == "pole":
+            parts.append(plate(cut(pole(s), sd, snip), 0.0, 0.02, ROAD_MI["pole"], spacing=0.2).moved((x, y, 0.0)))
+        else:
+            parts.append(plate(cut(bush(s), sd, snip), 0.0, 0.02, ROAD_MI["bush"], spacing=0.2).moved((x, y, 0.0)))
+        # the stick it stands on, behind it
+        parts.append(geo.rounded_box((0.025, 0.025, 0.5), center=(x, y + 0.04, 0.25), r=0.006, mat=ROAD_MI["stick"]))
+    return geo.merge(parts)
+
+
+def queue(O):
+    """Every car of the queue (paper_car's saloon on its wheels) at its place, one mesh; a car's body takes a paint
+    of PR.PAINTS in turn."""
+    if not O["cars"]:
+        return None
+    base = geo.merge([shell(paper_car_options({"kind": "saloon"})), wheels()])
+    remap = np.array([ROAD_MI[m] if m != "body" else -1 for m in MATS])
+    out = []
+    for k, (x, y) in enumerate(O["cars"]):
+        m = base.moved((x, y, 0.0))
+        paint = ROAD_MI[PAINTS[(k * 3 + O["seed"]) % len(PAINTS)]]
+        m.Qm, m.Tm = (np.where(remap[of] < 0, paint, remap[of]) for of in (m.Qm, m.Tm))
+        out.append(m)
+    return geo.merge(out)
+
+
+MIN_GAP = 3                 # frames: a step closer than this before an `on` moment is dropped (the pose before it holds)
+
+
+def steps(f0, f1, clip_fps, fps):
+    """The frames in [f0, f1) a new pose is drawn on: f0 + round(k x clip_fps / fps) for k = 0, 1, ..."""
+    out, k = [], 0
+    while True:
+        g = f0 + int(round(k * clip_fps / fps))
+        if g >= f1:
+            return out
+        if not out or g > out[-1]:
+            out.append(g)
+        k += 1
+
+
+def phased(f0, f1, clip_fps, fps, on=()):
+    """The frames in [f0, f1) a new pose is drawn on when some moments must each be drawn ON their own frame (a stick on
+    a drum, a foot on a beat): the grid of `steps` from f0, re-phased at each frame of `on` (a pose ON it, then every
+    clip_fps / fps frames after it until the next), a step closer than MIN_GAP frames before one of `on` dropped, so the
+    pose before it holds that much longer. Frames of `on` outside [f0, f1) are ignored."""
+    marks = sorted({int(round(f)) for f in on if f0 <= int(round(f)) < f1})
+    starts = [f0] + [m for m in marks if m > f0]
+    out = []
+    for i, s in enumerate(starts):
+        last = i + 1 == len(starts)
+        seg = steps(s, f1 if last else starts[i + 1], clip_fps, fps)
+        if not last and len(seg) > 1 and starts[i + 1] - seg[-1] < MIN_GAP:
+            seg = seg[:-1]
+        out.extend(seg)
+    return out
+
+
+EARLY = 0.01                   # s: what lands on a moment is there this much before the step held on its frame
+
+
+# ===================================================================================================================
+# the step grid
+# ===================================================================================================================
+def Grid(frame_start, frame_end, frame0, fps, step=0.0, step_from=0.0, on=()):
+    """The frames a paper toy is keyed on: every frame (`step` 0, LINEAR), or `step` poses a second on a grid through
+    clip second `step_from`, re-phased at each of `on` (a pose ON it, then every fps / step frames after it, as
+    [[stepped]] `on` does: stepped.phased), each keyed CONSTANT half a frame before its frame. `keys` (Blender
+    frames to key), `times` (the clip second each step shows), `interp`, `arrive(t)` (when what is there ON clip
+    second t must be there: a hair before the step held on t's frame, floor(t x fps); a step that starts on the frame t
+    rounds to, as an `on` moment's does, is that step)."""
+    self = record()
+
+    def frame_of(t):
+        return math.floor(self.frame0 + t * self.fps + 1e-6)
+
+    def arrive(t):
+        f = self.frame_of(t)
+        if self.step > 0.0:
+            r = int(round(self.frame0 + t * self.fps))
+            if r in self.frames:
+                f = r
+            held = self.frames[self.frames <= f]
+            f = held.max() if len(held) else f
+        return (f - self.frame0) / self.fps - EARLY
+
+    def until(t):
+        """When a window ending at clip second t closes: arrive(t), never (inf) for a t past the scene's last frame, so
+        a window to the clip's end stays open through its last frame (the loop's wrap)."""
+        return math.inf if self.frame_of(t) > self.frame_end else self.arrive(t)
+
+    self.frame_of = frame_of
+    self.arrive = arrive
+    self.until = until
+    self.frame0, self.fps, self.step, self.frame_end = float(frame0), float(fps), float(step), int(frame_end)
+    if step <= 0.0:
+        f = np.arange(frame_start, frame_end + 1, dtype=float)
+        self.frames, self.keys, self.interp = f, f, "LINEAR"
+    else:
+        if step > fps:
+            raise ValueError(f"step = {step:g} poses a second is more than the scene's {fps:g} frames")
+        period = fps / step
+        origin = int(round(frame0 + step_from * fps))
+        lo = int(round(origin - (math.ceil((origin - frame_start) / period) + 1) * period))
+        marks = [frame0 + t * fps for t in on] + [origin]
+        g = np.array(phased(lo, int(frame_end) + 2, fps, step, marks), float)
+        first = g[g <= frame_start].max()
+        g = np.concatenate([[first], g[(g > frame_start) & (g <= frame_end)]])
+        self.frames = g
+        self.keys = g - 0.5
+        self.keys[0] = frame_start - 0.5
+        self.interp = "CONSTANT"
+    self.times = (self.frames - self.frame0) / self.fps
+    return self
+
+
+def _grid(o):
+    clock = kit.clock
+    f0, fps = clock.frame0, clock.fps
+    return Grid(clock.start, clock.end, f0, fps, o["step"], o["step_from"], o["on"])
+
+
+def _key(o, path, grid, values, index=None):
+    """Keys on the grid: values (n,) on one index, or (n, k) on indices 0..k-1; a channel that never changes is set."""
+    V = np.asarray(values, float)
+    cols = [(index, V)] if V.ndim == 1 else list(enumerate(V.T))
+    for i, v in cols:
+        if np.ptp(v) < 1e-9:
+            now = list(getattr(o, path))
+            now[i] = float(v[0])
+            setattr(o, path, now)
+        else:
+            kit.set_fcurve(o, path, i, grid.keys, v, interp=grid.interp)
+
+
+FLAT = "card and paper: a toy car for the paper theatre"
+
+
+def _mats(name, roles, slots, kind, order):
+    out = []
+    for role in order:
+        c = kit.rgb(roles[role], slots, f"{kind}: {role}")
+        out.append(kit.materials.parent_cutout_mats.paper(f"{name}_{role}", c, tuple(min(1.0, 1.1 * v + 0.02) for v in c)))
+    return out
+
+
+def _obj(name, mesh, parent, mats, loc=(0.0, 0.0, 0.0), rot=(0.0, 0.0, 0.0)):
+    o = kit.mesh_object(name, mesh, parent, lambda i: mats[i], loc=loc, rot=rot)
+    o.rotation_mode = "XYZ"
+    kit.exempt(o, FLAT)
+    return o
+
+
+def paper_road(name, root, slots=None):
+    slots = dict(slots or {})
+    O = options(slots)
+    defaults = dict(ROLES)
+    defaults.update({k: v for k, v in paper_car_ROLES.items()})
+    roles = kit.roles(slots, defaults, "paper_road")
+    mats = _mats(name, roles, slots, "paper_road", ROAD_MATS)
+    seed = kit.seed_of("paper_road", O["seed"])
+    _obj(f"{name}_road", road(O), root, mats)
+    _obj(f"{name}_horizon", horizon(O, seed), root, mats)
+    _obj(f"{name}_backcloth", backcloth(O, seed), root, mats)
+    scen = _obj(f"{name}_scenery", scenery(O, seed), root, mats)
+    grid = _grid(O)
+    _key(scen, "location", grid, runner(O, grid.times, grid.arrive), index=1)
+    q = queue(O)
+    if q is not None:
+        _obj(f"{name}_queue", q, root, mats)
+    return card(name, O, {k: roles[k] for k in ROLES})
+
+
+kit.card(paper_road(kit.name, kit.root, slots))

@@ -10,6 +10,7 @@ pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub adapter: String,
+    pub info: wgpu::AdapterInfo,
     pub timestamps: bool,
     pub timestamp_period: f32,
     /// The driver's pipeline cache, loaded from and saved to `cache_path`.
@@ -60,11 +61,16 @@ pub(crate) fn cache_dir() -> Option<PathBuf> {
 impl Gpu {
     /// The GPU, once this process holds the GPU lock (one job at a time: mkr_gpulock).
     pub fn new() -> Result<Gpu> {
-        mkr_gpulock::hold().context("taking the GPU lock")?;
-        pollster::block_on(Self::open())
+        Self::with(wgpu::Features::empty())
     }
 
-    async fn open() -> Result<Gpu> {
+    /// `new`, with those of the features `also` the adapter has: what else works on the device asks for them.
+    pub fn with(also: wgpu::Features) -> Result<Gpu> {
+        mkr_gpulock::hold().context("taking the GPU lock")?;
+        pollster::block_on(Self::open(also))
+    }
+
+    async fn open(also: wgpu::Features) -> Result<Gpu> {
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
         desc.backends = wgpu::Backends::VULKAN;
         desc.flags = wgpu::InstanceFlags::empty().with_env();
@@ -90,6 +96,7 @@ impl Gpu {
         let timestamps = have.contains(wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS);
         let caching = have.contains(wgpu::Features::PIPELINE_CACHE);
         let features = need
+            | (also & have)
             | if timestamps { wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS } else { wgpu::Features::empty() }
             | if caching { wgpu::Features::PIPELINE_CACHE } else { wgpu::Features::empty() };
         let limits = adapter.limits();
@@ -133,6 +140,7 @@ impl Gpu {
             device,
             queue,
             adapter: format!("{} ({:?}, {})", info.name, info.backend, info.driver_info),
+            info,
             timestamps,
             timestamp_period,
             cache,

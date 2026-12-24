@@ -1,0 +1,271 @@
+"""Props).
+
+    [[prop]]
+    name = "hat"
+    card = "library:paper_cowboy_hat"
+    attach = "<cast>:head"
+    attach_rot = [-90, 0, 0]                      # stands it on a head bone (+Y up); tilt it back by a few more
+    slots = { on = 13.0, holes = [[0.07, -0.035, 0.036, 0.026], [-0.075, -0.02, 0.036, 0.024]], step = 12 }
+
+    [[prop]]
+    name = "bag_floor"
+    card = "library:backpack"
+    at = [0.4, -0.3, 0.0]
+    slots = { drop = [12.2, 0.8], straps = "loose", step = 12 }
+
+    [[prop]]
+    name = "ball_1"
+    card = "library:paper_ball"
+    slots = { throw = { t = 0.0833, from = [1.2, -0.6, 1.8], to = [0.1, 0.0, 1.3], bounce = [0.6, -0.4, 0.9] }, step = 12 }
+
+Objects: the hat `<name>_hat`; the backpack `<name>_bag` under the empty `<name>_body` (the drop: its location and
+rotation about X); the desk `<name>_desk`; the notebook `<name>_book` and, with `key = true`, `<name>_page_key` (the
+right page's card, flat, in the `key` colour); the pencil `<name>_pencil`; the ball `<name>_ball` (its throw on its
+location and rotation); the closet `<name>_walls` (flat panels), `<name>_closet` (shelf, rods, coats) and `<name>_door` (origin on the hinge, opening on rotation z).
+Card and paper are flat on purpose (`mk_form_exempt`); the turned and bent pieces are forms."""
+import math
+
+import numpy as np
+
+BOOK_ROLES = {"paper": "base", "rule": "foam:base:0.5", "margin": "love:base:0.4", "cover": "pine:text:0.3",
+              "coil": "subtle", "key": "#20c84a"}
+PENCIL_ROLES = {"barrel": "gold", "wood": "gold:base:0.6", "lead": "text", "ferrule": "subtle", "eraser": "rose"}
+BALL_ROLES = {"paper": "base"}
+CLOSET = {"inside": [1.30, 0.60, 2.30], "door": [0.80, 2.00], "shelf": {"z": 1.30, "y": [0.20, 0.50], "half": 0.16},
+          "rod": {"z": 1.80, "y": 0.30, "inner": 0.20}, "coats": 3}
+CLOSET_ROLES = {"wall": "overlay:text:0.4", "trim": "surface:text:0.3", "door": "surface:text:0.2",
+                "knob": "gold", "shelf": "overlay:text:0.3", "rod": "subtle", "hanger": "gold:text:0.3",
+                "coat_a": "pine:text:0.4", "coat_b": "love:text:0.45", "coat_c": "gold:text:0.45"}
+BOOK_MATS, PENCIL_MATS, BALL_MATS, CLOSET_MATS = tuple(BOOK_ROLES), tuple(PENCIL_ROLES), tuple(BALL_ROLES), tuple(CLOSET_ROLES)
+
+
+def _num(v, what, lo=None, hi=None):
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise ValueError(f"{what}: a number, got {v!r}")
+    if (lo is not None and v < lo) or (hi is not None and v > hi):
+        raise ValueError(f"{what}: {v!r} is outside {lo}..{hi}")
+    return float(v)
+
+
+def _vec(v, what, n=3):
+    if not isinstance(v, (list, tuple)) or len(v) != n:
+        raise ValueError(f"{what}: a list of {n} numbers, got {v!r}")
+    return [_num(x, what) for x in v]
+
+
+def common_options(slots, kind):
+    """`on`, `off` (clip seconds: shown in [on, off)), `step`, `step_from`, `size` (a uniform scale of the meshes)."""
+    o = {"on": None, "off": None, "step": 0.0, "step_from": 0.0, "size": 1.0}
+    for k in ("on", "off"):
+        if slots.get(k) is not None:
+            o[k] = _num(slots[k], f"{kind}: {k}")
+    if "step" in slots:
+        o["step"] = _num(slots["step"], f"{kind}: step", 0.0, 240.0)
+    if "step_from" in slots:
+        o["step_from"] = _num(slots["step_from"], f"{kind}: step_from")
+    if "size" in slots:
+        o["size"] = _num(slots["size"], f"{kind}: size", 0.1, 5.0)
+    return o
+
+
+def shown(o, t):
+    """Per clip second: shown in [on, off)."""
+    t = np.asarray(t, float)
+    s = np.ones(len(t), bool)
+    if o["on"] is not None:
+        s &= t >= o["on"] - 1e-9
+    if o["off"] is not None:
+        s &= t < o["off"] - 1e-9
+    return s
+
+
+def _outward(m):
+    return m if m.volume() > 0 else m.flip()
+
+
+def _box(size, center, r, mat, rot=None):
+    m = geo.rounded_box(size, (0.0, 0.0, 0.0), r=r, k=2, mat=mat)
+    if rot is not None:
+        m = m.apply(geo.rot_matrix(*rot))
+    return _outward(m.moved(center))
+
+
+def _lathe(profile, seg, mat, phase=0.0):
+    return _outward(geo.lathe(profile, seg=seg, mat=mat, phase=phase))
+
+
+# ===================================================================================================================
+# the closet seen from inside
+# ===================================================================================================================
+def closet_options(slots):
+    o = common_options(slots, "closet_interior")
+    o["open"] = None
+    if slots.get("open") is not None:
+        t, dur = _vec(slots["open"], "closet_interior: open = [t, dur]", 2)
+        o["open"] = (t, max(dur, 0.05))
+    o["angle"] = _num(slots.get("angle", 100.0), "closet_interior: angle", 0.0, 170.0)
+    return o
+
+
+def door_angle(o, t):
+    """The door's opening in degrees per clip second: shut until `t - dur`, eased out to `angle` ON `t`, a small
+    swing back after."""
+    t = np.asarray(t, float)
+    if o["open"] is None:
+        return np.zeros(len(t))
+    t1, dur = o["open"]
+    u = np.clip((t - (t1 - dur)) / dur, 0.0, 1.0)
+    ease = 1.0 - (1.0 - u) ** 2
+    after = np.clip((t - t1) / 0.4, 0.0, 1.0)
+    return o["angle"] * ease - 6.0 * np.sin(np.pi * after) * (after > 0)
+
+
+def _coat(x, y, mat, length, yaw, hanger_mat, rod_z):
+    zs = np.array([0.0, -0.03, -0.07, -0.12, -0.45, -0.80 * length, -length])
+    hw = np.array([0.05, 0.17, 0.215, 0.22, 0.21, 0.225, 0.235])
+    hd = np.array([0.03, 0.07, 0.085, 0.09, 0.085, 0.075, 0.07])
+    phi = np.linspace(0.0, 2 * np.pi, 20, endpoint=False)
+    top = rod_z - 0.06
+    sec = np.array([np.stack([hd[i] * np.cos(phi), hw[i] * np.sin(phi), np.full(20, top + zs[i])], -1)
+                    for i in range(len(zs))])
+    body = _outward(geo.skin(sec[::-1], caps=(True, True), mat=mat))
+    hook = geo.tube(np.array([(0.0, 0.0, top + 0.01), (0.0, 0.0, rod_z + 0.012), (0.0, 0.018, rod_z + 0.03),
+                            (0.0, 0.03, rod_z + 0.012)]), 0.0025, sides=6, mat=hanger_mat)
+    bar = geo.tube(np.array([(0.0, -0.20, top - 0.04), (0.0, 0.0, top + 0.01), (0.0, 0.20, top - 0.04)]), 0.005,
+                 sides=8, mat=hanger_mat)
+    R = geo.rot_matrix(0.0, 0.0, yaw)
+    return [m.apply(R, (x, y, 0.0)) for m in (body, hook, bar)]
+
+
+def closet_meshes(o, seed=3):
+    """{part: [Mesh]}: `walls` (walls, floor, ceiling, the doorway's casing: flat panels of a room), `room` (the shelf,
+    the rods, the coats on their hangers) and `door` (the door in its own frame: the hinge at its origin, closed along
+    -X)."""
+    M = {r: CLOSET_MATS.index(r) for r in CLOSET_MATS}
+    w, d, h = CLOSET["inside"]
+    dw, dh = CLOSET["door"]
+    T = 0.03
+    hw = w / 2
+    room = [_box((w + 2 * T, d + T, T), (0.0, d / 2 - T / 2, -T / 2), 0.004, M["wall"]),                 # floor
+            _box((w + 2 * T, d + T, T), (0.0, d / 2 - T / 2, h + T / 2), 0.004, M["wall"]),              # ceiling
+            _box((T, d + 0.10, h), (hw + T / 2, d / 2 - 0.05, h / 2), 0.004, M["wall"]),
+            _box((T, d + 0.10, h), (-hw - T / 2, d / 2 - 0.05, h / 2), 0.004, M["wall"]),
+            _box((w + 2 * T, T, h), (0.0, d + T / 2, h / 2), 0.004, M["wall"]),                          # back
+            _box((hw - dw / 2, 0.10, h), ((hw + dw / 2) / 2, -0.05, h / 2), 0.004, M["wall"]),            # front, beside
+            _box((hw - dw / 2, 0.10, h), (-(hw + dw / 2) / 2, -0.05, h / 2), 0.004, M["wall"]),
+            _box((dw, 0.10, h - dh), (0.0, -0.05, dh + (h - dh) / 2), 0.004, M["wall"])]                   # header
+    for sx in (1, -1):                                                                                     # casing
+        room.append(_box((0.06, 0.018, dh + 0.06), (sx * (dw / 2 + 0.03), 0.009, (dh + 0.06) / 2), 0.004, M["trim"]))
+    room.append(_box((dw + 0.12, 0.018, 0.06), (0.0, 0.009, dh + 0.03), 0.004, M["trim"]))
+    walls, room = room, []
+    sh = CLOSET["shelf"]
+    y0, y1 = sh["y"]
+    room.append(_box((2 * sh["half"], y1 - y0, 0.025), (0.0, (y0 + y1) / 2, sh["z"] - 0.0125), 0.004, M["shelf"]))
+    for sx in (1, -1):
+        room.append(_box((0.02, y1 - y0 - 0.02, 0.09), (sx * (sh["half"] - 0.03), (y0 + y1) / 2, sh["z"] - 0.07),
+                         0.004, M["shelf"]))
+    rod = CLOSET["rod"]
+    rng = np.random.default_rng(seed)
+    coats = ("coat_a", "coat_b", "coat_c")
+    for sx in (1, -1):
+        room.append(geo.tube(np.array([(sx * hw, rod["y"], rod["z"]), (sx * rod["inner"], rod["y"], rod["z"])]), 0.012,
+                           sides=12, mat=M["rod"]))
+        for i in range(CLOSET["coats"]):
+            x = sx * (rod["inner"] + 0.10 + i * (hw - rod["inner"] - 0.16) / max(CLOSET["coats"] - 1, 1))
+            room += _coat(x, rod["y"], M[coats[(i + (sx > 0)) % 3]], rng.uniform(0.85, 1.05),
+                          -sx * 30.0 + rng.uniform(-8, 8), M["hanger"], rod["z"])     # turned toward the doorway
+    door = [_box((dw - 0.01, 0.035, dh - 0.01), (-(dw - 0.01) / 2, 0.0175, (dh - 0.01) / 2 + 0.005), 0.004, M["door"])]
+    a = np.linspace(0.0, np.pi, 9)
+    knob = _lathe(np.stack([0.022 * np.sin(a), -0.022 * np.cos(a)], -1), 12, M["knob"])
+    for yy in (-0.025, 0.06):                                    # a knob each side, near the free edge
+        door.append(knob.moved((-(dw - 0.08), yy, 0.95)))
+    return {"walls": walls, "room": room, "door": door}
+
+
+def closet_hinge():
+    dw = CLOSET["door"][0]
+    return (dw / 2 - 0.005, -0.10, 0.0)
+
+
+def closet_card(name, o, roles):
+    w, d, h = CLOSET["inside"]
+    dw, dh = CLOSET["door"]
+    hx, hy, _ = closet_hinge()
+    sh = CLOSET["shelf"]
+    return {"size": [round(w + 0.06, 4), round(d + 0.13, 4), round(h + 0.06, 4)], "origin": "keep", "front": "-Y",
+            "slots": dict(roles), "colliders": [],
+            "use": {"anchor": [{"name": "hinge", "point": [hx, hy, 0.0], "dir": [0.0, 0.0, 1.0]},
+                               {"name": "handle", "point": [round(hx - (dw - 0.08), 4), round(hy - 0.025, 4), 0.95],
+                                "dir": [0.0, -1.0, 0.0], "object": f"{name}_door"},
+                               {"name": "shelf", "point": [0.0, round(sum(sh["y"]) / 2, 4), sh["z"]],
+                                "dir": [0.0, 0.0, 1.0]},
+                               {"name": "stand", "point": [0.0, -0.25, 0.0], "dir": [0.0, 1.0, 0.0]},
+                               {"name": "stand_open", "point": [-0.15, -0.72, 0.0], "dir": [0.0, 1.0, 0.0]},
+                               {"name": "lens_under", "point": [0.0, 0.58, 1.12],
+                                "dir": [0.0, -1.0, 0.0]},
+                               {"name": "lens_over", "point": [0.0, 0.50, 1.50], "dir": [0.0, -1.0, 0.0]}],
+                    "rest": [{"name": "shelf", "type": "plane", "center": [0.0, round(sum(sh["y"]) / 2, 4), sh["z"]],
+                              "normal": [0.0, 0.0, 1.0], "size": [2 * sh["half"], round(sh["y"][1] - sh["y"][0], 4)]}],
+                    "look": [{"name": "doorway", "point": [0.0, 0.0, round(dh / 2, 4)]}]},
+            "door": {"object": f"{name}_door", "open": list(o["open"]) if o["open"] else None, "angle": o["angle"],
+                     "size": [dw, dh]}}
+
+
+def _mats(name, roles, slots, kind):
+    mats = {}
+    for role, spec in roles.items():
+        c = kit.rgb(spec, slots, f"{kind}: {role}")
+        mats[role] = kit.materials.parent_cutout_mats.paper(f"{name}_{role}", c, tuple(min(1.0, 1.1 * v + 0.02) for v in c))
+    return mats
+
+
+def _object(name, meshes, parent, mats, order, loc=(0.0, 0.0, 0.0)):
+    o = kit.mesh_object(name, geo.merge(meshes), parent, lambda i: mats[order[i]], loc=loc)
+    o.rotation_mode = "XYZ"
+    return o
+
+
+def _key_shown(o, keys, shown):
+    """hide_render and hide_viewport keyed CONSTANT where `shown` (per key) changes, and on the first key."""
+    shown = np.asarray(shown, bool)
+    ch = np.concatenate([[True], shown[1:] != shown[:-1]])
+    for attr in ("hide_render", "hide_viewport"):
+        setattr(o, attr, not bool(shown[0]))
+        kit.set_fcurve(o, attr, 0, np.asarray(keys, float)[ch], (~shown[ch]).astype(float), interp="CONSTANT")
+
+
+def _times(o):
+    clock = kit.clock
+    f0, fps = clock.frame0, clock.fps
+    return kit.key_times(clock.start, clock.end, f0, fps, o["step"], o["step_from"])
+
+
+def _shown_keys(objs, o, extra=None):
+    if o["on"] is None and o["off"] is None and extra is None:
+        return
+    keys, times, _interp = _times(o)
+    vis = shown(o, times) if extra is None else extra(times)
+    for ob in objs:
+        _key_shown(ob, keys, vis)
+
+
+def _setup(name, slots, roles, kind):
+    slots = dict(slots or {})
+    r = kit.roles(slots, roles, kind)
+    return slots, r, _mats(name, r, slots, kind)
+
+
+name = kit.name
+root = kit.root
+slots, roles, mats = _setup(name, slots, CLOSET_ROLES, "closet_interior")
+o = closet_options(slots)
+parts = closet_meshes(o)
+walls = kit.exempt(_object(f"{name}_walls", parts["walls"], root, mats, CLOSET_MATS),
+                  "the walls of a room seen from inside")
+room = _object(f"{name}_closet", parts["room"], root, mats, CLOSET_MATS)
+door = _object(f"{name}_door", parts["door"], root, mats, CLOSET_MATS, loc=closet_hinge())
+if o["open"] is not None:
+    keys, times, interp = _times(o)
+    kit.set_fcurve(door, "rotation_euler", 2, keys, np.radians(door_angle(o, times)), interp=interp)
+_shown_keys([walls, room, door], o)
+kit.card(closet_card(name, o, roles))

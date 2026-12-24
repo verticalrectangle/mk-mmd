@@ -1,0 +1,388 @@
+"""Bedroom decor props: `poster_80s`, `alarm_clock`, `bedroom_nightstand`, `wall_shelf`.
+
+Conventions. Metres, Z up, floor z = 0, front = local -Y (the side a person faces), everything named `<name>_<part>`,
+colours only from palette slots (blended in linear light; `paper` / `ink` = the brightest / darkest neutral slot of the
+palette), built deterministically (random choices come from the instance name or `seed`). Builder options are
+non-colour keys of `[[prop]] slots`. Hidden helpers are empties or objects flagged `mk_collider` (not rendered, not part
+of the card's `size`). Procedural materials only, no image files; for EEVEE.
+
+poster_80s - a printed paper poster on a wall. Frame: origin = the centre of the sheet on the wall plane (the wall is
+y = 0), the sheet faces -Y, +Z up, +X right as seen from the room ("wall_center", as cafe_poster). The sheet is slightly
+bowed paper whose mean plane stands ~3 mm off the wall (1.2 mm at a fixing, up to ~5 mm between). Options (slots):
+  style    sunset_grid (default) | memphis | trio | car | sunburst
+             sunset_grid  synthwave: striped sun behind faceted mountains with a neon ridge line, stars, a perspective
+                          neon grid floor (foam / iris), chrome logotype blocks, keyline
+             memphis      pale field with terrazzo specks and confetti, flat stickers with drop shadows and pattern
+                          fills (zigzags, hex dots, stripes, checker, triangle), squiggle, rainbow arcs
+             trio         a circle, a triangle and a square mixing light over concentric rings, sparkles, a chrome
+                          logotype and rows of small print (abstract blocks: no readable text anywhere)
+             car          a low wedge coupe in side view (dark body, lit roof edge, tinted glass, wheels, head and tail
+                          light) on a road against banded sunset stripes and a pale sun, chrome title
+             sunburst     banded sun on the horizon, rays, glints on the sea, two palm silhouettes (overlay)
+  width, height  sheet size in metres (default 0.50 x 0.70; 0.60 x 0.90 and 0.40 x 0.30 work: the layout adapts to the
+                 aspect)
+  margin   white paper margin around the print, metres (default 0)
+  mount    pins (default: four push-pins at the corners, `<name>_pin1..4`) | tape (two strips across the top corners,
+           `<name>_tape1..2`, the free end curls out) | none
+  folds    cross (default: one vertical and one horizontal crease, faint) | thirds (two letter folds) | none
+  torn     corners torn off: "TR", "TL,BR", ["BL"] ... (default none; pins / tape are left out at a torn corner)
+  variant  colourway: 0 as drawn, 1 warm <-> cool slots swapped, 2 rotated (a re-assignment of the accent slots)
+  seed     changes the random layout (mountain ridge, ...);   accent  slot name of the pins / tape (default by name)
+The print is shader-node maths (`bedroom_decor_prints`, compiled by `bedroom_decor_nodes`): resolution independent,
+anti-aliased, with a faint warm paper cast, fibre grain and bump, softly worn creases, and a printed-look sheen: the ink
+is a little glossier than the bare paper (no emission). The designs are mid-value with bright accents (checked on
+rose-pine-moon: nothing near-black, readable at 2-3 m under a weak light).
+  Objects: `<name>_print` (material `<name>_paper`), `<name>_pin1..4` (materials `_pin`, `_needle`) or
+  `<name>_tape1..2` (`_tape`), empties `<name>_TL / TR / BR / BL` (the sheet's corners on its front face).
+  Card: origin "wall_center", front "-Y"; use.anchor TL TR BR BL; use.surface `print` (centre = the sheet's centre on its
+  front face, normal [0, -1, 0], up [0, 0, 1], size [width, height]); use.look `print`; no colliders; extra keys `style`
+  and `printed` (size of the printed area).
+
+alarm_clock - a bedside digital alarm clock, 0.16 x 0.07 x 0.07 m. Frame: origin on the table under the centre of the
+footprint ("floor_center"), the display faces -Y (the face leans back 15 degrees). Options: `time` "HH:MM" or "H:MM"
+(default "02:47"; a one-digit hour leaves the first digit blank), `led` slot of the lit segments (default love; gold
+works), `light` watts of the small point light that spills the display's glow on the table (default 0.2, 0 = none).
+Objects: `_shell` (moulded pale case: the side profile with fillets of 3 / 9 / 11 / 5.5 mm, both ends rolled over by 10 mm,
+one cage from `bedroom_decor_soft.clock_shell`), `_plinth` (rolled slab, plan corners 14 mm), `_stripe`, `_feet` (domes),
+`_plate` and `_glass` (display plate and
+smoked pane) on the empty `_face`, `_seg_on` / `_seg_off` (lit segments are emissive meshes; unlit ones glow faintly),
+`_colon`, `_alarm_led`, `_btn1/2` (gold, iris), `_grille`, `_slot` / `_knob` (alarm slider), `_col_body` (collider), light
+`_light`. Custom properties on the root, all keyable: `glow` (gain of the display's emission and of the light, 0..4,
+default 1), `colon` (0/1, the colon's lit state: key it to blink), `alarm` (0/1: alarm LED and the slider knob, driven).
+Card: use.look `display` (a point 3.6 mm in front of the plate), use.surface `display` (centre, normal
+[0, -0.964, 0.266], up [0, 0.266, 0.964], size [0.132, 0.042]); one box collider (rnd 4 mm); extra keys `time` and
+`properties`.
+
+bedroom_nightstand - a small Memphis bedside cabinet, 0.40 x 0.35 x 0.55 m, origin on the floor under the centre
+("floor_center"), the drawer faces -Y. Moulded, not boxy (`form` score 0.02): every slab is a `bedroom_decor_soft.soft_slab`,
+a plan outline with large corner radii and both rims rolled over. Parts: `_top` (terrazzo laminate, 25 mm, plan corners
+45 mm, bullnose teal edge), `_body` (drawer carcass z 0.405-0.525, plan corners 50 mm, rims rolled 26 / 22 mm), `_reveal`,
+`_drawer` (a crowned pad, 4 mm crown, rolled rim; pink front with an iris triangle, gold zigzags and a foam dot patch: a
+procedural
+pattern in object metres), `_pull` (gold tube), `_legs` (four splayed teal tubes), `_feet` (metal caps), `_shelf` (iris
+board at z 0.20), colliders `_col_top` (the slab) and `_col_body` (the drawer unit). The drawer is fixed (closed).
+Card: use.rest `top` (plane, centre [0, 0, 0.55], normal +Z, size [0.40, 0.35]) and `shelf` (plane at z 0.209, size
+[0.304, 0.253]); use.look `top`; 2 box colliders (rnd 4 mm). No options. The pull stands 7 mm proud of the slab's front
+(visible size 0.40 x 0.357 x 0.55).
+
+wall_shelf - a floating wall shelf with things on it. Frame: origin = the centre of the board's top-back edge on the wall
+plane ("wall_center", the wall is y = 0): the board is x -0.40..0.40, y -0.20..0, z -0.03..0 (its top is z = 0), front
+-Y, +Z up. Option `seed` (default 0) varies the books. Parts: `_board` (pale lacquer, teal front edge, no visible
+brackets), `_books` (nine real books in one mesh at the LEFT end, x -0.37..-0.06, 15-27 cm tall: a round spine, boards
+a little larger than the page block, a bowed fore-edge, bands and a label printed on the curved spine, a few pulled out
+by up to 7 mm, the last one leaning on its neighbour), `_tapes` (four compact cassettes 100 x 63.5 x 12.5 mm lying flat
+in a stack, rounded shells, coloured printed spines, the top one with label, window and hubs; x about -0.04..0.07, 5 cm
+tall), `_ornament` (a Memphis totem: rounded cylinder, ball, soft-tipped cone, at x 0.345, 12 cm tall),
+colliders `_col_board`, `_col_books`. Card: use.rest `top` (the whole board: centre [0, -0.10, 0], size [0.80, 0.20]) and
+`free` (the stretch NOT taken by the books, tapes and totem, x 0.10..0.30: centre [0.20, -0.10, 0], size [0.20, 0.17]:
+put the clock or another small prop there); use.look `top`; 2 box colliders; extra key `zones` (x ranges of books, tapes,
+ornament, free). The books stand with their backs 12 mm in front of the wall."""
+import math
+
+import numpy as np
+
+# ================================================================= alarm clock
+# Frame: origin on the table under the centre of the footprint, +Z up, front (the display) toward -Y.
+CLOCK_W, CLOCK_D = 0.16, 0.07                       # footprint (X, Y)
+CLOCK_PLINTH = (0.002, 0.014)                       # dark base: z range (feet below it)
+CLOCK_FRONT_BOTTOM, CLOCK_FRONT_TOP = (-0.0325, 0.014), (-0.019, 0.063)      # (y, z) of the sloped front face
+CLOCK_BACK_TOP = (0.035, 0.068)
+PLATE_W, PLATE_H = 0.132, 0.042                     # the display plate on the face
+DIGIT_W, DIGIT_H, SEG_T, SEG_GAP, SLANT = 0.0205, 0.030, 0.0036, 0.0008, 6.0
+DIGIT_SEGMENTS = {"0": "abcdef", "1": "bc", "2": "abged", "3": "abgcd", "4": "fgbc", "5": "afgcd", "6": "afgedc",
+                  "7": "abc", "8": "abcdefg", "9": "abcdfg", " ": ""}
+
+
+def parse_time(text):
+    """'02:47' / '2:47' -> four display characters (a one-digit hour leaves the first digit blank). ValueError if the
+    text is not a 12/24-hour clock time."""
+    s = str(text).strip()
+    hh, sep, mm = s.partition(":")
+    if sep != ":" or not hh.isdigit() or not mm.isdigit() or len(hh) not in (1, 2) or len(mm) != 2:
+        raise ValueError(f"time {text!r}: expected H:MM or HH:MM")
+    if int(hh) > 23 or int(mm) > 59:
+        raise ValueError(f"time {text!r} is not a time of day")
+    return tuple(hh.rjust(2) + mm)
+
+
+def face_frame():
+    """The clock's sloped front face: (tilt from vertical in radians, centre (y, z), length along the face, out normal
+    (nx, ny, nz), up vector along the face (ux, uy, uz))."""
+    (y0, z0), (y1, z1) = CLOCK_FRONT_BOTTOM, CLOCK_FRONT_TOP
+    phi = math.atan2(y1 - y0, z1 - z0)
+    return (phi, ((y0 + y1) / 2, (z0 + z1) / 2), math.hypot(y1 - y0, z1 - z0),
+            (0.0, -math.cos(phi), math.sin(phi)), (0.0, math.sin(phi), math.cos(phi)))
+
+
+def top_z(y):
+    """Height of the clock's top surface at depth y (it slopes up toward the back)."""
+    (y0, z0), (y1, z1) = CLOCK_FRONT_TOP, CLOCK_BACK_TOP
+    return z0 + (z1 - z0) * (y - y0) / (y1 - y0)
+
+
+def display_cells(gap=0.0045, colon_w=0.010, colon_gap=0.004):
+    """x of the four digit centres and of the colon centre on the display plate: [d1, d2, colon, d3, d4] centred on
+    the plate (a layout of two digit pairs around the colon)."""
+    total = 4 * DIGIT_W + 2 * gap + colon_w + 2 * colon_gap
+    x = -total / 2
+    d1 = x + DIGIT_W / 2
+    d2 = d1 + DIGIT_W + gap
+    colon = d2 + DIGIT_W / 2 + colon_gap + colon_w / 2
+    d3 = colon + colon_w / 2 + colon_gap + DIGIT_W / 2
+    d4 = d3 + DIGIT_W + gap
+    return {"digits": (d1, d2, d3, d4), "colon": colon, "width": total}
+
+
+def _hex_bar(cx, cy, length, t, vertical):
+    """Elongated hexagon (pointed ends) centred at (cx, cy), `length` tip to tip, `t` thick, counter-clockwise."""
+    a, b = length / 2, t / 2
+    if vertical:
+        pts = [(0.0, -a), (b, -a + b), (b, a - b), (0.0, a), (-b, a - b), (-b, -a + b)]
+    else:
+        pts = [(-a, 0.0), (-a + b, -b), (a - b, -b), (a, 0.0), (a - b, b), (-a + b, b)]
+    return [(cx + x, cy + y) for x, y in pts]
+
+
+def segment_polygons(w=DIGIT_W, h=DIGIT_H, t=SEG_T, gap=SEG_GAP, slant=SLANT):
+    """The seven segments {a..g: [(x, y)] hexagon} of one digit centred at the origin of its cell, sheared by `slant`
+    degrees (italic). a top, b top right, c bottom right, d bottom, e bottom left, f top left, g middle."""
+    lh, lv = w - t - gap, h / 2 - t - gap
+    raw = {"a": (0.0, h / 2 - t / 2, lh, False), "g": (0.0, 0.0, lh, False), "d": (0.0, -h / 2 + t / 2, lh, False),
+           "f": (-w / 2 + t / 2, h / 4, lv + t * 0.5, True), "b": (w / 2 - t / 2, h / 4, lv + t * 0.5, True),
+           "e": (-w / 2 + t / 2, -h / 4, lv + t * 0.5, True), "c": (w / 2 - t / 2, -h / 4, lv + t * 0.5, True)}
+    k = math.tan(math.radians(slant))
+    return {s: [(x + y * k, y) for x, y in _hex_bar(cx, cy, ln, t, v)] for s, (cx, cy, ln, v) in raw.items()}
+
+
+def rounded_poly(pts, radii, n=6):
+    """Polygon `pts` [(u, v)] with corner i rounded by radii[i] (a float for all; 0 keeps a corner sharp). A radius that
+    does not fit between its neighbours' tangent points is reduced. Returns the outline, n segments per arc."""
+    out, m = [], len(pts)
+    for i, (px, py) in enumerate(pts):
+        r = radii[i] if hasattr(radii, "__len__") else radii
+        ax, ay = pts[i - 1]
+        bx, by = pts[(i + 1) % m]
+        ux, uy, vx, vy = ax - px, ay - py, bx - px, by - py
+        lu, lv = math.hypot(ux, uy), math.hypot(vx, vy)
+        ux, uy, vx, vy = ux / lu, uy / lu, vx / lv, vy / lv
+        ang = math.acos(max(-1.0, min(1.0, ux * vx + uy * vy)))             # interior angle at the corner
+        if r <= 0.0 or ang < 1e-6 or abs(ang - math.pi) < 1e-6:
+            out.append((px, py))
+            continue
+        t = min(r / math.tan(ang / 2), 0.45 * min(lu, lv))
+        r = t * math.tan(ang / 2)
+        bxs, bys = ux + vx, uy + vy
+        lb = math.hypot(bxs, bys)
+        cx, cy = px + bxs / lb * r / math.sin(ang / 2), py + bys / lb * r / math.sin(ang / 2)
+        a1 = math.atan2(py + uy * t - cy, px + ux * t - cx)
+        a2 = math.atan2(py + vy * t - cy, px + vx * t - cx)
+        da = (a2 - a1 + math.pi) % (2.0 * math.pi) - math.pi                # the short way round
+        out += [(cx + r * math.cos(a1 + da * k / n), cy + r * math.sin(a1 + da * k / n)) for k in range(n + 1)]
+    return out
+
+
+def rounded_rect(hw, hh, r, n=5):
+    """Counter-clockwise outline of a rectangle (half sizes hw, hh) with corner radius r."""
+    return rounded_poly([(hw, hh), (-hw, hh), (-hw, -hh), (hw, -hh)], r, n)
+
+
+# ================================================================= clock case profile
+CLOCK_SHELL_RADII = (0.003, 0.009, 0.011, 0.0055)   # fillets of the case's side profile: front-bottom, back-bottom, back-top, front-top
+CLOCK_END_R = 0.010                                 # the case's ends are rolled over by this much
+
+
+def clock_profile(seg=8):
+    """The case's side profile [(y, z)], counter-clockwise, with its four fillets."""
+    f0, f1, b1 = CLOCK_FRONT_BOTTOM, CLOCK_FRONT_TOP, CLOCK_BACK_TOP
+    return rounded_poly([f0, (b1[0], f0[1]), b1, f1], CLOCK_SHELL_RADII, seg)
+
+
+def slab_profile(thickness, r_top, r_bot=None, n=4):
+    """[(d, h)] for `offset_rings`: the outline moved d inward at height h from the bottom face's rim up a quarter-circle
+    roll (radius r_bot), a straight wall, and over the top roll (radius r_top) to the top face. The radii shrink together
+    when they do not fit in `thickness`."""
+    r_bot = r_top if r_bot is None else r_bot
+    s = min(1.0, 0.98 * thickness / max(r_top + r_bot, 1e-9))
+    rt, rb = r_top * s, r_bot * s
+    prof = [(rb * (1.0 - math.cos(p)), rb * (1.0 - math.sin(p))) for p in np.linspace(0.5 * math.pi, 0.0, n + 1)]
+    prof += [(rt * (1.0 - math.cos(p)), thickness - rt + rt * math.sin(p)) for p in np.linspace(0.0, 0.5 * math.pi, n + 1)]
+    out = [prof[0]]
+    for q in prof[1:]:
+        if abs(q[0] - out[-1][0]) > 1e-9 or abs(q[1] - out[-1][1]) > 1e-9:
+            out.append(q)
+    return out
+
+
+def soft_slab(outline, thickness, r_top, r_bot=None, n=4, dome=0.0, cap_rings=2, mat=0):
+    """A closed block with outward normals: the plan `outline` (m, 2) with both rims rolled over, bottom face at z = 0, top
+    face at z = thickness (crowned up by `dome` in the middle)."""
+    R = geo.offset_rings(outline, slab_profile(thickness, r_top, r_bot, n))
+    return geo.cage(R, closed=True, caps=("fan", "fan"), cap_axes=((0, 0, -1), (0, 0, 1)), cap_bulge=(0.0, dome),
+                   cap_rings=cap_rings, mat=mat)
+
+
+def clock_shell(r_end=None, n=5, seg=8):
+    """The clock's case as a cage: rings along x, each the side profile (y, z) of `LAY.clock_profile()` scaled about its
+    box centre so that its extreme points move in by d; the ends follow a quarter circle of radius `r_end`. Closed, outward
+    normals; x from -CLOCK_W / 2 to +CLOCK_W / 2."""
+    r = CLOCK_END_R if r_end is None else r_end
+    prof = np.asarray(clock_profile(seg), float)
+    lo, hi = prof.min(0), prof.max(0)
+    c, half = (lo + hi) / 2.0, (hi - lo) / 2.0
+    hw = CLOCK_W / 2.0
+    ts = np.linspace(0.5 * math.pi, 0.0, n + 1)
+    stations = [(-hw + r * (1.0 - math.sin(t)), r * (1.0 - math.cos(t))) for t in ts]
+    stations += [(hw - r * (1.0 - math.sin(t)), r * (1.0 - math.cos(t))) for t in ts[::-1]]
+    rings = []
+    for x, d in stations:
+        yz = c + (prof - c) * (1.0 - d / half)
+        rings.append(np.column_stack([np.full(len(prof), x), yz]))
+    return geo.cage(np.stack(rings), closed=True, caps=("fan", "fan"), cap_axes=((-1, 0, 0), (1, 0, 0)), cap_rings=2)
+
+
+ON, OFF = 3.4, 0.10                                 # emission strength of a lit and of an unlit segment (glow = 1)
+
+
+def _flat(bm, pts, zfn):
+    """A printed decal on the clock's top: a single-sided quad over the (x, y) corners `pts` (counter-clockwise seen
+    from above), laid 0.2 mm over the top surface z = zfn(y). No thickness, so no edges."""
+    bm.face([bm.vert((x, y, zfn(y) + 0.0002)) for x, y in pts])
+
+
+def _prism(bm, pts, w0, w1, to3, mat=0, smooth=True):
+    """Extrude the counter-clockwise polygon `pts` [(u, v)] from w0 to w1; `to3(u, v, w)` places a vertex."""
+    lo = [bm.vert(to3(u, v, w0)) for u, v in pts]
+    hi = [bm.vert(to3(u, v, w1)) for u, v in pts]
+    n = len(pts)
+    for f in [lo[::-1], hi] + [(lo[i], lo[(i + 1) % n], hi[(i + 1) % n], hi[i]) for i in range(n)]:
+        bm.face(f, mat, smooth)
+    return lo + hi
+
+
+def build(name, root, slots=None):
+    K = kit.Kit(name, root, slots)
+    opts = K.slots
+    chars = parse_time(opts.get("time", "02:47"))
+    led = str(opts.get("led", "love"))
+    light_w = float(opts.get("light", 0.2))
+    K.prop("glow", 1.0, 0.0, 4.0, "gain of the display's emission (and of its small light)")
+    K.prop("colon", 1, 0, 1, "the display's colon: 1 lit, 0 unlit (key it for a blinking colon)")
+    K.prop("alarm", 1, 0, 1, "alarm slider and indicator: 1 on, 0 off")
+
+    led_col = K.blend(**{led: 1.0})
+    dark_seg = K.blend(base=.8, overlay=.2)
+    # ---- the case: pale shell over a dark plinth, a gold stripe, rubber feet
+    shell_m = kit.materials.bedroom_decor_clock.plastic(K, "shell", K.blend(text=.60, subtle=.40))
+    plinth_m = kit.materials.bedroom_decor_clock.plastic(K, "plinth", K.blend(overlay=.85, base=.15), rough=0.45, coat=0.1)
+    stripe_m = K.simple_mat("stripe", K.blend(gold=.9, rose=.1), rough=0.4, coat=0.2)
+    hw = CLOCK_W / 2
+    yz = lambda u, v, w: (w, u, v)                                                  # polygon in (y, z), extruded along x
+    f1, b1 = CLOCK_FRONT_TOP, CLOCK_BACK_TOP
+    # moulded case: the side profile has real fillets (3 / 9 / 11 / 5.5 mm) and both ends are rolled over (10 mm)
+    kit.mesh_object(K.oname("shell"), clock_shell(), K.root, lambda r: shell_m)
+    z0, z1 = CLOCK_PLINTH
+    plinth = soft_slab(geo.rrect(2 * hw - 0.001, 0.0665, 0.014, 6), z1 + 0.0004 - z0, 0.0035, 0.003, 3)
+    kit.mesh_object(K.oname("plinth"), plinth, K.root, lambda r: plinth_m, loc=(0.0, 0.00125, z0))
+    bm = geo.Poly()
+    _prism(bm, [(-0.0327, z1 + 0.0006), (-0.0321, z1 + 0.0006), (-0.0321, z1 + 0.0033), (-0.0327, z1 + 0.0033)],
+           -0.069, 0.069, yz)
+    bm.bevel(0.00025, 2, angle=35.0, clamp=True)
+    kit.by_box(K.to_obj("stripe", bm, [stripe_m]))
+    bm = geo.Poly()
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            geo.bm_lathe(bm, [(0.0, 0.0), (0.0050, 0.0), (0.0060, 0.0004), (0.0064, 0.0012), (0.0060, 0.0019), (0.0, 0.0020)],
+                     segs=16, center=(sx * 0.064, sy * 0.0235, 0.0))
+    K.to_obj("feet", bm, [K.simple_mat("rubber", K.blend(overlay=.7, base=.3), rough=0.8)])
+
+    # ---- the front face: a frame placed on the sloped face (x right, y up the face, z out of it)
+    phi, (fy, fz), _, nrm, up = face_frame()
+    face = K.empty("face", loc=(0.0, fy, fz), rot=(math.pi / 2 - phi, 0.0, 0.0), hidden=True)
+    plate_m = kit.materials.bedroom_decor_clock.plastic(K, "plate", K.blend(base=.85, overlay=.15), rough=0.18, coat=0.6, bump=0.0)
+    bm = geo.Poly()
+    geo.bm_box(bm, (PLATE_W, PLATE_H, 0.0012), (0.0, 0.0, 0.0006))
+    bm.bevel(0.0008, 2, angle=35.0, clamp=True)
+    kit.by_box(K.to_obj("plate", bm, [plate_m], parent=face))
+    bm = geo.Poly()
+    geo.bm_box(bm, (PLATE_W + 0.002, PLATE_H + 0.002, 0.0006), (0.0, 0.0, 0.0034))
+    bm.bevel(0.0002, 2, angle=35.0, clamp=True)
+    glass = K.to_obj("glass", bm, [kit.materials.bedroom_decor_clock.glass_mat(K, K.blend(base=.6, overlay=.4))], parent=face)
+    glass.visible_shadow = False
+    kit.by_box(glass)
+
+    # ---- the digits: lit segments in one mesh, unlit ones in another
+    cells = display_cells()
+    polys = segment_polygons()
+    z_lo, z_hi = 0.0013, 0.0021
+    on_bm, off_bm = geo.Poly(), geo.Poly()
+    for cx, ch in zip(cells["digits"], chars):
+        lit = DIGIT_SEGMENTS[ch]
+        for seg, pts in polys.items():
+            _prism(on_bm if seg in lit else off_bm, [(cx + x, y) for x, y in pts], z_lo, z_hi, lambda u, v, w: (u, v, w),
+                   smooth=False)
+    on_m = kit.materials.bedroom_decor_clock.led_mat(K, "seg_on", led_col, dark_seg, ON, ON)
+    off_m = kit.materials.bedroom_decor_clock.led_mat(K, "seg_off", K.blend(**{led: .8}, base=.2), dark_seg, OFF, OFF)
+    for base, sbm, m in (("seg_on", on_bm, on_m), ("seg_off", off_bm, off_m)):
+        sbm.bevel(0.00022, 2, angle=35.0, clamp=True)                                 # lit segments: soft-edged lenses
+        kit.by_box(K.to_obj(base, sbm, [m], parent=face))
+    cbm = geo.Poly()
+    k = math.tan(math.radians(SLANT))
+    for sy in (-1, 1):
+        y = sy * DIGIT_H / 4
+        geo.bm_box(cbm, (0.0034, 0.0034, z_hi - z_lo), (cells["colon"] + y * k, y, (z_lo + z_hi) / 2))
+    cbm.bevel(0.00022, 2, angle=35.0, clamp=True)
+    kit.by_box(K.to_obj("colon", cbm, [kit.materials.bedroom_decor_clock.led_mat(K, "colon", led_col, dark_seg, ON, OFF, level="colon")], parent=face))
+    lbm = geo.Poly()
+    geo.bm_append(lbm, geo.cone(12, 0.0016, 0.0016, z_hi - z_lo), geo.translation((-0.057, 0.0175, (z_lo + z_hi) / 2)))
+    lbm.bevel(0.00022, 2, angle=35.0, clamp=True)
+    kit.by_box(K.to_obj("alarm_led", lbm, [kit.materials.bedroom_decor_clock.led_mat(K, "alarm_led", K.blend(gold=.9, text=.1), dark_seg, ON * 0.7, OFF, level="alarm")], parent=face))
+
+    # ---- top: two small buttons, a speaker grille, the alarm slider
+    top_ang = math.atan2(b1[1] - f1[1], b1[0] - f1[0])
+    btn = {"btn1": (-0.040, K.simple_mat("btn1", K.blend(gold=.85, rose=.15), rough=0.35, coat=0.3)),
+           "btn2": (0.040, K.simple_mat("btn2", K.blend(iris=.9, text=.1), rough=0.35, coat=0.3))}
+    for key, (bx, mat) in btn.items():
+        bm = geo.Poly()
+        _prism(bm, rounded_rect(0.0095, 0.0055, 0.003, 4), -0.0018, 0.0018, lambda u, v, w: (u, v, w))
+        bm.bevel(0.0012, 3, angle=35.0, clamp=True)
+        o = K.to_obj(key, bm, [mat], loc=(bx, -0.0055, top_z(-0.0055) + 0.0012), rot=(top_ang, 0.0, 0.0))
+        kit.by_box(o)
+    grille_m = K.simple_mat("grille", K.blend(overlay=.8, base=.2), rough=0.5)
+    bm = geo.Poly()                                                  # speaker slits: flush printed sheets, no edges
+    for i in range(5):
+        y = 0.0020 + 0.0030 * i
+        _flat(bm, [(-0.0425, y - 0.0006), (0.0425, y - 0.0006), (0.0425, y + 0.0006), (-0.0425, y + 0.0006)], top_z)
+    K.to_obj("grille", bm, [grille_m])
+    bm = geo.Poly()
+    _flat(bm, [(-0.017, 0.01775), (0.017, 0.01775), (0.017, 0.02525), (-0.017, 0.02525)], top_z)
+    K.to_obj("slot", bm, [grille_m])
+    bm = geo.Poly()
+    _prism(bm, rounded_rect(0.0045, 0.0042, 0.0022, 4), -0.0017, 0.0017, lambda u, v, w: (u, v, w))
+    bm.bevel(0.0010, 3, angle=35.0, clamp=True)
+    knob = K.to_obj("knob", bm, [K.simple_mat("knob", K.blend(pine=.9, foam=.1), rough=0.35, coat=0.3)],
+                    loc=(0.0, 0.0215, top_z(0.0215) + 0.0016), rot=(top_ang, 0.0, 0.0))
+    kit.by_box(knob)
+    kit.drive(knob, "location", "-0.0095 + 0.019 * p", index=0, var=("p", root, '["alarm"]'))
+
+    # ---- a hidden collision box and the display's small light
+    cbm = geo.Poly()
+    geo.bm_box(cbm, (CLOCK_W, CLOCK_D, 0.066), (0.0, 0.0, 0.033))
+    col_body = K.collider(K.to_obj("col_body", cbm, []))
+    if light_w > 0.0:
+        # spill only: no round highlight in the glass
+        lo = kit.light(K.oname("light"), "POINT", root, (0.0, -0.05, 0.045), color=K.light(**{led: 1.0})[:3], energy=light_w,
+                       shadow_soft_size=0.02, use_shadow=False, specular_factor=0.0)
+        kit.drive(lo.data, "energy", f"{light_w} * p", var=("p", root, '["glow"]'))
+
+    centre = geo.vec((0.0, fy, fz)) + geo.vec(nrm) * 0.0036
+    use = {"look": [{"name": "display", "point": [round(v, 4) for v in centre]}],
+           "surface": [{"name": "display", "center": [round(v, 4) for v in centre], "normal": [round(v, 4) for v in nrm],
+                        "up": [round(v, 4) for v in up], "size": [PLATE_W, PLATE_H]}]}
+    colliders = [{"type": "box", "object": col_body.name, "rnd": 0.004, "tag": name}]
+    return K.card(use=use, colliders=colliders, origin="floor_center", front="-Y", time="".join(chars).replace(" ", ""),
+                  properties={"glow": 1.0, "colon": 1, "alarm": 1})
+
+
+name = kit.name
+root = kit.root
+kit.card(build(name, root, slots))

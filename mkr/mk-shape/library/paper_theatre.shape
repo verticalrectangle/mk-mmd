@@ -1,0 +1,652 @@
+"""paper_theatre: a toy theatre of construction paper and card, life-size round a figure 1.5 m tall (docs/design.md: Sets).
+
+    [[set]]
+    name = "theatre"
+    kind = "paper_theatre"
+    at = [60.0, 0.0, 0.0]
+    arrive = 13.64              # the proscenium, the curtains and the hanging pieces drop in (absent: there all along)
+    step = 12                   # the set's own motion held 12 times a second, as stop-motion
+
+Frame: she stands at the origin facing -Y on the stage floor, whose top is z = 0.
+
+Objects (`<name>_<part>`): `floor` (corrugated card under its paper, the flutes on its cut front edge, pencil lines),
+`base` (the stage's front under it), `sky` (the backdrop bent round the stage, its stands and pencil lines), `sun` (the
+face, pinned by a brass split pin), `sun_rays` (turning on the pin), `hills_back`, `hills_front`, `grass`, `grass_back`,
+`flies` (the battens and their tape); `frame` (an empty: the carrier that drops in), under it `proscenium` (with the
+valance) and `curtain_L` / `curtain_R` (their origin on their top's middle); per hanging piece (`cloud1`..`cloud3`,
+`star1`..`star5`, `moon`) the pivot `<piece>_hang` (an empty on its batten), the piece `<piece>` and `<piece>_thread`.
+Motion is keyed on them (LINEAR every frame, or CONSTANT steps with `step`); the proscenium's and the curtains' flex are
+shape keys `flex`.
+
+`pond`, `panorama`, `rise`, `night`, `moon`, `loose`, `sun`, `day`) add `wave1`..`wave5`, the wings `wing_R1` ..
+`wing_L2`, the `lane` (an empty) with `pad<i>`, `leaf<i>`, `reeds<i>` and `lily<i>` under it, `tab`, `crank` (under the
+frame) with `crank_knob`, the day halves `day_L` / `day_R`, the spools, `starlight`, `stroke<i>`; what changes shape (a
+half sliding round the backdrop's bends, a lily opening, a stroke drawn) is a flipbook: a shape key `f<k>` per held
+pose, one at 1 at a time.
+
+`cafe`) has no hills, grass, sun or hanging pieces: `wall`, `skyline`, `border` (the sky over the room), `clear`,
+`bunting`, `plant`, its own `flies`, `sky_rip` (the window sky's old taped rip), the lamps `lamp1` / `lamp2` (hung as
+the pieces are: `<lamp>_hang`, `<lamp>`, `<lamp>_thread`), `patch` (the taped rip over the hole), `flaps` (the hole's
+flaps and rim, a flipbook of how open it is) and `slap` (the strip of tape, its origin its middle). `cafe.stage`) the
+café has, besides the border, `clear`, `bunting`, `plant`, `flies` and the hole's pieces: the riser `base`, `wall`, the
+rose window `rose` and its `panes`, `mic_mark`, `house_floor`, `table1`..`table4` (with their chairs), `street` and
+`street_city` and the side and front walls (turned by their part's `yaw`), `house_flies`, `patch_tape` (the rip's tape
+apart), the lamps `lamp1`..`lamp3` and the stars `star1`..`star6` hung as the pieces are, and the crowd: `crowd<i>`
+(body and stick, turned to face the stage) with `crowd<i>_head` on its neck's hinge, and `card<i>`, a card cut round the
+figure of its front picture, its two pictures printed on its faces (packed images on the base colour, so the bake
+carries them and a cel tone draws them). `cafe.coffee`) the café has instead `boards`, `brick_wall`, `window`, `pane`,
+`beam`, `chalkboard`, `shelf`, `table` and the audience's `table1`.., the bulbs `bulb1`.. and the `plant` hung as the
+pieces are, the hole's pieces (always hidden), and per doll `doll<i>` with its arms `doll<i>_arm_L` / `_R` (turned about
+y on its shoulders, their length seen from the front their scale z) and in each fist its penlight `doll<i>_light_L` /
+`_R` (hidden while it is off).
+
+`farm`) has no grass, hills, clouds or plain sun: `lawn_bits`, the rows `grass1`..`grass4` (a shape key `flex` each:
+they sway), `hills1`..`hills3`, `barn` with the window's slip `window`, `silo`, `pump` with its `wheel`, `tree`,
+`fence`, the `sun` on its stick with `sun_rays` and `tab`, its own `flies`, the stars and the moon hung as the pieces
+are, and with `slider` the bracket `slider` and its `slider_knob` (keyed on every frame, LINEAR, off the set's steps: a
+hand drags it)."""
+import math
+
+import numpy as np
+
+import theatre as PT
+import theatre_cafe as PC
+import theatre_farm as PF
+import theatre_office as PO
+import theatre_pond as PP
+import theatre_stage as PS
+
+
+def options(spec):
+    """The [[set]] table checked and filled with DEFAULTS. An unknown key is an error that lists the known ones."""
+    name = spec.get("name", "?")
+    unknown = sorted(set(spec) - set(PT.DEFAULTS) - set(PT.PLACE))
+    if unknown:
+        raise ValueError(f"paper_theatre {name!r}: unknown keys {unknown} (known: {sorted(PT.DEFAULTS)})")
+    o = {}
+    for k, d in PT.DEFAULTS.items():
+        v = spec.get(k, d)
+        if k == "arrive":
+            o[k] = None if v is None else PT._number(v, k)
+        elif k == "seed":
+            if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+                raise ValueError(f"paper_theatre: seed = {v!r}: a whole number, 0 or more")
+            o[k] = v
+        elif k == "colors":
+            v = {} if v is None else v
+            if not isinstance(v, dict):
+                raise ValueError(f"paper_theatre: colors = {v!r}: a table of role = colour")
+            bad = sorted(set(v) - set(PT.paper_theatre_MATS))
+            if bad:
+                raise ValueError(f"paper_theatre: colors: unknown roles {bad} (roles: {', '.join(PT.paper_theatre_MATS)})")
+            o[k] = dict(v)
+        elif k == "step_from":
+            o[k] = PT._number(v, k)
+        elif k == "still":
+            o[k] = PT._still(v)
+        elif k in PP.KEYS:
+            o[k] = PP.check(k, v)
+        elif k == "cafe":
+            o[k] = PC.check(v)
+        elif k == "farm":
+            o[k] = PF.check(v)
+        elif k == "office":
+            o[k] = PO.check(v)
+        else:
+            o[k] = PT._number(v, k, *PT.RANGES[k])
+    if o["cafe"] is not None and PP.on(o):
+        raise ValueError(f"paper_theatre {name!r}: the café is a dressing of its own: give `cafe` or the pond's keys "
+                           f"({', '.join(PP.KEYS)}), not both")
+    if o["farm"] is not None and (o["cafe"] is not None or PP.on(o) or o["arrive"] is not None):
+        raise ValueError(f"paper_theatre {name!r}: the farm is a dressing of its own, its pieces there from the start: "
+                           f"give `farm` without `cafe`, `arrive` or the pond's keys ({', '.join(PP.KEYS)})")
+    if o["office"] is not None and (o["cafe"] is not None or o["farm"] is not None or PP.on(o)
+                                    or o["arrive"] is not None):
+        raise ValueError(f"paper_theatre {name!r}: the office is a dressing of its own, its room there from the start: "
+                           f"give `office` without `cafe`, `farm`, `arrive` or the pond's keys ({', '.join(PP.KEYS)})")
+    return o
+
+
+def roles(opts):
+    """The colour roles a theatre uses: ROLES, and POND_ROLES with any of the pond's keys, CAFE_ROLES with `cafe`
+    (where the sky's default is CAFE_SKY) and STAGE_ROLES with its `stage` (STAGE_TONES its defaults of six of
+    them) or COFFEE_ROLES with its `coffee` (COFFEE_TONES its defaults of ten of them), or FARM_ROLES with `farm`
+    (FARM_TONES its defaults of five of them)."""
+    if opts.get("cafe") is not None:
+        sky = (PT.CAFE_SKY, "the paper sky: the backdrop and the border over the café")
+        if opts["cafe"].get("stage") is not None:
+            return {**PT.ROLES, "sky": sky, **PT.CAFE_ROLES, **PT.STAGE_TONES, **PT.STAGE_ROLES}
+        if opts["cafe"].get("coffee") is not None:
+            return {**PT.ROLES, "sky": sky, **PT.CAFE_ROLES, **PT.COFFEE_TONES, **PT.COFFEE_ROLES}
+        return dict(PT.ROLES, sky=sky, **PT.CAFE_ROLES)
+    if opts.get("farm") is not None:
+        return dict(PT.ROLES, **PT.FARM_TONES, **PT.FARM_ROLES)
+    if opts.get("office") is not None:
+        return dict(PT.ROLES, **PT.OFFICE_ROLES)
+    return dict(PT.ROLES, **PT.POND_ROLES) if PP.on(opts) else PT.ROLES
+
+
+def paper_theatre_colours(opts, palette):
+    """{role: (r, g, b)} display-space sRGB floats of every role it uses: the defaults with `colors` over them, then the
+    ripples' four tones drawn together about their mean, `pond.ripples.contrast` of their spread kept."""
+    out = {}
+    for role, (default, _what) in roles(opts).items():
+        spec = opts["colors"].get(role, default)
+        try:
+            out[role] = tuple(float(c) for c in kit.resolve_colour(spec, palette))
+        except ValueError as e:
+            raise ValueError(f"paper_theatre: colors.{role} = {spec!r}: {e}") from None
+    rp = opts["pond"] and opts["pond"]["ripples"]
+    if rp:                                                 # mixed in display space, as "a:b:t" mixes are
+        tones = ("ripple1", "ripple2", "ripple3", "ripple4")
+        mid = np.mean([out[r] for r in tones], axis=0)
+        for r in tones:
+            out[r] = tuple(float(m + rp["contrast"] * (c - m)) for m, c in zip(mid, out[r]))
+    return out
+
+
+def scene(opts):
+    """(Layout, Pond, Cafe, Farm or None): `layout` for these options; with any of the pond's keys paper_theatre_pond's
+    scene (the layout as they change it, and the Pond), with `cafe` paper_theatre_cafe's (the layout and the Cafe),
+    with `farm` paper_theatre_farm's (the layout and the Farm)."""
+    if opts.get("cafe") is not None:
+        return PC.scene(opts)
+    if opts.get("farm") is not None:
+        return PF.scene(opts)
+    if opts.get("office") is not None:
+        return PO.scene(opts)
+    if PP.on(opts):
+        return PP.scene(opts)
+    return PT.layout(opts["width"], opts["height"], opts["depth"], opts["seed"]), None
+
+
+def paper_theatre_card(name, opts, lay, pond=None):
+    """The set's card (docs/design.md: Sets): use.look `stage` (her spot, at mid height), `sun`, `moon`, `cloud<i>`,
+    `star<i>` (where they hang at rest; `object` the piece), a floor collider, no lights, and `theatre`: the drop's and
+    each piece's times, lengths and periods; with the `pond` (paper_theatre_pond), the café (paper_theatre_cafe, `pond`
+    its Cafe) or the farm (paper_theatre_farm, `pond` its Farm) what they add."""
+    look = [{"name": "stage", "point": [0.0, 0.0, 0.85]}]
+    if lay.sun is not None:
+        look.append({"name": "sun", "point": [round(v, 4) for v in lay.sun]})
+    pieces = []
+    for h in lay.hangs:
+        x, y, za = h.anchor
+        look.append({"name": h.name, "point": [round(x, 4), round(y, 4), round(za - h.length - 0.5 * h.size[1], 4)],
+                     "object": f"{name}_{h.name}"})
+        t0 = PT.release(opts, h)
+        pieces.append({"name": h.name, "anchor": [round(v, 4) for v in h.anchor], "length": round(h.length, 4),
+                       "period": round(h.period, 3), "drops": None if t0 is None else round(t0, 3)})
+    arrive = opts["arrive"]
+    info = {"opening": [lay.width, lay.height], "depth": lay.depth, "arrive": arrive,
+            "lands": None if arrive is None else round(arrive + PT.DROP_FALL, 3),
+            "settled": None if arrive is None else round(max(PT.landing(arrive, lay.height) + PT.ROCK[2],
+                                                             max(PT.release(opts, h) for h in lay.hangs) + 1.6), 3),
+            "step": opts["step"], "pieces": pieces, "roles": list(roles(opts))}
+    use = {"look": look, "surface": []}
+    objs = PT.objects(name, lay)
+    if opts.get("cafe") is not None:
+        more, extra = PC.card_extra(name, opts, lay, pond)
+        look += more
+        info.update(extra)
+        objs = PC.objects(name, lay, pond)
+    elif opts.get("office") is not None:
+        more, extra = PO.card_extra(name, opts, lay, pond)
+        look += more
+        info.update(extra)
+        objs = PO.objects(name, lay, pond)
+    elif opts.get("farm") is not None:
+        more, extra = PF.card_extra(name, opts, lay, pond)
+        look += more
+        info.update(extra)
+        objs = PF.objects(name, lay, pond)
+    elif pond is not None:
+        more, rest, extra = PP.card_extra(name, opts, lay, pond)
+        look += more
+        if rest:
+            use["rest"] = rest
+        info.update(extra)
+        objs = PP.objects(name, lay, pond)
+    return {"kind": "paper_theatre", "paths": {}, "use": use,
+            "colliders": [{"type": "floor", "z": 0.0, "tag": name}], "lights": [],
+            "objects": objs, "materials": [f"{name}_{r}" for r in roles(opts)], "theatre": info}
+
+
+def part_mesh(part, seed):
+    """One object's mesh (paper_theatre.Part) in its own frame."""
+    meshes = []
+    bend = part.special.get("bend")
+    bend_all = part.special.get("bend_all", False)        # every plate without a frame of its own, not the first alone
+    for k, p in enumerate(part.plates):
+        m = geo.plate_mesh(p, kit.seed_of(seed, part.name, k))
+        if bend is not None and (k == 0 or (bend_all and p.frame is None)):
+            m = geo.Mesh(PT.sky_bend(m.V, bend), m.Q, m.T, m.Qm, m.Tm)
+            m = m if m.volume() > 0 else m.flip()
+        meshes.append(m)
+    meshes += [PT.tube(p0, p1, r, role) for p0, p1, r, role in part.tubes]
+    meshes += [PT.brad(*b) for b in part.brads]
+    if "corrugated" in part.special:
+        x0, x1, y, z0, z1 = part.special["corrugated"]
+        meshes += PT.corrugated(x0, x1, y, z0, z1)
+    if "pencil_floor" in part.special:
+        meshes += PT.floor_pencil(part.special["pencil_floor"])
+    if "pencil_sky" in part.special:
+        meshes += PT.sky_pencil(part.special["pencil_sky"], bend, kit.seed_of(seed, "sky pencil"))
+    for role, path, normal, width, lift in part.special.get("strips", ()):       # pencil, chalk, a rip's crack
+        meshes.append(PT.band(path, normal, width, 0.0004, role, lift))
+    for path, r, role in part.special.get("cords", ()):                          # a cord sagging between two pins
+        meshes.append(geo.tube(np.asarray(path, float), r, sides=8, mat=PT.MAT[role]))
+    if "lamp" in part.special:
+        meshes += lamp_meshes(part.special["lamp"])
+    meshes += list(part.special.get("meshes", ()))                                # shell Meshes made in the core
+    return geo.merge(meshes)
+
+
+def lamp_meshes(role):
+    """A café lamp (paper_theatre_cafe.lamp_profiles) in its piece's frame: the rolled paper shade in `role` and the
+    paper bulb under it."""
+    shade, bulb = PC.lamp_profiles()
+    out = []
+    for prof, mat, seg in ((shade, PT.MAT[role], 40), (bulb, PT.MAT["bulb"], 24)):
+        m = geo.lathe(prof, seg=seg, mat=mat)
+        out.append(m if m.volume() > 0 else m.flip())
+    return out
+
+
+def proscenium_mesh(part, seed, height):
+    """The proscenium with its valance (the carrier's frame) and its flex shape (offsets at value 1)."""
+    m = part_mesh(part, seed)
+    flex = np.zeros_like(m.V)
+    flex[:, 1] = -PT.proscenium_flex(m.V[:, 2], height)
+    return m, flex
+
+
+FLAT = "flat paper and card: a toy theatre"
+
+
+def _lin(rgb):
+    return tuple(kit.srgb_to_linear(float(c)) for c in rgb)
+
+
+def _materials(name, colours):
+    """mat_of(index) for the shell toolkit: the role's material, made on first use."""
+    made = {}
+
+    def mat_of(i):
+        role = PT.paper_theatre_MATS[i]
+        if role not in made:
+            made[role] = kit.materials.paper_theatre.role(name, role, _lin(colours[role]))
+        return made[role]
+    return mat_of
+
+
+def _empty(name, parent, loc):
+    return kit.empty(name, parent, size=0.15, loc=loc)
+
+
+def _flex(o, offsets):
+    """A shape key `flex` on the object: its vertices moved by `offsets` at value 1 (keyed between -1 and 1)."""
+    return kit.shape_key(o, "flex", kit.points(o) + np.asarray(offsets), 1.0, -1.0)
+
+
+def _key_hidden(o, frames, hidden, viewport=True):
+    """hide_render (and hide_viewport) keyed CONSTANT where `hidden` changes (and on the first frame). A flipbook keys
+    hide_render alone: an object off in the viewport is not evaluated, and the bake checks its shape there."""
+    hidden = np.asarray(hidden, bool)
+    at = np.concatenate([[0], np.flatnonzero(hidden[1:] != hidden[:-1]) + 1])
+    for attr in ("hide_render", "hide_viewport") if viewport else ("hide_render",):
+        setattr(o, attr, bool(hidden[0]))
+        kit.set_fcurve(o, attr, 0, np.asarray(frames, float)[at], hidden[at].astype(float), interp="CONSTANT")
+
+
+def _flipbook(o, shapes, index, frames, interp):
+    """A flipbook on the mesh object `o`, whose mesh is `shapes[index[0]]`: a shape key `f<k>` for every other shape (n,
+    3 positions in its own frame), each at 1 on the keys `index` shows it and 0 elsewhere (only where it changes, and
+    beside a change when LINEAR, so the blend runs from one key to the next)."""
+    basis = int(index[0])
+    frames = np.asarray(frames, float)
+    for k, V in enumerate(shapes):
+        if k == basis:
+            continue
+        keys = kit.shape_key(o, f"f{k}", V)
+        v = (np.asarray(index) == k).astype(float)
+        ch = np.concatenate([[True], v[1:] != v[:-1]])
+        if interp != "CONSTANT":
+            ch = ch | np.concatenate([v[:-1] != v[1:], [True]])
+        kit.set_fcurve(keys, f'key_blocks["f{k}"].value', 0, frames[ch], v[ch], interp=interp)
+
+
+def _house(opts, pond, obs, frames, hidden, flips, f0, fps, start):
+    """With `house`: everything but the water and what floats on it is hidden outside the house's windows, switching on
+    the cut frames themselves; the cover water shows only then. Each object's own hiding (on the set's steps) holds
+    while the house is there."""
+    ks, gone = PP.house_keys(opts, f0, fps, start)
+    keep = PP.keeps(pond)
+    frames = np.asarray(frames, float)
+    for nm, o in obs.items():
+        if o.type != "MESH" or (nm in keep and nm != "cover"):
+            continue
+        own = np.asarray(hidden.get(nm, np.zeros(len(frames), bool)), bool)
+        keys = np.unique(np.concatenate([frames, ks]))
+        i = np.clip(np.searchsorted(frames, keys, side="right") - 1, 0, None)
+        g = gone[np.clip(np.searchsorted(ks, keys, side="right") - 1, 0, None)]
+        _key_hidden(o, keys, ~g if nm == "cover" else (own[i] | g), viewport=nm not in flips)
+
+
+def _cafe(name, root, cafe, seed, mat_of, obs, flips, colours):
+    """The café's moving objects (paper_theatre_cafe) into `obs`: the patch over the hole (and with a stage
+    its tape apart), the hole's flaps and rim (a flipbook made in the shape its first key shows), the strip of tape
+    (its origin its middle, lying on the border) and with a stage its crowd (`_stage`); returns {flipbook object:
+    shape(state) -> its positions}."""
+    obs["patch"] = kit.exempt(kit.mesh_object(f"{name}_patch", part_mesh(cafe.patch, seed), root, mat_of), FLAT)
+    if cafe.patch_tape is not None:
+        obs["patch_tape"] = kit.exempt(kit.mesh_object(f"{name}_patch_tape", part_mesh(cafe.patch_tape, seed), root, mat_of), "masking tape: flat by nature")
+    mesh, positions = PT.flaps_mesh(cafe, seed)
+    states, index = flips["flaps"]
+    shut = geo.Mesh(positions(states[int(index[0])]), mesh.Q, mesh.T, mesh.Qm, mesh.Tm)
+    obs["flaps"] = kit.exempt(kit.mesh_object(f"{name}_flaps", shut, root, mat_of), FLAT)
+    o = kit.exempt(kit.mesh_object(f"{name}_slap", part_mesh(cafe.slap, seed), root, mat_of,
+                                 loc=cafe.slap_rest), "masking tape: flat by nature")
+    o.rotation_mode = "XYZ"
+    o.rotation_euler = kit.euler(cafe.slap_R)
+    obs["slap"] = o
+    if cafe.stage is not None:
+        _stage(name, root, cafe.stage, seed, mat_of, obs, colours["card_edge"])
+    if cafe.coffee is not None:
+        _coffee(name, root, cafe.coffee, seed, mat_of, obs)
+    return {"flaps": positions}
+
+
+def _coffee(name, root, coffee, seed, mat_of, obs):
+    """The coffee house's audience (paper_theatre_coffee) into `obs`: each doll an object on its seat line,
+    its arms objects on its shoulders (turned about y, their length seen from the front their scale z), the penlight in
+    each fist an object under its arm (its origin at the fist)."""
+    for d in coffee.dolls:
+        o = kit.exempt(kit.mesh_object(f"{name}_{d.name}", part_mesh(d.body, seed), root, mat_of, loc=d.at), FLAT)
+        o.rotation_mode = "XYZ"
+        obs[d.name] = o
+        for side in ("L", "R"):
+            arm = kit.exempt(kit.mesh_object(f"{name}_{d.name}_arm_{side}", part_mesh(d.arms[side], seed), o,
+                                           mat_of, loc=d.shoulders[side]), FLAT)
+            arm.rotation_mode = "XYZ"
+            obs[f"{d.name}_arm_{side}"] = arm
+            if side in d.lights:                          # the light in the doll's inner hand
+                obs[f"{d.name}_light_{side}"] = kit.exempt(kit.mesh_object(
+                    f"{name}_{d.name}_light_{side}", part_mesh(d.lights[side], seed), arm, mat_of,
+                    loc=d.fist), FLAT)
+
+
+def _stage(name, root, stage, seed, mat_of, obs, paper):
+    """The café stage's crowd (paper_theatre_stage) into `obs`: each figure an object on its seat line
+    turned to face the stage (its bob and lean are keyed on it), a patron's head an object on its neck's hinge under
+    it; a picture card cut round its pictures' figure (`paper`: the card's colour, display RGB)."""
+    for f in stage.figures:
+        if f.kind == "patron":
+            o = kit.exempt(kit.mesh_object(f"{name}_{f.name}", part_mesh(f.part, seed), root, mat_of, loc=f.at,
+                                         rot=(0.0, 0.0, 180.0)), FLAT)
+            o.rotation_mode = "XYZ"
+            h = kit.exempt(kit.mesh_object(f"{name}_{f.name}_head", part_mesh(f.head, seed), o, mat_of,
+                                         loc=f.neck), FLAT)
+            h.rotation_mode = "XYZ"
+            obs[f.name], obs[f.name + "_head"] = o, h
+            continue
+        mesh, mats = _picture_card(name, f, seed, mat_of, paper)
+        own = len(PT.paper_theatre_MATS)                                 # the card's three materials after the roles'
+        mesh = geo.merge([geo.Mesh(mesh.V, mesh.Q, mesh.T, mesh.Qm + own, mesh.Tm + own, UV=mesh.UV),
+                        part_mesh(f.part, seed)])
+        o = kit.exempt(kit.mesh_object(f"{name}_{f.name}", mesh, root,
+                                     lambda i: mats[i - own] if i >= own else mat_of(i), loc=f.at,
+                                     rot=(0.0, 0.0, 180.0)), FLAT)
+        o.rotation_mode = "XYZ"
+        obs[f.name] = o
+
+
+def _picture_card(name, f, seed, mat_of, paper):
+    """A card that shows a picture (a figure of the crowd): `f.picture` (front, back, info, seat, strict; paths
+    project-relative, absolute or ~/...): two pictures of one size, the figure cut out and her seat on the bottom edge;
+    the info json's `metres_per_px` and `axis_column` scale the card and stand her axis on the stick (without it: the
+    card `f.height` m tall, her axis the figure's middle). The card is cut round the front's figure and the back's
+    mirrored, grown by a rim of white card; each picture printed on its face over the card's paper, the back's flipped
+    left to right (seen from behind as drawn); its cut edge the set's `card_edge`. (Mesh with materials 0 front, 1
+    back, 2 edge; [the three materials])."""
+
+
+    front_p, back_p, info_p, _seat, strict = f.picture
+    front, back = (kit.picture(p, f"paper_theatre {name!r}: cafe.stage.cards:") for p in (front_p, back_p))
+    d = None if info_p is None else kit.data_file(info_p)
+    if d is not None:
+        try:
+            mpp, axis = float(d["metres_per_px"]), float(d["axis_column"])
+        except (KeyError, TypeError, ValueError):
+            raise ValueError(f"paper_theatre {name!r}: cafe.stage.cards: {info_p} has no metres_per_px and "
+                                  f"axis_column") from None
+    elif info_p is not None and strict:
+        raise ValueError(f"paper_theatre {name!r}: cafe.stage.cards: {info_p} does not exist")
+    else:
+        mpp, axis = PS.card_scale(front[..., 3], f.height)
+    outline = PS.card_outline(front[..., 3], back[..., 3], mpp, axis)
+    plate = PT._plate("card_edge", outline, -0.0015, 0.003, PT.SNIP_FINE)
+    mesh = PT.card_mesh(plate, kit.seed_of(seed, f.name), lambda V: PS.card_uv(V, mpp, axis, front.shape[:2]),
+                       lambda V: PS.card_uv(V, mpp, axis, back.shape[:2], back=True))
+    mats = [_print(f"{name}_{f.name}_front", PS.on_card(front, paper)),
+            _print(f"{name}_{f.name}_back", PS.on_card(back, paper)), mat_of(PT.paper_theatre_MATS.index("card_edge"))]
+    return mesh, mats
+
+
+def _print(name, rgba):
+    """A picture printed on card: its image, on the colour input straight from it."""
+    mean = np.asarray(rgba)[..., :3].reshape(-1, 3).mean(0)
+    return kit.materials.paper_theatre.print(name, kit.image(name, rgba), [kit.srgb_to_linear(float(v)) for v in mean])
+
+
+def _office(name, root, office, opts, seed, mat_of, obs, flips, colours):
+    """The office's moving objects (paper_theatre_office) into `obs`: the flip chart's sheets and the list's
+    check marks (flipbooks of the sheet's poses, turned with the easel), the stamped papers on the pile (each its
+    hanamaru under it, hidden until its stamp), the chart's line (a flipbook of how much is drawn) and the picture
+    printed in its frame; returns {flipbook object: shape(state) -> its positions}."""
+    shapes = {}
+    ex, ey, yaw, _lean = PO.EASEL
+    for s in office.sheets + office.ticks:
+        states, index = flips.get(s.name, ([0], np.zeros(1, int)))
+        mesh = geo.Mesh(PO.sheet_positions(s, states[int(index[0])]), s.mesh.Q, s.mesh.T, s.mesh.Qm, s.mesh.Tm)
+        o = kit.exempt(kit.mesh_object(f"{name}_{s.name}", mesh, root, mat_of, loc=(ex, ey, 0.0),
+                                     rot=(0.0, 0.0, yaw)), FLAT)
+        o.rotation_mode = "XYZ"
+        obs[s.name] = o
+        shapes[s.name] = lambda pose, s=s: PO.sheet_positions(s, pose)
+    for k, p in enumerate(office.papers):
+        o = kit.exempt(kit.mesh_object(f"{name}_{p.name}", p.mesh, root, mat_of, loc=p.rest), FLAT)
+        o.rotation_mode = "XYZ"
+        obs[p.name] = o
+        obs[f"mark{k + 1}"] = kit.exempt(kit.mesh_object(f"{name}_mark{k + 1}", p.mark, o, mat_of),
+                                        "red pen on paper: flat by nature")
+    keys = opts["office"]["line"]
+    if keys is not None:
+        states, index = flips["line"]
+        o = kit.exempt(kit.mesh_object(f"{name}_line", PO.line_mesh(keys, states[int(index[0])]), root, mat_of),
+                      "red pen on paper: flat by nature")
+        obs["line"] = o
+        shapes["line"] = lambda p: PO.line_mesh(keys, p).V
+    if office.picture is not None:
+
+        rgba = kit.picture(opts["office"]["picture"], f"paper_theatre {name!r}: office.picture:")
+        plate = office.picture
+        x0, z0 = plate.outline.min(0)
+        x1, z1 = plate.outline.max(0)
+
+        def uv(V):
+            return np.stack([np.clip((V[:, 0] - x0) / (x1 - x0), 0, 1), np.clip((V[:, 2] - z0) / (z1 - z0), 0, 1)], 1)
+        mesh = PT.card_mesh(plate, kit.seed_of(seed, "picture"), uv, uv)
+        art = _print(f"{name}_picture", PS.on_card(rgba, colours["pic"]))
+        own = len(PT.paper_theatre_MATS)
+        mesh = geo.Mesh(mesh.V, mesh.Q, mesh.T, mesh.Qm + own, mesh.Tm + own, UV=mesh.UV)
+        mats = [art, art, mat_of(PT.paper_theatre_MATS.index("frame"))]
+        obs["picture"] = kit.exempt(kit.mesh_object(f"{name}_picture", mesh, root, lambda i: mats[i - own]), FLAT)
+    for k, p in PO.easel_marks().items():                 # use points that go with the flip chart
+        obs[f"easel_{k}"] = _empty(f"{name}_easel_{k}", obs["easel"], tuple(float(v) for v in p))
+    clock = kit.clock
+    places = PO.easel_frames(opts["office"], clock.frame0,
+                             clock.fps)
+    if len(places) > 1:                                   # cheated between shots: it jumps ON each key's own frame
+        at = {float(clock.start): places[0][1:]}
+        for p in places[1:]:
+            at[max(float(p[0]), float(clock.start))] = p[1:]
+        frames = sorted(at)
+        places = [(f,) + tuple(at[f]) for f in frames]
+        for o in [obs["easel"]] + [obs[s.name] for s in office.sheets + office.ticks]:
+            o.rotation_mode = "XYZ"
+            for i, j in ((0, 1), (1, 2), (2, 4)):
+                kit.set_fcurve(o, "location", i, frames, [p[j] for p in places], interp="CONSTANT")
+            kit.set_fcurve(o, "rotation_euler", 2, frames, [float(np.radians(p[3])) for p in places],
+                         interp="CONSTANT")
+    return shapes
+
+
+def _farm(opts, farm, obs, f0, fps):
+    """The farm's own keys (paper_theatre_farm): a shape key `flex` on each row of grass (its sway, keyed
+    with the set's motion), and the slider's knob keyed on every frame, LINEAR (a hand drags it, off the set's
+    steps). No flipbooks."""
+    for r in farm.rows:
+        o = obs[r.name]
+        _flex(o, PF.sway_offsets(r, kit.points(o)))
+    frames, times, _interp = kit.key_times(clock.start, clock.end, f0, fps)
+    for ch in PF.slider_channels(opts, farm, times):
+        kit.set_fcurve(obs[ch.object], ch.path, ch.index, frames, ch.values, interp="LINEAR")
+    return {}
+
+
+def _pond(name, root, carrier, pond, seed, mat_of, obs, flips):
+    """The pond's objects (paper_theatre_pond) into `obs`; returns {flipbook object: shape(state) -> its
+    positions}. A flipbook object's mesh is made in the shape its first key shows (the flipbook's basis)."""
+    def mesh_ob(nm, mesh, parent, loc=(0.0, 0.0, 0.0)):
+        o = kit.exempt(kit.mesh_object(f"{name}_{nm}", mesh, parent, mat_of, loc=loc), FLAT)
+        o.rotation_mode = "XYZ"
+        obs[nm] = o
+        return o
+
+    def flip_ob(nm, mesh, shape, parent, loc):
+        states, index = flips[nm]
+        mesh_ob(nm, geo.Mesh(shape(states[int(index[0])]), mesh.Q, mesh.T, mesh.Qm, mesh.Tm), parent, loc)
+        shapes[nm] = shape
+    shapes = {}
+    for r in pond.rows:
+        mesh_ob(r.name, part_mesh(r.part, seed), root, (0.0, 0.0, pond.lift))
+    for w in pond.wings:
+        mesh_ob(w.name, part_mesh(w, seed), root, (0.0, 0.0, pond.lift))
+    if pond.lane:
+        lane = _empty(f"{name}_lane", root, (0.0, 0.0, 0.0))
+        obs["lane"] = lane
+        for p in pond.lane:
+            loc = (p.x, p.y, 0.0) if p.kind == "pad" else (p.x, 0.0, pond.lift)
+            mesh_ob(p.name, part_mesh(p.part, seed), lane, loc)
+        for li in pond.lilies:
+            mesh, positions = PT.lily_mesh(li, seed)
+            flip_ob(li.name, mesh, positions, lane, (li.x, li.y, li.z))
+    if pond.tab is not None:
+        mesh_ob("tab", part_mesh(pond.tab, seed), root, pond.tab_at)
+    if pond.crank is not None:
+        crank = mesh_ob("crank", part_mesh(pond.crank, seed), carrier, pond.crank_at)
+        mesh_ob("crank_knob", part_mesh(pond.knob, seed), crank, pond.knob.at)
+        for half in pond.halves:
+            unrolled = PT.half_mesh(half, seed)
+            flip_ob(half.name, unrolled, lambda d, V=unrolled.V: PP.wind(V, d, pond.sky), root, (0.0, 0.0, pond.lift))
+    for s in pond.strokes:
+        mesh, positions = PT.stroke_mesh(s, pond.sky)
+        flip_ob(s.name, mesh, positions, root, (0.0, 0.0, pond.lift))
+    for rp in pond.ripples:                               # on the water round the main pad, riding the lane
+        mesh, positions = PT.ripple_mesh(rp, PP.RIPPLE[3])
+        flip_ob(rp.name, mesh, positions, obs["lane"], (PP.PAD_X, 0.0, -PP.W0 + 0.0004))
+    return shapes
+
+
+name = kit.name
+root = kit.root
+palette = kit.colors
+spec = slots
+opts = options(spec)
+colours = paper_theatre_colours(opts, palette)
+lay, extra = scene(opts)
+cafe = extra if opts["cafe"] is not None else None
+farm = extra if opts["farm"] is not None else None
+office = extra if opts["office"] is not None else None
+pond = None if (cafe is not None or farm is not None or office is not None) else extra
+clock = kit.clock
+f0 = clock.frame0
+fps = clock.fps
+frames, times, interp = kit.key_times(clock.start, clock.end, f0, fps, opts["step"], opts["step_from"])
+times = PT.held(opts, times)                         # a `still` window holds every channel on its first pose
+if cafe is not None:
+    made = PC.objects(name, lay, cafe)
+elif farm is not None:
+    made = PF.objects(name, lay, farm)
+elif office is not None:
+    made = PO.objects(name, lay, office)
+else:
+    made = PT.objects(name, lay) if pond is None else PP.objects(name, lay, pond)
+for nm in made:                                       # a rebuild in the session
+    kit.purge(nm)
+mat_of = _materials(name, colours)
+seed = opts["seed"]
+obs = {}
+for part in lay.statics:
+    o = kit.mesh_object(f"{name}_{part.name}", part_mesh(part, seed), root, mat_of, loc=part.at,
+                       rot=(0.0, 0.0, part.special.get("yaw", 0.0)))
+    o.rotation_mode = "XYZ"
+    obs[part.name] = kit.exempt(o, FLAT)
+pro, at = lay.frame
+carrier = _empty(f"{name}_frame", root, at)
+obs["frame"] = carrier
+mesh, flex = proscenium_mesh(pro, seed, float(pro.special["flex_height"]))
+o = kit.exempt(kit.mesh_object(f"{name}_proscenium", mesh, carrier, mat_of), FLAT)
+_flex(o, flex)
+obs["proscenium"] = o
+for c in lay.curtains:
+    mesh, flex = PT.curtain_mesh(c, kit.seed_of(seed, c.name))
+    o = kit.exempt(kit.mesh_object(f"{name}_{c.name}", mesh, carrier, mat_of, loc=c.hinge), FLAT)
+    o.rotation_mode = "XYZ"
+    _flex(o, flex)
+    obs[c.name] = o
+for h in lay.hangs:
+    piv = _empty(f"{name}_{h.name}_hang", root, h.anchor)
+    piece = kit.exempt(kit.mesh_object(f"{name}_{h.name}", part_mesh(h.part, seed), piv, mat_of,
+                                     loc=(0.0, 0.0, -h.length)), FLAT)
+    piece.rotation_mode = "XYZ"
+    th = kit.mesh_object(f"{name}_{h.name}_thread", PT.thread(), piv, mat_of)
+    th.scale = (1.0, 1.0, h.length)
+    obs.update({f"{h.name}_hang": piv, h.name: piece, f"{h.name}_thread": th})
+
+if cafe is not None:
+    channels, hidden, flips = PC.motion(opts, lay, cafe, times)
+    shapes = _cafe(name, root, cafe, seed, mat_of, obs, flips, colours)
+elif farm is not None:
+    channels, hidden, flips = PF.motion(opts, lay, farm, times)
+    shapes = _farm(opts, farm, obs, f0, fps)
+elif office is not None:
+    channels, hidden, flips = PO.motion(opts, lay, office, times)
+    shapes = _office(name, root, office, opts, seed, mat_of, obs, flips, colours)
+elif pond is None:
+    channels, hidden = PT.motion(opts, lay, times)
+    flips, shapes = {}, {}
+else:
+    channels, hidden, flips = PP.motion(opts, lay, pond, times)
+    shapes = _pond(name, root, carrier, pond, seed, mat_of, obs, flips)
+for ch in channels:
+    o = obs[ch.object]
+    if ch.path.startswith("shape:"):
+        kit.set_fcurve(kit.keys(o), f'key_blocks["{ch.path[6:]}"].value', 0, frames, ch.values, interp=interp)
+    else:
+        kit.set_fcurve(o, ch.path, ch.index, frames, ch.values, interp=interp)
+for nm, hid in hidden.items():
+    _key_hidden(obs[nm], frames, hid, viewport=nm not in flips)
+if pond is not None and opts["house"] is not None:
+    _house(opts, pond, obs, frames, hidden, flips, f0, fps, clock.start)
+for nm, (states, index) in flips.items():
+    if len(states) > 1:
+        _flipbook(obs[nm], [shapes[nm](s) for s in states], index, frames, interp)
+card = paper_theatre_card(name, opts, lay, extra)
+ride = opts["pond"]["ride"] if pond is not None and opts["pond"] is not None else None
+if ride:                                              # the main pad bobs with what she lies on, within the water's
+    when = opts["pond"]["ride_when"]                  # give (its top at z = 0 on the lane): the props stage ties it
+    card["ride"] = [{"object": f"{name}_pad1", "target": ride, "axes": "z", "frames": [float(f) for f in frames],
+                     "influence": [1.0 if when is None or any(a <= t < b for a, b in when) else 0.0 for t in times],
+                     "limit": {"z": [-PP.RIDE_GIVE, PP.RIDE_GIVE]}}]       # once that exists (docs/design.md: Sets)
+kit.card(card)

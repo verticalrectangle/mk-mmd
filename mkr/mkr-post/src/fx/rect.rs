@@ -1,6 +1,6 @@
-//! rect: an effect limited to a `rect` (mkmmd.framefx.FrameFx._apply), on any kind mkr-post draws. Python brackets the
+//! rect: an effect limited to a `rect` (framefx.FrameFx._apply), on any kind mkr-post draws. Python brackets the
 //! entry's ops with a `begin` (the picture as it reaches the entry is kept) and an `end` that keeps what the ops drew
-//! inside the rect and puts the kept picture back outside it, with the rect's ramps (mkmmd.picturefx.rect_ramps over the
+//! inside the rect and puts the kept picture back outside it, with the rect's ramps (picturefx.rect_ramps over the
 //! whole frame: h row ramps then w column ramps, written once for the entry and kept: shaders/fx_rect.wgsl).
 
 use std::sync::Arc;

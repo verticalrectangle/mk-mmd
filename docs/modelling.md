@@ -1,8 +1,7 @@
 # Modelling props: forms, not boxes
 
 A prop that is assembled from cuboids reads as a toy even when every dimension is right: flat faces, hard edges that catch no
-light, no surface flowing into the next. This page is the standard for everything that is built in code (`library/props/*`,
-`library/sets/*`, `mk model`): the rules, the toolkit that makes them cheap to follow, and the recipes the car
+light, no surface flowing into the next. This page is the standard for everything that is built in code (a project's shapes, the library's, `mk model`'s parts): the rules, the toolkit that makes them cheap to follow, and the recipes the car
 (`convertible_80s`) is built with. The `form` check in `mk check` measures the rules on the evaluated scene.
 
 ## The rules
@@ -16,145 +15,100 @@ light, no surface flowing into the next. This page is the standard for everythin
    silhouette that turns a corner without a radius is a mistake. Real sheet metal, plastic and leather have radii: they
    are what the highlights live on.
 3. **Forms come from profiles and lofts.** Draw the section (a curve), then pull it along a path or between stations;
-   let the Subdivision Surface do the rounding; put a crease only where the real part has a line. Fewer, well placed
+   let subdivision do the rounding; put a crease only where the real part has a line. Fewer, well placed
    control points beat many.
 4. **Work from real references and compare side by side at matching angles before calling anything done.** Look at the
    reference photo and the render at the same yaw, elevation and lens (`mk look ... --ref` puts them side by side; a 10 % grid drawn on both helps), correct proportion and silhouette first, then the surface detail. Numbers from a data sheet are
    starting values; the photo decides. A first render is never the answer.
 5. **Graphic layers are not forms.** A display segment, a label stripe, a seam ribbon, a decal lifted a fraction of a
-   millimetre off a surface may be flat quads: tag the object `exempt(obj)` (custom property `mk_form_exempt`) and the
-   check skips it. Never use it to hide a form.
+   millimetre off a surface may be flat quads: name it in the card's `form_exempt` and the check skips it. Never use it to hide a form.
 6. **A prop builds the same mesh every time.** A render keeps the frames a rebuild left as they were
    ([Rendering](design.md#rendering)), and tells by the bake: a builder whose mesh differs from one build to the next has
-   every frame of its scene drawn again. Building from arrays, profiles, lofts and lathes is steady. bmesh's
-   `create_uvsphere` and `extrude_face_region` and an exact Boolean are not: they hand their faces (and edges) over in an
-   order of their own on every run. After a sphere, `steady_order(bm, its_faces)` (`mkmmd/blender/library/mesh.py`; the
-   kit's `bm_uv_sphere` does it); a shell with cutters is baked (`shell_object(..., bake_it=True)`), which orders its
-   faces; push a region in by hand rather than extrude it when a bevel follows (`bedroom_tech_geo.pocket`). Never
-   iterate a `set` of faces, edges or names to build geometry. To check, build the scene twice and compare `lit.bin`.
+   every frame of its scene drawn again. A shape file is steady by itself, as long as what it draws at random comes from a seed.
 
 No logos, badges, lettering or brand names on a model; references are looked at, never copied or traced.
 
-## The toolkit
+## A shape file
 
-`mkmmd/core/shell.py` is pure numpy (importable from tests, no `bpy`); `mkmmd/blender/library/shell.py` turns its meshes
-into Blender objects. Code that runs inside Blender is Python 3.11 with numpy 1.24: no scipy, no numpy-2-only API.
+A prop is one text file, `NAME.shape`: its forms, how they sit on each other, its materials, its motion, the points others use
+it by, and what must be true of it. The syntax is Python's, the engine mk's own: numbers, lists, functions, small classes, loops, and arrays
+with numpy's names (`np`); no files, no network, no clock, random draws only from a seed. A project's own lie in its `shapes/`:
 
-### Forms (core)
-
-| function | for |
-|---|---|
-| `loft(stations, spacing, ...)` | a body from a few half cross-sections along y, interpolated smoothly, mirrored, with creases, caps, gaps and open-top regions. Returns a `Loft` (the cage `.mesh` and addressing helpers). |
-| `cage(rings, closed, loop, caps, crease_cols, crease_rings, ...)` | a quad cage from any grid of rings (n stations x m points): a dash along x, a seat back with pleats, a surround along y |
-| `sweep(path, section, scale, up)` / `tube` / `ribbon` | a profile along a path: bumper strips, trim, piping, grab handles, rims. Per-point `scale` tapers a strip into its end caps |
-| `lathe(profile)` / `skin(sections)` | surfaces of revolution (knobs, domes, bezel rings), sections skinned together |
-| `rounded_panel(outline, thickness, r_edge, dome)` | a plate with a rolled rim and a domed face: buttons, labels, pads, switches |
-| `rounded_frame(outer, inner, height, r_out, r_in, floor)` | a bezel, vent or surround with real rolled rims and an optional pocket floor |
-| `rounded_box(size, r)` | a small block with real fillets (radius 3 mm and more). Use for hidden or tiny parts; never to build a visible form |
-| `extrude_profile(bottom, top, x0, x1, ...)` | a side profile pulled across x with rounded rims |
-| `arch_cutter(center, radius, x0, x1, flare, lip)` | the solid a wheel arch is cut with (a flared cylinder), for a Boolean |
-| outlines | `rrect`, `superellipse(w, h, p)`, `stadium`, `ellipse`, `fillet(points, radius)`, `arc`, `resample_loop`, `offset_rings` |
-
-`Mesh` holds vertices `V`, quads `Q`, triangles `T`, a material index per face (`Qm`, `Tm`), optional per-vertex `UV` and
-edge creases (`Ce` pairs, `Cw` weights). `merge`, `weld`, `apply`/`rot`/`moved`, `mirrored_x`, `crease`, `volume`,
-`is_closed`, `triangles`. Winding is outward for every primitive; faces are smooth shaded.
-
-### Lofting a body
-
-A station is a half section at one position along y: named points `pt(name, x, z)` from the underside on the centre line
-(x = 0), out and around the +x side, to the top on the centre line. Every station has the same names; the polygon of
-points is interpolated between stations with monotone cubics (no overshoot: a few stations give a long smooth form), and
-the Subdivision Surface rounds the polygon off.
-
-```python  # doc-test
-import numpy as np
-from mkmmd.core import shell as S
-
-
-def section(half_w, belt, top):
-    return [S.pt("keel", 0.0, 0.20), S.pt("sill", half_w - 0.04, 0.20), S.pt("rocker", half_w, 0.26),
-            S.pt("flank", half_w, belt - 0.12), S.pt("shoulder", half_w - 0.01, belt, crease=1.0),   # a deliberate line
-            S.pt("edge", half_w - 0.10, top - 0.02), S.pt("roof", 0.30, top), S.pt("crown", 0.0, top + 0.01)]
-
-
-body = S.loft([S.station(-2.1, section(0.55, 0.62, 0.74)),                 # the nose: a smaller section
-               S.station(-1.6, section(0.84, 0.76, 0.88)),
-               S.station(0.0, section(0.86, 0.80, 0.94)),
-               S.station(1.6, section(0.84, 0.76, 0.88)),
-               S.station(2.1, section(0.55, 0.62, 0.74))],
-              spacing=0.12, cap_bulge=(0.02, 0.02),
-              gaps=[S.gap(-0.9, width=0.008, depth=0.004, mat=3)])           # a hood / door gap across the top and sides
-mesh = body.mesh                                                             # the cage, with crease weights
-assert mesh.is_closed() and mesh.volume() > 0
+```toml
+[[prop]]
+name = "mug"
+card = "shapes/mug.shape"
 ```
 
-* `hard=True` on a `station(...)` breaks the interpolation there (a sharp turn along the loft: a cowl, a deck edge); put
-  a ring crease on it with `ring=1.0` (or `(1.0, first_name, last_name)` for a part of the ring).
-* `pt(..., y=dy)` moves a point along the loft (a raked grille, a chevron); `pt(..., crease=w)` creases the edges that
-  run along the loft through that point.
-* **Open-top regions (a cockpit):** keep the same point names but let the top points of the stations in that range run
-  down a lip, the inner wall and across a floor; the section becomes a U. Hard stations with ring creases at the ends of
-  the opening turn the top surface into its front and back walls.
-* `Loft.assign(mat, y=(y0, y1), cols=(first, last), side=...)` sets the material of a patch (the rocker moulding, the
-  two-tone), `Loft.x_at(y, z)`, `Loft.point(name, y)` read the cage back, `crease_ring`, `crease_col` add creases.
-* Support loops: a subdivided corner rounds over about the length of its two adjacent cage edges. Put two points 20-40 mm
-  apart where a radius of 10-30 mm is wanted, and one 100 mm apart where the surface should be flat.
-
-### Cages from rings
-
-`cage(rings, ...)` takes any `(stations, points, 3)` array. `closed=True` joins the last point to the first (a tube),
-`loop=True` joins the last ring to the first (a torus), caps close the ends of a tube with a flat disc of rings and a fan
-(`cap_bulge` domes it). `crease_cols` (weights per point) and `crease_rings` (weights per ring) are the lines that stay
-sharp. A horizontally pleated seat back is rings at the pleat crests and troughs with the trough rings creased 0.6.
-
-### Panels, frames, strips
-
-```python  # doc-test
-import numpy as np
-from mkmmd.core import shell as S
-
-pad = S.rounded_panel(S.superellipse(0.105, 0.07, 3.5, 40), 0.016, r_edge=0.005, dome=0.004)           # a horn pad
-bezel = S.rounded_frame(S.rrect(0.118, 0.026, 0.010, 4), S.rrect(0.108, 0.016, 0.006, 4), 0.006, floor=0.004)  # a slot
-path = np.stack([np.linspace(-0.8, 0.8, 40), np.full(40, -2.28), np.full(40, 0.34)], 1)
-taper = np.minimum(1.0, np.sin(np.linspace(0.0, np.pi, 40)) * 6.0)                                     # round end caps
-strip = S.sweep(path, S.rrect(0.07, 0.11, 0.025, 4), scale=taper[:, None] * [1.0, 1.0], up=(0, -1, 0))
-for m in (pad, bezel, strip):
-    assert m.is_closed()
-```
-
-### Blender side
+The library's are the same kind of file (`mkr/mk-shape/library/`, `mk shape --list`): read one near to what you need, copy it into
+`shapes/` and change it.
 
 ```python
-from mkmmd.blender.library import shell
-body = shell.shell_object(f"{name}_body", cage, coll, root, mat_of, levels=2, bevel=(0.003, 2), cutters=cutters,
-                          bake_it=True)                                   # bake what moves or is cut
-part = shell.mesh_object(f"{name}_lamp", mesh, coll, root, mat_of)       # a plain part, smooth normals
-sticker = shell.exempt(shell.mesh_object(f"{name}_label", ribbon, coll, root, mat_of))   # a graphic layer
-surface = shell.probe(body)                                              # the evaluated shell as a ray target
-hit = surface.ray((0.3, -3.0, 0.6), (0, 1, 0))                           # (t, point, normal): sit a lamp on it exactly
+"""A mug."""
+height = param(0.095, 0.06, 0.14, "rim above the table")
+radius = param(0.041, 0.03, 0.06)
+body = lathe([(0, 0), (radius * 0.86, 0), (radius, 0.012), (radius, height)], wall=0.004, round=0.0015)
+handle = sweep(arc((0, 0, 0.022), (0, 0, 0.075), bulge=0.034), oval(0.012, 0.008))
+attach(handle.ends, body.side(0), sink=0.002, blend=0.003)
+paint(body + handle, base="rose", rough=0.35, coat=0.6)
+use("grip", handle.middle, facing=handle.out)
+check(gap(handle, body) > 0.02, "room for three fingers")
+check(stands(body), "stands on the table")
 ```
 
-* `shell_object` = cage -> mesh with `crease_edge` -> Subdivision Surface (`levels` in the viewport, `levels + 1` on
-  render) -> Boolean DIFFERENCE for every cutter -> Bevel on the edges the cut leaves hard. With `bake_it=True` the stack is
-  applied at the render level into a plain mesh (the cutters are deleted). **Bake anything that moves or is cut by a
-  Boolean**: a live modifier stack is re-evaluated whenever its object (or a cutter) moves, which is about a second per
-  frame for a car body, i.e. an animated vehicle can no longer be built, simulated or rendered. Static furniture may stay
-  live (the `.blend` then carries the small cage). Cost on a 2300-point cage at level 3: Subdivision 0.1 s, four arch
-  Booleans 3 s with `solver="EXACT"`, 1 s with `"FAST"` (`S.smooth(..., solver=...)`).
-* A section that crosses itself (a floor below the underside, a wall through a wall) is not a solid: `loft` refuses it, and
-  a Boolean on such a body silently returns nothing.
-* A Catmull-Clark surface pulls in from its control polygon (up to a few millimetres on a tight curve, a hand on a fat
-  corner): never place a part on the cage polygon. Put it on `shell.probe(...)` hits and sink its back 4-15 mm into the
-  body, so no sliver of gap shows. `shell.probe` is a ray cast on Blender's BVH tree (microseconds per ray on a million
-  triangles); the numpy `core.shell.Probe` brute-forces every triangle and is for tests and small meshes.
-* A material index stays on the quads when they are subdivided: assign materials on the cage, not on the result.
+```
+$ mk shape shapes/mug.shape
+mug  0.118 x 0.082 x 0.095 m, closed, 5908 triangles, 94.3 ms
+  body                 0.082 x 0.082 x 0.095 m at (0, 0, 0.0475)   wall 4.0 mm   round z, mirror x y
+  handle               0.038 x 0.012 x 0.061 m at (0.0578, 0, 0.0475)   mirror y z   joins body at 2 places, sunk 2.0 mm
+  ...
+problems  none
+checks    2 of 2 hold
+```
+
+Model against that answer, not against pictures: what is where and how big, what touches what and how deep, what floats, what is
+thin, open or inside out, and, run again after an edit, what changed. It ends with 1 when the file fails, a check does not hold or there
+is a problem. `--see OUT.png` draws it when you want to look, `--set NAME=VALUE` tries a parameter, `--at SECONDS` another time.
+`mk mcp` is the same as a server for agents: only what an edit reaches runs again.
+
+- **Names are the structure.** A form keeps the name it was given, in the report, the materials, the keys and the checks.
+- **Parameters** (`param(value, low, high, says)`) are what `[[prop]] slots` sets and what `mk shape fit FILE --photo P` moves until
+  the outline matches the photo and the checks hold; `mk shape compare FILE --photo P` says how far it is and where.
+- **Placing** is done by relations, not by numbers: `attach`, `rest`, `along`, `inside`. A handle attached to a side stays on it
+  when the side moves. One that cannot hold is an error that says by how much.
+- **Time.** `t` is a value like any other: what depends on it moves, a rigid part by keys, a bending one by its points.
+- **Colours** are palette slots (`"rose"`), so a prop follows the project's palette and breathes with it.
+- `mk shape --words` lists every function with what it takes. What it has no word for is made of points: `mesh(v, f)`,
+  `loft(rings)`, `field(f, lo, hi)`.
+- A run is stopped after 10 s and the line it was in is named (`mk shape FILE --limit S` for another limit; a build has none).
+- `param(value, low, high, note)` takes the name it is assigned to, also inside an expression or a tuple:
+  `foot = fr(param(0.39, 0.36, 0.42))`, `a, b = 2.7, param(18, 17, 19)`. Several in one expression each need `name="..."`.
+- `move` takes a form or a list of forms, `kdtree` points of three numbers or of two.
+- A formula (`where=`, `warp`, a paint's function) is given ONE point. `p[..., 0]`, `p[:, 0]`, `p[:, :2]`, `.T`, `np.stack`,
+  `np.concatenate`, `np.c_`, `np.column_stack` and `np.interp` are read for that point. It cannot ask a `kdtree`: the distance to
+  a few points (256 at most) is `min(length(p - q) for q in points)`.
+
+The words that make a form:
+
+| To get | Take |
+|---|---|
+| a round thing (a knob, a dome, a vessel) | `lathe(profile, wall, round)` |
+| a strip, a handle, a cable, a rim | `sweep(path, section, scale)`; `scale` tapers it into its ends |
+| a body of changing section | `loft(rings, smooth)`: rings of as many points each, subdivided; a line that stays sharp is two rings close together |
+| a plate, a button, a label, a pad | `panel(outline, thick, round, back, dome)` |
+| outlines | `rect` (with round corners), `oval`, `circle`, `arc`, `fillet(points, radius)` |
+| a hole, a gap, a wheel arch | `cut(form, *cutters)`, then `rounded(form, radius)` on what the cut left hard |
+| parts grown into one another | `melt(*forms, by=radius)`; `union` when the corner stays |
+
+A new idea is a new file, never a change of mk. When a file is too slow in one loop, that loop can become a word of the language
+(`mkr/mk-shape/src/host`): that is the only reason to write a part of a prop in Rust.
 
 ## Recipes
 
 | to get | do |
 |---|---|
 | a crisp character line (a shoulder crease) | a point with `crease=1` on every station; the line is sharp where the cage is, soft nowhere; the Bevel makes it catch the light |
-| a panel gap | `gap(y, width, depth, cols, mat)` in `loft`: a V groove between two creased rows, its faces in the dark gap material |
+| a panel gap | a V groove between two close rings of the loft, its faces in a dark material of their own |
 | a wheel arch with a lip | `arch_cutter(...)` + Boolean in `shell_object`: the flare rolls into a rim |
 | a rolled edge (door top, dash brow) | points at the radius' tangents, 2-3 per 90 degrees, and no crease |
 | a bumper strip with end caps | `sweep` of a `rrect` section along the plan path, `scale` tapering to 0 at both ends |
@@ -165,30 +119,25 @@ hit = surface.ray((0.3, -3.0, 0.6), (0, 1, 0))                           # (t, p
 
 ## Worked example: the convertible
 
-`mkmmd/blender/library/props/convertible*.py` (card `library:convertible_80s`), modelled in proportion on a 1984-86 Dodge 600
-convertible with no badge or lettering. `convertible_layout.py` holds every number the parts agree on, measured on a
+`library:convertible_80s`, modelled in proportion on a 1984-86 Dodge 600 convertible with no badge or lettering. Its layout holds every number the parts agree on, measured on a
 side-on photograph at the known length (4.59 m) and wheelbase (2.62 m): the shoulder crease at 0.83 m the whole way along
 the side, the door top at 0.915 m, the foot of the glass at 0.925 m with the windshield raked 44 degrees up to a header at
 1.32 m, a hood that rises from 0.80 m at the nose to 0.99 m at its rear edge and drops to the glass.
 
 | part | how |
 |---|---|
-| `convertible_body` | ONE lofted shell: 19 named points per half section, stations every metre or so (a closed top for hood and deck, a U with a door-top cap, inner walls and a floor for the cockpit, hard stations between), creases on the shoulder and the rub strip, ring gaps for the hood, doors and deck lid, four flared arch cutters (Boolean). Subdivided, cut and bevelled by the builder, then baked |
+| `convertible_body` | ONE lofted shell: 19 named points per half section, stations every metre or so (a closed top for hood and deck, a U with a door-top cap, inner walls and a floor for the cockpit, hard stations between), creases on the shoulder and the rub strip, ring gaps for the hood, doors and deck lid, four flared arch cutters. Subdivided, cut and bevelled |
 | `convertible_exterior` | grille (chrome slats), headlamps (bezel, two lenses), corner lamps, swept bumpers with rub strips and guards, plates, the ribbed tail-lamp band: lofts, sweeps and `rounded_frame`/`rounded_panel`, put on the body with ray casts |
 | `convertible_trim` | rub strips and rocker mouldings that follow the side, the lip round each opening, door pulls, fender vents, hood vents, mirrors (a lofted pod on a stalk), wipers, antenna, exhaust tip, the dark shut lines (graphic layers) |
 | `convertible_seats`, `convertible_dash` | cages with creased pleats, a rolled dash brow, lathed knobs, swept spokes |
 
-The builder (`convertible.py`) makes the shells first, bakes them, builds ray-cast probes on them, then asks the other modules for
-their meshes with those probes (`static_parts(probes)`), so a lamp is placed on the real surface. Reference checks used: the
+The shells are made first and the other parts placed on them by rays, so a lamp is placed on the real surface. Reference checks used: the
 side silhouette laid over the photograph (orthographic render at the photo's scale), and the car beside the photographs at the
 same angle.
 
 ## Worked example: the guitar
 
-`mkmmd/blender/library/props/electric_guitar*.py` (card `library:electric_guitar`): an 80s Strat-type electric with no logo or
-lettering. `electric_guitar_layout.py` holds every number and the card (the contract with the grip, strum and wear code), `_geo`, `_body`,
-`_neck`, `_hw` and `_parts` the meshes (numpy only, so `tests/test_electric_guitar.py` checks the card against them), `_mats` and
-`electric_guitar.py` the Blender side. It builds in 0.7 s and scores 0.014 on `form` (cuboid 0.008; worst parts: the hidden faces of
+`library:electric_guitar`: an 80s Strat-type electric with no logo or lettering, its card the contract with grips, strums and straps. It scores 0.014 on `form` (cuboid 0.008; worst parts: the hidden faces of
 `guitar_fretboard` 0.04 and `guitar_neck` 0.02; before the board's underside corners were rolled it was 0.054, that flat sharp underside on top).
 
 **What was measured.** A photograph is flat and has perspective, so the first step was a metric frame: the 20 visible fret wires of a
@@ -218,9 +167,7 @@ horns, strap buttons and the hanging cord read at once.
 
 ## Worked example: the offset guitar
 
-`mkmmd/blender/library/props/offset_guitar*.py` (card `library:offset_guitar`): an offset-waist guitar that takes the electric
-guitar's neck whole (`electric_guitar_neck`: the same scale, frets, strings and headstock, so the card's `neck` grip is that
-guitar's entry) and has its own `_layout`, `_body`, `_hw` and `_parts`. Its numbers were read off one front-on photograph
+`library:offset_guitar`: an offset-waist guitar that takes the electric guitar's neck whole (the same scale, frets, strings and headstock, so the card's `neck` grip is that guitar's entry). Its numbers were read off one front-on photograph
 (`mk ref photos`): the scale from the nut and the 12th fret, then the body's edges at stations 15 mm apart, the guard's the
 same way, and the middles of the pickups, bridge, tremolo and controls; each was checked by drawing the layout's outlines over the
 photograph at its scale (the first pickguard cut through the jack: its lower lobe had been read off a small picture, a zoom with a
@@ -229,9 +176,7 @@ millimetre grid put it right). The tremolo arm is a separate object so that a ha
 
 ## Worked example: the bass
 
-`mkmmd/blender/library/props/electric_bass*.py` (card `library:electric_bass`): a short-scale bass of the Mustang Bass kind,
-built on the guitar's toolkit (`electric_guitar_geo.slab`, `ring_curve`, the guitar's materials) with its own `_layout`,
-`_body`, `_neck`, `_hw`, `_parts`, `_mats`. It builds in 0.8 s and scores 0.009 on `form` (worst: the board's hidden faces, 0.036).
+`library:electric_bass`: a short-scale bass of the Mustang Bass kind, built on the guitar's forms and materials. It scores 0.009 on `form` (worst: the board's hidden faces, 0.036).
 
 **What was measured.** One front photograph of a 1966 body showed ten fret wires; fitted with 12-TET on the 762 mm scale and a
 scale that grows toward the neck (residual 0.7 mm) they gave a rectified image in metres. The fret numbering is not in the
@@ -251,10 +196,7 @@ over the rectified photograph (within a couple of millimetres), the render besid
 
 ## Worked example: the turntable
 
-`mkmmd/blender/library/props/turntable*.py` (card `library:turntable`): a direct-drive DJ deck in SL-1200 MK2 proportions with
-a 7-inch single on it, no logo or lettering. `turntable_layout.py` holds every number, the tonearm's kinematics and the drivers'
-expressions (the tests evaluate those strings against the numpy maths), `_parts` the meshes, `_mats` and `turntable.py` the
-Blender side. It builds in 0.5 s and scores 0.0005 on `form`.
+`library:turntable`: a direct-drive DJ deck in SL-1200 MK2 proportions with a 7-inch single on it, no logo or lettering. It scores 0.0005 on `form`.
 
 **What was measured.** A front three-quarter photograph rectified by the top plate's four corners (a homography onto the 453 x
 360 mm plate) gave the landmarks that lie on the plate: the spindle 179 mm from the left edge and centred front to back, the arm
@@ -268,7 +210,7 @@ the 38.2 mm hole, the recorded area 168.3 to 108 mm, an 89 mm label: half the di
 | top plate | one `cage` of rings sampled on the same rays from the pivot: the rolled outer edge on outlines inset by each ring's offset (moving the points along their own normals lets two neighbours swap order round a corner, and the top face's long quads fold), then straight in to the arm well's lip, down its wall to a coved floor |
 | platter, mat, record, adapter, knobs, feet | lathes of filleted profiles (an annulus is a closed loop, welded); knurling is the lathe's radius modulated by the angle |
 | arm | a `tube` along a cubic from the gimbal into the collar, its end tangent the headshell's 22 degree offset; `rounded_panel` headshell and cartridge put in place by an explicit frame; the arm's origin on the axle, so one Euler (0, -lift, yaw) is the gimbal |
-| grooves, sheen, strobe dots | drawn by the materials in the part's own frame, so they turn with it: bands of shine are a noise along the radius; the sheen is the highlight concentric grooves make (a bar along the radius toward the half vector of the view and a key light, both moved into the record's frame), which EEVEE's isotropic shading cannot give; the dots come from the angle and the height on the bevel |
+| grooves, sheen, strobe dots | drawn by the materials in the part's own frame, so they turn with it: bands of shine are a noise along the radius; the sheen is the highlight concentric grooves make (a bar along the radius toward the half vector of the view and a key light, both moved into the record's frame), which isotropic shading cannot give; the dots come from the angle and the height on the bevel |
 
 Checks used: the landmarks on the rectified photograph, the deck beside the photographs at their angles (front three-quarter
 with an LP, three-quarter from the left with a single on it), a straight-down view, and the stylus against the record: the
@@ -276,9 +218,7 @@ arm's lowest point is the stylus tip, on the playing surface at every `arm` past
 
 ## Worked example: the butterfly
 
-`mkmmd/core/butterfly.py` and `butterfly_pattern.py` (bpy-free, tested in `tests/test_butterfly.py`), `butterfly_parts.py` and
-`butterfly.py` the Blender side (card `library:butterfly`; the swarm `library:butterflies` instances the same parts). It builds
-in 0.5 s once the pattern atlas is cached and passes the form guard.
+`library:butterfly`; the swarm `library:butterflies` instances the same parts.
 
 **What was measured.** Landmarks of the left fore and hind wings read off four top-view photographs (a monarch engraving in
 the public domain, a blue morpho, a tiger swallowtail and a common blue basking, `mk ref photos`), in pixels from the thorax,
@@ -300,9 +240,7 @@ from above, below and three-quarter in the project's own lighting (the underside
 
 ## Worked example: the spike mallet and the golden spike
 
-`mkmmd/blender/library/props/spike_mallet*.py` (card `library:spike_mallet`) and `golden_spike*.py` (`library:golden_spike`),
-tested in `tests/test_spike_mallet.py` and `tests/test_golden_spike.py`. Each `_layout` holds every number, the meshes and the
-card (numpy only); the builder makes the materials. Both build in a fraction of a second and score 0.00 on `form`.
+`library:spike_mallet` and `library:golden_spike`. Both score 0.00 on `form`.
 
 **What was measured.** The mallet: photographs of mochi pounding (`mk ref photos 'mochi pounding kine'`): a kine's head is a
 plain turned cylinder with rolled rims, its slim handle passing through the head's side (the tenon's end grain shows on the
@@ -328,8 +266,7 @@ close-ups under `rose-pine-moon` and `rose-pine-dawn`; the spike standing in a t
 
 ## Worked example: the speaker stack and the penlight
 
-`mkmmd/blender/library/props/speaker_stack*.py` (card `library:speaker_stack`) and `penlight*.py` (`library:penlight`), their
-colours resolved by `showkit.py` (a slot, `ink` / `paper`, `#hex` or `a:b:t`, from the slots the props stage hands over).
+`library:speaker_stack` and `library:penlight`, their colours a slot, `ink` / `paper`, `#hex` or `a:b:t`.
 
 | part | how |
 |---|---|
@@ -346,10 +283,7 @@ are boxes by nature (the stack 0.70 against its card's 0.8), the penlight 0.
 
 ## Worked example: the railroad track
 
-`mkmmd/core/rail_track.py` (the plan, the laying schedule and its drivers, numpy, tested in `tests/test_rail_track.py`),
-`mkmmd/blender/library/props/rail_track_layout.py` (the meshes and the card) and `rail_track.py` (the Blender side; card
-`library:rail_track`; the build is checked in `tests/test_rail_track_build.py`): an 1860s standard-gauge track that lays itself.
-It builds in under half a second for 20 m and scores 0.00 on `form` (0.03 for a two-tie stub, where the bed is the prop).
+`library:rail_track`: an 1860s standard-gauge track that lays itself. It scores 0.00 on `form` (0.03 for a two-tie stub, where the bed is the prop).
 
 **What was measured.** Standard gauge, 1435 mm between the heads' inner faces 16 mm under the top (the test measures it on
 the meshes, straight and curved); ties 8.5 ft long, 7 in thick, 2 ft apart (2640 to the mile: the Central Pacific's count);
@@ -366,15 +300,11 @@ staggered, their heads hooked over the foot's edge.
 | card | `bounds` and `layers` from the layout: measuring them samples every triangle down to 3 cm, minutes on a track's 9 m rail faces |
 | materials | gravel from a world-space Voronoi (one colour per stone, domed by the bump; world space so the pieces join seamlessly), wood streaked and checked along the tie in object space offset by Object Info Random, iron with a rust mix; all colours from roles |
 
-Checks used: the schedule's invariants as tests (nothing past `laid`, rails only over landed ties, clean rests on every
-tie spacing, whole from `done`), the drivers evaluated against their numpy twins, the built scene against the schedule on
-several frames, and look sheets of a track laid a tie per hit and a rail per hit.
+Checks used: the schedule's invariants (nothing past `laid`, rails only over landed ties, clean rests on every tie spacing, whole from `done`), and look sheets of a track laid a tie per hit and a rail per hit.
 
 ## Worked example: the mile post
 
-`mkmmd/blender/library/props/mile_post*.py` (card `library:mile_post`) and `mkmmd/core/numerals.py` (the numerals, numpy),
-tested in `tests/test_mile_post.py`: `mile_post_layout.py` holds every number, the meshes, the options and the card,
-`mile_post_mats.py` the materials. A post builds in well under a second and scores 0.11 on `form` (railroad) and 0.00
+`library:mile_post`. It scores 0.11 on `form` (railroad) and 0.00
 (interstate), with no `form_max`.
 
 **What was measured.** The railroad post: the Southern Pacific's common standard mile post drawing (a 6 x 6 in post;
@@ -400,7 +330,7 @@ I-587 and I-75.
 
 Checks used: `form` in a scratch build (railroad 0.11, interstate 0.00), the post beside photographs of old posts at their
 angles and the marker beside a photograph of a marker on its road, both styles side by side under `rose-pine-moon` and
-`rose-pine-dawn`, blank plates written by `[[text]]` on their `plate` surface, and a frame drawn by mkr beside EEVEE's.
+`rose-pine-dawn`, blank plates written by `[[text]]` on their `plate` surface.
 
 ## Reviewing
 

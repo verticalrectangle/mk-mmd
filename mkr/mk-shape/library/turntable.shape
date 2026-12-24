@@ -1,0 +1,912 @@
+"""turntable: a direct-drive record deck with a 7-inch single on it, built procedurally (no downloaded model, no textures):
+an aluminium top plate with a rolled edge and the arm well over a dark base on four knurled feet, a 332 mm platter with
+four rows of strobe dots on its bevel, a felt slipmat, the single (its grooves and their sheen, a paper label, the 45
+adapter in the big centre hole), an S-shaped tonearm on its gimbal (headshell with finger lift, cartridge and stylus,
+counterweight), the arm rest, the cue and its lever, an anti-skate knob, the power knob with the strobe lamp, start / stop
+and 33 / 45 buttons, the pop-up target light and the pitch slider. Unbranded: no logo, no lettering.
+
+    [[prop]]
+    name = "deck"
+    card = "library:turntable"
+    slots = { label = "pine", rpm = 45 }          # recolour by role (below); starting values of the live properties
+
+    [[key]]                                        # spin up, swing the arm over the lead-in and drop the needle
+    target = "deck"
+    prop = "rpm"
+    keys = [[0.0, 0.0], [0.7, 45.0]]
+
+Live root properties for [[key]] (docs/design.md: Keys): `rpm` (the platter's speed; the keys stage integrates it into
+`turns`, the revolutions since clip second 0, which the platter's driver reads, so a speed change never jumps the
+record), `arm` (0 on its rest, 1 over the lead-in groove, 1 .. 2 the side played in to the last groove) and `cue` (0
+down, 1 lifted): turntable_layout has the kinematics. Drivers only: nothing runs at render time.
+
+Objects `<name>_<part>`: plinth, feet, controls, arm_base (static); platter (turns) carrying mat, record, label (a graphic
+layer) and adapter; yoke (swings) and arm (swings and lifts) about the pivot, with the empty `<name>_stylus` at the
+stylus tip; cue_bar and cue_lever; the point light `<name>_strobe` (the strobe lamp's red on the dots). The label's
+`use.surface` panels ride the platter, so `[[text]] on = "<name>:label"` is printed on the label and turns with it.
+
+Colour roles (`slots` of the prop; a palette slot, a hex, or a blend "gold:2,rose:1"; `ink` and `paper` are the
+palette's darkest and lightest): plate (the aluminium), body (the dark base, feet, knobs), metal (arm, spindle, adapter),
+mat (the felt), vinyl (the record), label, print (the label's printed rings), cartridge, lamp (the lamps' glow). Option
+`strobe` (watts of the strobe light, 0.15)."""
+import math
+
+import numpy as np
+
+MOON = kit.PALETTES["rose-pine-moon"]
+
+
+def convertible_palette_Pal(slots=None, roles=None):
+    """Role colours from the palette slots (and per-prop overrides), as linear RGB. `roles` is the prop's own
+    {role: default spec} table (default: the convertible's ROLES)."""
+    self = record()
+
+    def slot_hex(name):
+        if name.startswith("#"):
+            return name
+        if name not in self.palette:
+            raise KeyError(f"colour {name!r} is neither a hex value nor a palette slot ({sorted(self.palette)})")
+        return self.palette[name]
+
+    def slot_lin(name):
+        return kit.linear(self.slot_hex(name))
+
+    def lin(spec):
+        """Linear RGB of a role name, a slot, a hex or a 'slot:weight,slot:weight' blend (weights are normalised), whose
+        parts may be 'a:b:t' mixes."""
+        if spec in self.specs:
+            spec = self.specs[spec]
+        rgb, tot = [0.0, 0.0, 0.0], 0.0
+        for part in spec.split(","):
+            bits = part.strip().split(":")
+            if len(bits) == 3:
+                c, w = kit.linear(kit.mix(self.slot_hex(bits[0]), self.slot_hex(bits[1]), float(bits[2]))), 1.0
+            else:
+                name, w = kit.parse(part)
+                c = self.slot_lin(name)
+            for i in range(3):
+                rgb[i] += c[i] * w
+            tot += w
+        return tuple(v / tot for v in rgb)
+
+    def mix(*pairs, k=1.0):
+        """Linear blend of colours (spec strings or linear tuples), each bare or as a (colour, weight) pair, times k."""
+        rgb, tot = [0.0, 0.0, 0.0], 0.0
+        for item in pairs:
+            c, w = (item, 1.0) if isinstance(item, str) or len(item) == 3 else item      # a colour, or (colour, weight)
+            c = self.lin(c) if isinstance(c, str) else c
+            for i in range(3):
+                rgb[i] += c[i] * w
+            tot += w
+        return tuple(min(max(v / tot * k, 0.0), 1.0) for v in rgb)
+
+    def my_roles():
+        """{role: colour spec} as the card's `slots` (what a project can override)."""
+        return dict(self.specs)
+
+    self.slot_hex = slot_hex
+    self.slot_lin = slot_lin
+    self.lin = lin
+    self.mix = mix
+    self.roles = my_roles
+    slots = dict(slots or {})
+    self.palette = {k: slots.get(k, v) for k, v in MOON.items()}
+    self.specs = {r: str(slots.get(r, d)) for r, d in (roles or {}).items()}
+    return self
+
+
+# ===================================================================================================================
+# colour roles
+# ===================================================================================================================
+ROLES = {
+    "plate": "paper:2,muted:1",     # the aluminium top plate, the platter's lips, the strobe dots, the pitch slider
+    "body": "ink",                  # the base, feet, arm well, knob caps, counterweight, the strobe band: dark rubber
+    "metal": "paper:3,subtle:1",    # bright metal: the tonearm, spindle, 45 adapter, collars, the pop-up light
+    "mat": "love",                  # the felt slipmat
+    "vinyl": "ink",                 # the record (a hex or a slot for coloured vinyl)
+    "label": "gold",                # its paper label
+    "print": "label:3,ink:1",       # the printed rings on the label (default: a darker shade of the label)
+    "cartridge": "love",            # the cartridge's body
+    "lamp": "love",                 # the strobe lamp, the speed lamps and the target light (they glow)
+}
+# material index of a role in the meshes (`Mesh.Qm / Tm`); the builder turns them into Blender materials
+MATS = {name: i for i, name in enumerate(("plate", "body", "metal", "mat", "vinyl", "label", "print", "cartridge", "lamp",
+                                          "rim", "rubber", "led33", "led45", "dark"))}
+ROLE_OF_MAT = {"rim": "body", "rubber": "body", "led33": "lamp", "led45": "lamp", "dark": "body"}
+INK_K = 0.35                        # `ink`: the darker of the palette's base and text at this share of its light
+
+
+def Pal(slots=None):
+    """The turntable's colour roles (`ROLES`) over the palette. Two slots of its own: `ink` (the darker of the palette's
+    base and text at INK_K of its brightness: black rubber and vinyl in a light palette as in a dark one) and `paper`
+    (the lighter of the two: bright metal). A role may default to another role (print = a shade of label)."""
+    self = convertible_palette_Pal(slots)
+
+    def _ends():
+        a, b = (kit.linear(self.palette[k]) for k in ("base", "text"))
+        lum = lambda c: 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+        return (a, b) if lum(a) < lum(b) else (b, a)
+    base_slot_lin = self.slot_lin
+
+    def slot_lin(name):
+        if name == "ink":
+            return tuple(INK_K * c for c in self._ends()[0])
+        if name == "paper":
+            return self._ends()[1]
+        return base_slot_lin(name)
+
+    def lin(spec, depth=0):
+        """Linear RGB of a role, a slot (`ink` and `paper` too), a hex or a 'slot:weight,...' blend whose parts may be
+        roles themselves."""
+        if depth > 8:
+            raise ValueError(f"turntable: the colour roles refer to each other in a loop ({spec!r})")
+        if spec in self.specs:
+            return self.lin(self.specs[spec], depth + 1)
+        out, tot = [0.0, 0.0, 0.0], 0.0
+        for part in spec.split(","):
+            nm, w = kit.parse(part)
+            c = self.lin(nm, depth + 1) if nm in self.specs else self.slot_lin(nm)
+            out = [o + w * x for o, x in zip(out, c)]
+            tot += w
+        return tuple(o / tot for o in out)
+
+    self._ends = _ends
+    self.slot_lin = slot_lin
+    self.lin = lin
+    slots = dict(slots or {})
+    self.specs = {r: str(slots.get(r, d)) for r, d in ROLES.items()}
+    return self
+
+
+# ===================================================================================================================
+# the plinth (z up from the floor)
+# ===================================================================================================================
+W, D = 0.453, 0.360                 # plinth width (x) and depth (y)
+CORNER_R = 0.008                    # plan radius of the plinth's corners
+FOOT_H = 0.028                      # the feet: the base stands this high
+FOOT_R = 0.034
+FEET = ((-0.1865, -0.140), (0.1865, -0.140), (-0.1865, 0.140), (0.1865, 0.140))
+BASE_TOP = 0.060                    # the dark base from FOOT_H to here, inset BASE_INSET under the plate
+BASE_INSET = 0.0015
+Z_PLATE = 0.073                     # the top plate's upper face (13 mm thick)
+PLATE_EDGE_R = 0.004                # its rolled top edge
+# ===================================================================================================================
+# platter, mat, record
+# ===================================================================================================================
+SPINDLE = (-0.0475, 0.0)            # the spindle's axis (x, y)
+PLATTER_R = 0.166                   # 332 mm
+PLATTER_TOP = Z_PLATE + 0.019       # the platter's upper face, where the mat lies
+TOP_R = 0.1505                      # the upper face's edge, inside the strobe bevel
+MAT_R, MAT_T = 0.1500, 0.0030       # the felt slipmat
+Z_MAT = PLATTER_TOP + MAT_T         # the record lies here
+SPINDLE_R = 0.0036                  # 7.24 mm
+REC_R = 0.0873                      # 174.6 mm
+HOLE_R = 0.0191                     # 38.2 mm
+REC_T = 0.0011                      # the recorded area's thickness
+BEAD_T = 0.0013                     # the rim's bead
+LABEL_AREA_R = 0.0490               # the raised label area (BEAD over the grooves)
+LABEL_AREA_T = 0.0015
+LEADIN_R = 0.0855                   # the lead-in groove: where the stylus is set down (arm = 1)
+GROOVE_IN = 0.0540                  # the last music groove (108 mm): arm = 2
+LABEL_R = 0.0445                    # 89 mm
+LABEL_T = 0.0001                    # the paper
+Z_REC = Z_MAT + REC_T               # the playing surface: the stylus tip on the record
+Z_LABEL = Z_MAT + LABEL_AREA_T + LABEL_T
+ADAPTER_R = 0.0189                  # the 45 adapter fills the centre hole
+ADAPTER_TOP = Z_MAT + 0.0110        # and stands 9.5 mm over the label
+SPINDLE_TOP = ADAPTER_TOP + 0.0012  # the spindle's tip shows through it
+# the label's two text panels (the text frame: x along +X, y along +Y, read from the front), above and below the hole;
+# the largest rectangles between the adapter (with 2.4 mm to spare) and a 2 mm margin inside the label's edge
+LABEL_PANEL = {"w": 0.052, "y0": 0.0215, "y1": 0.0335}
+# ===================================================================================================================
+# the tonearm
+# ===================================================================================================================
+ARM_L = 0.230                       # effective length: the pivot to the stylus
+OVERHANG = 0.015
+PIVOT_D = ARM_L - OVERHANG          # 215 mm from the spindle
+PIVOT_DEG = 24.0                    # the pivot seen from the spindle, degrees counter-clockwise from +X
+PIVOT = (SPINDLE[0] + PIVOT_D * math.cos(math.radians(PIVOT_DEG)),
+         SPINDLE[1] + PIVOT_D * math.sin(math.radians(PIVOT_DEG)))
+OFFSET_DEG = 22.0                   # the headshell's offset angle (toward the spindle)
+H_TUBE = 0.021                      # the tube's axis over the stylus tip
+Z_ARM = Z_REC + H_TUBE              # the gimbal's horizontal axle: the arm's frame origin
+REST_DEG = 266.0                    # the arm line on its rest, degrees like PIVOT_DEG (270 points at the front)
+LIFT_DEG = 2.6                      # cue = 1: the arm turned up this much about its axle
+R_TUBE = 0.0045
+WELL_R = 0.056                      # the arm well round the pivot, WELL_DEPTH deep
+WELL_DEPTH = 0.008
+CUE_S = 0.046                       # the cue's lift bar: this far from the pivot, under the tube
+REST_S = 0.072                      # the arm rest: this far along the tube from the pivot, at the well's front edge
+CUE_LEVER = {"deg": -38.0, "s": 0.043, "len": 0.030, "swing": 34.0}       # its hinge round the pivot; the lever's swing
+ANTISKATE = {"deg": 12.0, "s": 0.043, "r": 0.0105}
+# controls on the plate: (x, y) centres
+POWER = (-0.2025, -0.1115)
+POWER_R, POWER_H = 0.0135, 0.021
+START = (-0.1950, -0.1505)
+START_SIZE = (0.048, 0.030)
+SPEED = {"33": (-0.1547, -0.1636), "45": (-0.1293, -0.1636)}
+SPEED_SIZE = (0.022, 0.009)
+TARGET = (0.0349, -0.1605)          # the pop-up target light
+TARGET_R, TARGET_H = 0.0062, 0.026
+PITCH = {"x": 0.1920, "y": (-0.1265, -0.0205), "knob": -0.0735}         # the slot and the knob's centre (0 %)
+ADAPTER_WELL = (-0.1917, 0.1483)    # the empty well where the adapter is kept
+HINGES = (-0.122, 0.081)            # x of the dust cover's hinge sockets on the back edge (the cover is not modelled)
+HINGE_SIZE = (0.046, 0.017, 0.013)  # width, depth, height
+STROBE_W = 0.15                     # watts of the strobe lamp's red light on the dots
+RPM_45 = 39.0                       # rpm above which the 45 lamp is lit (else the 33's: the deck wakes at 33)
+# ===================================================================================================================
+# kinematics
+# ===================================================================================================================
+THETA_SP = math.radians(PIVOT_DEG + 180.0)           # the arm line pointing at the spindle
+A_COS, B_COS = PIVOT_D ** 2 + ARM_L ** 2, 2.0 * PIVOT_D * ARM_L
+
+
+def phi(r):
+    """The angle at the pivot between the spindle and a stylus `r` from the spindle (radians)."""
+    return math.acos(max(-1.0, min(1.0, (A_COS - r * r) / B_COS)))
+
+
+THETA_LEAD = THETA_SP + phi(LEADIN_R)
+THETA_REST = math.radians(REST_DEG)
+THETA_IN = THETA_SP + phi(GROOVE_IN)
+
+
+def _clamp(v, lo, hi):
+    return lo if v < lo else hi if v > hi else v
+
+
+def stylus_radius(arm):
+    """Where the stylus is from the spindle at `arm` 1 .. 2 (held outside)."""
+    return LEADIN_R + (GROOVE_IN - LEADIN_R) * _clamp(arm - 1.0, 0.0, 1.0)
+
+
+def yaw(arm):
+    """The arm line's direction (radians, counter-clockwise from +X) at `arm`: from the rest to the lead-in evenly, then
+    the stylus moving in at a steady pitch."""
+    a = float(arm)
+    return (THETA_REST + (THETA_LEAD - THETA_REST) * _clamp(a, 0.0, 1.0) + THETA_SP - THETA_LEAD
+            + phi(stylus_radius(a)))
+
+
+def lift(cue):
+    """The arm's turn up about its axle (radians, positive lifts the stylus) at `cue`."""
+    return math.radians(LIFT_DEG) * _clamp(float(cue), 0.0, 1.0)
+
+
+def arm_matrix(arm, cue):
+    """3x3 rotation of the arm's frame (x along the arm line toward the stylus, z up) in the prop's frame: the lift about
+    its own y (the axle), then the swing about z (Blender's XYZ euler (0, -lift, yaw))."""
+    t, b = yaw(arm), -lift(cue)
+    Rz = np.array([[math.cos(t), -math.sin(t), 0.0], [math.sin(t), math.cos(t), 0.0], [0.0, 0.0, 1.0]])
+    Ry = np.array([[math.cos(b), 0.0, math.sin(b)], [0.0, 1.0, 0.0], [-math.sin(b), 0.0, math.cos(b)]])
+    return Rz @ Ry
+
+
+STYLUS_LOCAL = (ARM_L, 0.0, -H_TUBE)                 # the stylus tip in the arm's frame
+
+
+def stylus(arm, cue):
+    """The stylus tip in the prop's frame at (`arm`, `cue`)."""
+    return np.array([PIVOT[0], PIVOT[1], Z_ARM]) + arm_matrix(arm, cue) @ np.array(STYLUS_LOCAL)
+
+
+def around(p, deg, s):
+    """The point `s` from `p` (x, y) in the direction `deg` (degrees counter-clockwise from +X)."""
+    a = math.radians(deg)
+    return (p[0] + s * math.cos(a), p[1] + s * math.sin(a))
+
+
+# ===================================================================================================================
+# drivers (Blender simple expressions over the root's properties; tests evaluate them against the functions above)
+# ===================================================================================================================
+def _f(v):
+    return f"{v:.7f}"
+
+
+BAR_GAP = 0.0015                    # the lift bar waits this far under the tube while the arm is down
+BAR_RISE = BAR_GAP + CUE_S * math.sin(math.radians(LIFT_DEG))     # and rises this much to hold it up at cue = 1
+EXPR = {
+    "yaw": (f"{_f(THETA_REST)} + {_f(THETA_LEAD - THETA_REST)}*clamp(arm, 0, 1) + {_f(THETA_SP - THETA_LEAD)} + acos(("
+            f"{_f(A_COS)} - pow({_f(LEADIN_R)} + {_f(GROOVE_IN - LEADIN_R)}*clamp(arm - 1, 0, 1), 2))/{_f(B_COS)})"),
+    "lift": f"-{_f(math.radians(LIFT_DEG))}*clamp(cue, 0, 1)",
+    "spin": "-6.2831853*turns",
+    "lever": f"-{_f(math.radians(CUE_LEVER['swing']))}*clamp(cue, 0, 1)",
+    "bar": f"{_f(BAR_RISE)}*clamp(cue, 0, 1)",
+    "led45": f"1.0 if abs(rpm) > {RPM_45:g} else 0.0",
+    "led33": f"0.0 if abs(rpm) > {RPM_45:g} else 1.0",
+}
+PARAMS = {                          # root properties for [[key]]: (default, soft range, description)
+    "rpm": (0.0, (-80.0, 80.0), "platter speed, revolutions a minute (0, 33.3, 45; negative turns it back)"),
+    "arm": (0.0, (0.0, 2.0), "tonearm: 0 on its rest, 1 over the lead-in groove, 1..2 playing in to the last groove"),
+    "cue": (0.0, (0.0, 1.0), "cue lever: 0 down (the stylus on the record), 1 lifted"),
+}
+
+
+def options(slots):
+    """The starting values of the root properties from the prop's `slots` (`rpm`, `arm`, `cue`), checked."""
+    slots = dict(slots or {})
+    out = {}
+    for k, (d, _rng, _doc) in PARAMS.items():
+        v = slots.get(k, d)
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+            raise ValueError(f"turntable: {k} must be a number, got {v!r}")
+        out[k] = float(v)
+    if not 0.0 <= out["arm"] <= 2.0:
+        raise ValueError(f"turntable: arm is 0 (on its rest) .. 1 (the lead-in) .. 2 (the last groove), got {out['arm']:g}")
+    if not 0.0 <= out["cue"] <= 1.0:
+        raise ValueError(f"turntable: cue is 0 (down) .. 1 (lifted), got {out['cue']:g}")
+    return out
+
+
+# ===================================================================================================================
+# the card
+# ===================================================================================================================
+def _r(v, nd=5):
+    return [round(float(x), nd) for x in v]
+
+
+def label_panels(name):
+    """The label's two `use.surface` panels, `label` (above the hole) and `label_lower` (below it): they ride the platter."""
+    p = LABEL_PANEL
+    cy = 0.5 * (p["y0"] + p["y1"])
+    out = []
+    for nm, s in (("label", 1.0), ("label_lower", -1.0)):
+        out.append({"name": nm, "center": _r((SPINDLE[0], SPINDLE[1] + s * cy, Z_LABEL)), "normal": [0.0, 0.0, 1.0],
+                    "up": [0.0, 1.0, 0.0], "size": _r((p["w"], p["y1"] - p["y0"])), "object": f"{name}_platter"})
+    return out
+
+
+def card(name, roles=None, start=None):
+    """The prop card (docs/design.md: Prop card): the label surfaces, look points, anchors, the live root properties and
+    the `rates` entry that makes the keys stage turn `rpm` into `turns` (the platter's revolutions)."""
+    looks = [{"name": "record", "point": _r((SPINDLE[0], SPINDLE[1], Z_LABEL))},
+             {"name": "stylus", "point": _r(stylus(0.0, 0.0)), "object": f"{name}_stylus"}]
+    anchors = [{"name": "spindle", "point": _r((SPINDLE[0], SPINDLE[1], SPINDLE_TOP)), "dir": [0.0, 0.0, 1.0]},
+               {"name": "stylus", "point": _r(stylus(0.0, 0.0)), "dir": [0.0, 0.0, -1.0], "object": f"{name}_stylus"}]
+    start = dict(start or {k: v[0] for k, v in PARAMS.items()})
+    return {"origin": "floor_center", "front": "-Y", "slots": dict(roles or {}),
+            "use": {"surface": label_panels(name), "look": looks, "anchor": anchors},
+            "params": start, "rates": [{"rate": "rpm", "into": "turns", "per": 60.0}]}
+
+
+# An animated or separately posed piece: its mesh in its own frame, the frame's origin in the car frame, and the
+# base rotation of the frame (Blender XYZ euler, degrees).
+def Part(mesh, origin, rot):
+    return record(mesh=mesh, origin=origin, rot=rot)
+
+
+M = MATS
+SEG = 256                       # segments round the big lathes (platter, mat, record)
+
+
+def _lathe(profile, mat, seg=48, fillets=None, n=3, closed=False, at=(0.0, 0.0, 0.0)):
+    """A lathe about +Z of a (r, z) profile (filleted first when `fillets` is given), moved to `at`. closed: the profile
+    is a loop (an annulus: a record, a ring), joined back to its first point and welded."""
+    P = np.asarray(profile, float)
+    if fillets is not None:
+        P = geo.fillet(P, fillets, n, closed=closed)
+    if closed:
+        P = np.vstack([P, P[:1]])
+    m = geo.lathe(P, seg=seg, mat=mat)
+    if closed:
+        m = m.weld(1e-9)
+    return m.moved(at)
+
+
+def _assign(m, mat, fn):
+    """Material `mat` for the faces whose centre (k, 3) passes fn; returns the mesh."""
+    m.assign(mat, lambda c, nrm: fn(c))
+    return m
+
+
+def _knurl(m, z0, z1, r_min, ribs, depth, centre=(0.0, 0.0)):
+    """Vertical ribs pressed into a lathe between heights z0 and z1 (vertices at least r_min from the axis): the radius
+    goes in and out by `depth` (a share) `ribs` times round."""
+    V = m.V.copy()
+    d = V[:, :2] - np.asarray(centre, float)
+    r = np.hypot(d[:, 0], d[:, 1])
+    a = np.arctan2(d[:, 1], d[:, 0])
+    sel = (V[:, 2] > z0) & (V[:, 2] < z1) & (r > r_min)
+    k = 1.0 - depth * 0.5 * (1.0 - np.cos(ribs * a[sel]))
+    V[sel, :2] = np.asarray(centre, float) + d[sel] * k[:, None]
+    m = m.copy()
+    m.V = V
+    return m
+
+
+def _panel(outline, t, mat, at, r_edge=0.001, dome=0.0, r_back=0.0, normal=(0.0, 0.0, 1.0), up=(0.0, 1.0, 0.0), n=3):
+    """A rounded panel (outline in its own x right / y up frame, `t` thick) put on a surface at `at`."""
+    m = geo.rounded_panel(outline, t, r_edge=r_edge, n=n, dome=dome, r_back=r_back, mat=mat)
+    return geo.place(m, at, normal, up)
+
+
+def _frame(outer, inner, h, mat, at, floor=None, r_out=0.0008, r_in=0.0006):
+    m = geo.rounded_frame(outer, inner, h, r_out=r_out, r_in=r_in, n=2, floor=floor, mat=mat)
+    return m.moved(at)
+
+
+def _circle(r, n=48):
+    return geo.ellipse(r, r, n)
+
+
+# ===================================================================================================================
+# plinth
+# ===================================================================================================================
+def _outline_hit(P, c, a):
+    """Where the ray from c at angle a leaves the convex closed polygon P (m, 2)."""
+    d = np.array([math.cos(a), math.sin(a)])
+    A, B = P, np.roll(P, -1, axis=0)
+    E = B - A
+    den = E[:, 0] * d[1] - E[:, 1] * d[0]
+    ok = np.abs(den) > 1e-15
+    w = A - c
+    t = np.where(ok, (E[:, 0] * w[:, 1] - E[:, 1] * w[:, 0]) / np.where(ok, den, 1.0), -1.0)   # along the ray
+    u = np.where(ok, (d[0] * w[:, 1] - d[1] * w[:, 0]) / np.where(ok, den, 1.0), -1.0)         # along the edge
+    hit = ok & (t > 0) & (u >= -1e-9) & (u <= 1 + 1e-9)
+    return c + d * t[hit].min()
+
+
+def plate_mesh():
+    """The aluminium top plate, BASE_TOP .. Z_PLATE, with both edges rolled and the arm well: a pocket WELL_R round the
+    pivot, WELL_DEPTH deep with a cove at its floor (dark). Every ring is sampled on the same rays from the pivot (the
+    rolled edge's rings on the inset outlines, so their points stay in step), and the top face runs along those rays from
+    the edge straight in to the well's lip."""
+    T = Z_PLATE - BASE_TOP
+    outline = geo.rrect(W, D, CORNER_R, 8)
+    c = np.array(PIVOT)
+    ang = np.sort(np.concatenate([np.arctan2(outline[:, 1] - c[1], outline[:, 0] - c[0]),
+                                  np.linspace(-math.pi, math.pi, 160, endpoint=False)]))
+    ang = ang[np.concatenate([[True], np.diff(ang) > 2e-3])]
+    rad = np.stack([np.cos(ang), np.sin(ang)], 1)
+    rb, rt, ri, cove = 0.0015, PLATE_EDGE_R, 0.0012, 0.0018
+
+    def out_ring(d, z):                                  # the outline inset by d (its corners' radius shrinks by d)
+        inset = geo.rrect(W - 2 * d, D - 2 * d, CORNER_R - d, 8)
+        return np.column_stack([np.array([_outline_hit(inset, c, a) for a in ang]), np.full(len(ang), z)])
+
+    def well_ring(r, z):
+        return np.column_stack([c + r * rad, np.full(len(rad), z)])
+
+    R = [out_ring(rb, 0.0)]
+    R += [out_ring(rb * (1.0 - math.sin(t)), rb * (1.0 - math.cos(t))) for t in np.linspace(0, math.pi / 2, 4)[1:]]
+    R += [out_ring(rt * (1.0 - math.cos(t)), T - rt + rt * math.sin(t)) for t in np.linspace(0, math.pi / 2, 5)]
+    R += [well_ring(WELL_R + ri - ri * math.sin(t), T - ri + ri * math.cos(t)) for t in np.linspace(0, math.pi / 2, 4)]
+    zf = T - WELL_DEPTH
+    R += [well_ring(WELL_R - cove + cove * math.cos(t), zf + cove - cove * math.sin(t)) for t in np.linspace(0, math.pi / 2, 4)]
+    m = geo.cage(np.stack(R), closed=True, caps=("fan", "fan"), cap_axes=((0, 0, -1), (0, 0, 1)), cap_rings=2, mat=M["plate"])
+    m = m.moved((0.0, 0.0, BASE_TOP))
+    return _assign(m, M["dark"], lambda C: (np.hypot(C[:, 0] - c[0], C[:, 1] - c[1]) < WELL_R + 1e-4)
+                   & (C[:, 2] < Z_PLATE - 0.0008))
+
+
+def base_mesh():
+    """The dark base under the plate, a little inset, its bottom edge rolled."""
+    i = BASE_INSET
+    o = geo.rrect(W - 2 * i, D - 2 * i, CORNER_R - i, 8)
+    return geo.rounded_panel(o, BASE_TOP - FOOT_H + 0.0004, r_edge=0.0008, n=2, r_back=0.006, mat=M["body"]).moved(
+        (0.0, 0.0, FOOT_H))
+
+
+def feet_mesh():
+    """Four big insulator feet: knurled rubber with a bright ring near the top."""
+    prof = [(0.0, 0.0), (0.0300, 0.0), (FOOT_R, 0.0045), (FOOT_R, 0.0195), (0.0328, 0.0205), (0.0346, 0.0210),
+            (0.0346, 0.0242), (0.0318, 0.0250), (0.0300, FOOT_H), (0.0, FOOT_H)]
+    fil = [0.0, 0.003, 0.002, 0.0012, 0.0004, 0.0005, 0.0005, 0.0004, 0.0008, 0.0]
+    one = _lathe(prof, M["rubber"], seg=160, fillets=fil, n=3)
+    one = _knurl(one, 0.0055, 0.0185, FOOT_R - 0.0015, 40, 0.03)
+    one = _assign(one, M["metal"], lambda C: (C[:, 2] > 0.0204) & (C[:, 2] < 0.0248))
+    return geo.merge([one.moved((x, y, 0.0)) for x, y in FEET])
+
+
+# ===================================================================================================================
+# controls
+# ===================================================================================================================
+def controls_mesh():
+    """Power knob with the strobe lamp at its foot, start / stop, the 33 and 45 buttons with their lamps, the pop-up target
+    light, the pitch slider and the empty 45-adapter well."""
+    z = Z_PLATE
+    parts = []
+    # power knob: a bright body under a dark cap
+    px, py = POWER
+    body = [(0.0, 0.0), (POWER_R, 0.0), (POWER_R, 0.0140), (POWER_R - 0.0006, 0.0148), (0.0, 0.0148)]
+    parts.append(_lathe(body, M["metal"], fillets=[0, 0.0006, 0.0008, 0.0003, 0], at=(px, py, z)))
+    cap = [(0.0, 0.0146), (POWER_R - 0.0008, 0.0146), (POWER_R - 0.0008, POWER_H - 0.0015), (0.0, POWER_H)]
+    parts.append(_lathe(cap, M["body"], fillets=[0, 0.0003, 0.0022, 0], at=(px, py, z)))
+    parts.append(_frame(_circle(POWER_R + 0.0022), _circle(POWER_R + 0.0004), 0.0012, M["body"], (px, py, z)))
+    # the strobe lamp: a small lens at the knob's foot, toward the platter
+    to = np.array(SPINDLE) - np.array(POWER)
+    to = to / np.linalg.norm(to)
+    lens_at = np.array(POWER) + to * (POWER_R + 0.0062)
+    up = (float(to[0]), float(to[1]), 0.0)
+    parts.append(_panel(geo.superellipse(0.0090, 0.0050, 3.0, 32), 0.0018, M["lamp"], (lens_at[0], lens_at[1], z),
+                        r_edge=0.0006, dome=0.0004, up=up))
+    # start / stop and the speed buttons, each in a dark bezel
+    sx, sy = START
+    w, h = START_SIZE
+    parts.append(_frame(geo.rrect(w + 0.004, h + 0.004, 0.004, 4), geo.rrect(w + 0.0006, h + 0.0006, 0.0032, 4), 0.0012,
+                        M["body"], (sx, sy, z), floor=0.0010))
+    parts.append(_panel(geo.rrect(w, h, 0.003, 4), 0.0050, M["plate"], (sx, sy, z), r_edge=0.0016, dome=0.0004))
+    sw, sh = SPEED_SIZE
+    for key, (bx, by) in SPEED.items():
+        parts.append(_frame(geo.rrect(sw + 0.003, sh + 0.003, 0.0022, 4), geo.rrect(sw + 0.0005, sh + 0.0005, 0.0016, 4),
+                            0.0010, M["body"], (bx, by, z), floor=0.0008))
+        parts.append(_panel(geo.rrect(sw, sh, 0.0015, 4), 0.0032, M["plate"], (bx, by, z), r_edge=0.0010))
+        parts.append(_panel(geo.stadium(0.0070, 0.0016, 4), 0.0004, M["led" + key], (bx, by - 0.0018, z + 0.0031),
+                            r_edge=0.0002, n=2))
+    # the pop-up target light, its lamp toward the platter
+    tx, ty = TARGET
+    parts.append(_frame(_circle(TARGET_R + 0.0022), _circle(TARGET_R + 0.0003), 0.0010, M["body"], (tx, ty, z)))
+    post = [(0.0, 0.0), (TARGET_R, 0.0), (TARGET_R, TARGET_H - 0.003), (0.0, TARGET_H)]
+    parts.append(_lathe(post, M["metal"], fillets=[0, 0.0003, 0.0035, 0], at=(tx, ty, z)))
+    to = np.array(SPINDLE) - np.array(TARGET)
+    to = to / np.linalg.norm(to)
+    win_at = (tx + to[0] * (TARGET_R - 0.0003), ty + to[1] * (TARGET_R - 0.0003), z + TARGET_H - 0.0062)
+    parts.append(_panel(geo.superellipse(0.0060, 0.0042, 3.0, 24), 0.0008, M["lamp"], win_at, r_edge=0.0003,
+                        normal=(float(to[0]), float(to[1]), 0.0), up=(0.0, 0.0, 1.0), n=2))
+    # pitch slider: a bright scale plate round a dark slot, and the knob at 0 %
+    y0, y1 = PITCH["y"]
+    ln = y1 - y0
+    cy = 0.5 * (y0 + y1)
+    plate = geo.rounded_frame(geo.rrect(0.030, ln + 0.022, 0.003, 4), geo.rrect(0.0055, ln, 0.0026, 4), 0.0010, r_out=0.0005,
+                            r_in=0.0004, n=2, floor=0.0055, mat=M["metal"])
+    plate = _assign(plate, M["dark"], lambda C: C[:, 2] < 0.0006)
+    parts.append(geo.place(plate, (PITCH["x"], cy, z), (0.0, 0.0, 1.0), (0.0, 1.0, 0.0)))
+    for k in range(-8, 9, 2):                                           # the scale's ticks (no figures), 0 % the longest
+        w = 0.0060 if k == 0 else 0.0042 if k % 4 == 0 else 0.0030
+        tick = _panel(geo.stadium(w, 0.0008, 2), 0.0002, M["dark"], (PITCH["x"] - 0.0068 - 0.5 * w,
+                      PITCH["knob"] + k * (0.5 * ln - 0.006) / 8.0, z + 0.0009), r_edge=0.0001, n=2)
+        parts.append(tick)
+    knob = geo.rounded_panel(geo.rrect(0.0165, 0.0250, 0.0030, 4), 0.0110, r_edge=0.0028, n=3, dome=0.0018, mat=M["metal"])
+    parts.append(knob.moved((PITCH["x"], PITCH["knob"], z + 0.0008)))
+    ridge = geo.sweep(np.array([(PITCH["x"] - 0.0062, PITCH["knob"], z + 0.0131),
+                              (PITCH["x"] + 0.0062, PITCH["knob"], z + 0.0131)]), geo.rrect(0.0022, 0.0016, 0.0007, 2),
+                    up=(0.0, 0.0, 1.0), mat=M["body"])
+    parts.append(ridge)
+    # the adapter's well (empty: the adapter is on the record)
+    ax, ay = ADAPTER_WELL
+    parts.append(_frame(_circle(0.0238, 64), _circle(0.0198, 64), 0.0016, M["body"], (ax, ay, z)))     # a rubber ring
+    parts.append(_panel(_circle(0.0202, 64), 0.0004, M["dark"], (ax, ay, z - 0.0002), r_edge=0.0002, n=2))  # its floor
+    # the dust cover's hinge sockets on the back edge
+    hw, hd, hh = HINGE_SIZE
+    for hx in HINGES:
+        block = geo.rounded_panel(geo.superellipse(hw, hd, 3.2, 64), hh, r_edge=0.0040, n=3, dome=0.0012, mat=M["body"])
+        parts.append(block.moved((hx, 0.5 * D - 0.5 * hd - 0.0015, z - 0.0004)))
+        slot = _panel(geo.stadium(0.55 * hw, 0.0036, 4), 0.0008, M["dark"], (hx, 0.5 * D - 0.5 * hd - 0.0015,
+                      z + hh + 0.0002), r_edge=0.0003, n=2)
+        parts.append(slot)
+    return geo.merge(parts)
+
+
+# ===================================================================================================================
+# the tonearm
+# ===================================================================================================================
+U_H = np.array([math.cos(math.radians(-OFFSET_DEG)), math.sin(math.radians(-OFFSET_DEG)), 0.0])  # headshell axis
+V_H = np.array([-U_H[1], U_H[0], 0.0])                                    # across it, away from the spindle
+COLLAR = np.array([ARM_L, 0.0, 0.0]) - 0.052 * U_H                      # the headshell's back (52 mm to the stylus)
+COLLAR_L = 0.010
+TUBE_END = COLLAR - COLLAR_L * U_H
+
+
+def tube_path(n=48):
+    """The S-tube's axis in the arm's frame (z = 0): from the gimbal out, bowed away from the spindle, into the collar
+    along the headshell's axis."""
+    P0, t0 = np.array([0.013, 0.0, 0.0]), np.array([math.cos(math.radians(4.0)), math.sin(math.radians(4.0)), 0.0])
+    P3 = TUBE_END
+    P1, P2 = P0 + 0.075 * t0, P3 - 0.055 * U_H
+    t = np.linspace(0.0, 1.0, n)[:, None]
+    return (1 - t) ** 3 * P0 + 3 * (1 - t) ** 2 * t * P1 + 3 * (1 - t) * t ** 2 * P2 + t ** 3 * P3
+
+
+def tube_point(s):
+    """The tube's axis at x = s in the arm's frame (on its first, forward part)."""
+    P = tube_path(200)
+    i = int(np.argmin(np.abs(P[:, 0] - s)))
+    return P[i]
+
+
+def _along(m, axis, at):
+    """A lathe made about +Z laid along the unit vector `axis` (its +Z onto axis), moved to `at`."""
+    return m.apply(geo.rotation_between((0.0, 0.0, 1.0), axis), at)
+
+
+def arm_mesh():
+    """The arm in its frame (origin on the gimbal's axle, x along the arm line, z up): the gimbal's housing, the rear stub
+    and counterweight, the chrome S-tube, the collar, the headshell with its finger lift, the cartridge and the stylus,
+    whose tip is at STYLUS_LOCAL."""
+    parts = []
+    housing = [(0.0, -0.016), (0.0105, -0.016), (0.0105, 0.016), (0.0, 0.016)]
+    parts.append(_along(_lathe(housing, M["metal"], seg=32, fillets=[0, 0.003, 0.003, 0]), (1.0, 0.0, 0.0), (0, 0, 0)))
+    stub = np.array([[-0.016, 0.0, 0.0], [-0.090, 0.0, 0.0]])
+    parts.append(geo.tube(np.linspace(stub[0], stub[1], 8), 0.0052, sides=20, mat=M["metal"]))
+    cw = [(0.0, 0.0), (0.0185, 0.0), (0.0195, 0.0070), (0.0195, 0.0380), (0.0150, 0.0410), (0.0, 0.0410)]
+    weight = _along(_lathe(cw, M["body"], seg=48, fillets=[0, 0.0015, 0.001, 0.004, 0.002, 0]), (-1.0, 0.0, 0.0),
+                    (-0.042, 0.0, 0.0))
+    parts.append(_assign(weight, M["metal"], lambda C: C[:, 0] > -0.0495))
+    parts.append(geo.tube(tube_path(), R_TUBE, sides=20, mat=M["metal"]))
+    collar = [(0.0, 0.0), (0.0060, 0.0), (0.0068, 0.0012), (0.0068, 0.0046), (0.0060, 0.0058), (0.0060, COLLAR_L),
+              (0.0, COLLAR_L)]
+    col = _lathe(collar, M["metal"], seg=32, fillets=[0, 0.0004, 0.0003, 0.0003, 0.0003, 0.0008, 0])
+    col = _knurl(col, 0.0014, 0.0044, 0.0063, 24, 0.06)
+    parts.append(_along(col, U_H, TUBE_END))
+    # the headshell: a plate along U_H under the axis, wider at the front
+    hs = np.array([(-0.0068, 0.0), (0.0068, 0.0), (0.0090, 0.040), (0.0094, 0.058), (0.0060, 0.0625),
+                   (-0.0060, 0.0625), (-0.0094, 0.058), (-0.0090, 0.040)])
+    hs = geo.fillet(hs, [0.002, 0.002, 0.004, 0.003, 0.002, 0.002, 0.003, 0.004], 3, closed=True)
+    shell = geo.rounded_panel(hs, 0.0030, r_edge=0.0010, n=2, r_back=0.0008, mat=M["metal"])
+    R = np.stack([-V_H, U_H, np.array([0.0, 0.0, 1.0])], axis=1)          # panel x -> across, y -> along, z -> up
+    parts.append(shell.apply(R, COLLAR + np.array([0.0, 0.0, -0.0058])))
+    # the finger lift: a strip curling out of the headshell's outer front corner
+    t = np.linspace(0.0, 1.0, 16)
+    lift = (COLLAR + U_H * (0.050 + 0.010 * t[:, None]) + V_H * (0.0085 + 0.022 * t[:, None])
+            + np.array([0.0, 0.0, 1.0]) * (-0.0045 + 0.0085 * t[:, None] ** 1.6))
+    taper = np.minimum(1.0, np.sin(np.linspace(0.12, math.pi - 0.12, 16)) * 3.0)
+    parts.append(geo.sweep(lift, geo.rrect(0.0055, 0.0014, 0.0006, 2), scale=taper[:, None] * [1.0, 1.0],
+                         up=(0.0, 0.0, 1.0), mat=M["metal"]))
+    # the cartridge under the headshell's front, its front slanted back over the stylus
+    side = np.array([(0.035, -0.0058), (0.0575, -0.0058), (0.0560, -0.0120), (0.0540, -0.0180), (0.035, -0.0180)])
+    side = geo.fillet(side, [0.0025, 0.0020, 0.004, 0.0020, 0.0025], 3, closed=True)
+    body = geo.rounded_panel(side, 0.0170, r_edge=0.0020, n=3, r_back=0.0020, dome=0.0010, mat=M["cartridge"])
+    Rc = np.stack([U_H, np.array([0.0, 0.0, 1.0]), -V_H], axis=1)       # panel x -> along, y -> up, z -> across
+    parts.append(body.apply(Rc, COLLAR + V_H * 0.0085))
+    tip = np.array(STYLUS_LOCAL)
+    base = COLLAR + U_H * 0.0540 + np.array([0.0, 0.0, -0.0172])
+    cant = np.linspace(base, tip + np.array([0.0, 0.0, 0.0004]), 6)
+    parts.append(geo.tube(cant, np.linspace(0.0005, 0.0003, 6), sides=8, mat=M["metal"]))
+    parts.append(_lathe([(0.0, 0.0), (0.0004, 0.0003), (0.00045, 0.0009), (0.0, 0.0012)], M["dark"], seg=12, at=tip))
+    return geo.merge(parts)
+
+
+def yoke_mesh():
+    """The gimbal's outer frame in the arm's frame: a U round the housing, the axle's caps, the stem down to the pillar."""
+    path = np.array([(0.0, -0.0155, 0.0075), (0.0, -0.0155, -0.0110), (0.0, -0.0100, -0.0165), (0.0, 0.0100, -0.0165),
+                     (0.0, 0.0155, -0.0110), (0.0, 0.0155, 0.0075)])
+    yz = geo.fillet(path[:, 1:], [0.0, 0.004, 0.004, 0.004, 0.004, 0.0], 4)
+    P = np.column_stack([np.zeros(len(yz)), yz])
+    parts = [geo.sweep(P, geo.rrect(0.0040, 0.0090, 0.0015, 3), up=(1.0, 0.0, 0.0), mat=M["metal"])]
+    for sgn in (-1.0, 1.0):
+        cap = _lathe([(0.0, 0.0), (0.0034, 0.0), (0.0034, 0.0030), (0.0, 0.0042)], M["metal"], seg=24,
+                     fillets=[0, 0.0005, 0.0012, 0])
+        parts.append(_along(cap, (0.0, sgn, 0.0), (0.0, sgn * 0.0172, 0.0)))
+    stem = [(0.0, 0.0), (0.0068, 0.0), (0.0068, 0.0110), (0.0, 0.0110)]
+    parts.append(_lathe(stem, M["metal"], seg=32, fillets=[0, 0.0006, 0.0010, 0], at=(0.0, 0.0, -0.0270)))
+    return geo.merge(parts)
+
+
+def arm_base_mesh():
+    """In the prop's frame: the knurled height ring and bright collar in the arm well, the pillar up to the gimbal, the
+    anti-skate knob, the rest that holds the tube at REST_DEG, the cue's post and its lever's hinge."""
+    px, py = PIVOT
+    zf = Z_PLATE - WELL_DEPTH
+    parts = []
+    ring = [(0.0, 0.0), (0.0320, 0.0), (0.0320, WELL_DEPTH + 0.0045), (0.0300, WELL_DEPTH + 0.0052), (0.0, WELL_DEPTH + 0.0052)]
+    ring = _lathe(ring, M["rubber"], seg=128, fillets=[0, 0.0005, 0.0010, 0.0004, 0])
+    parts.append(_knurl(ring, 0.0015, WELL_DEPTH + 0.004, 0.031, 90, 0.025).moved((px, py, zf)))
+    top = Z_PLATE + 0.0052
+    collar = [(0.0, 0.0), (0.0285, 0.0), (0.0285, 0.0036), (0.0120, 0.0050), (0.0, 0.0050)]
+    parts.append(_lathe(collar, M["metal"], seg=96, fillets=[0, 0.0004, 0.0012, 0.002, 0], at=(px, py, top)))
+    pillar_top = Z_ARM - 0.0270
+    pillar = [(0.0, 0.0), (0.0100, 0.0), (0.0090, pillar_top - top - 0.0050), (0.0, pillar_top - top - 0.0050)]
+    parts.append(_lathe(pillar, M["metal"], seg=48, fillets=[0, 0.0015, 0.0008, 0], at=(px, py, top + 0.0050)))
+    # anti-skate knob on the well's floor
+    ax, ay = around(PIVOT, ANTISKATE["deg"], ANTISKATE["s"])
+    r = ANTISKATE["r"]
+    knob = [(0.0, 0.0), (r, 0.0), (r, WELL_DEPTH + 0.0060), (0.0, WELL_DEPTH + 0.0072)]
+    knob = _lathe(knob, M["body"], seg=96, fillets=[0, 0.0004, 0.0016, 0])
+    parts.append(_knurl(knob, 0.0010, WELL_DEPTH + 0.0050, r - 0.0008, 48, 0.04).moved((ax, ay, zf)))
+    # the arm rest: a post with a padded fork under the tube where the parked arm lies
+    rx, ry, rz = rest_point()
+    under = rz - R_TUBE
+    post = [(0.0, 0.0), (0.0040, 0.0), (0.0032, under - Z_PLATE - 0.0030), (0.0, under - Z_PLATE - 0.0030)]
+    parts.append(_lathe(post, M["metal"], seg=24, fillets=[0, 0.0012, 0.0004, 0], at=(rx, ry, Z_PLATE)))
+    pad = [(0.0, 0.0), (0.0058, 0.0), (0.0058, 0.0024), (0.0, 0.0024)]
+    parts.append(_lathe(pad, M["body"], seg=32, fillets=[0, 0.0008, 0.0008, 0], at=(rx, ry, under - 0.0030)))
+    across = np.array([math.cos(THETA_REST + math.pi / 2), math.sin(THETA_REST + math.pi / 2)])
+    for sgn in (-1.0, 1.0):
+        q = np.array([rx, ry]) + across * sgn * (R_TUBE + 0.0016)
+        prong = [(0.0, 0.0), (0.0012, 0.0), (0.0012, 0.0026), (0.0, 0.0032)]
+        parts.append(_lathe(prong, M["body"], seg=12, fillets=[0, 0.0002, 0.0008, 0], at=(q[0], q[1], under - 0.0010)))
+    # the cue: its bar's post, and the lever's hinge block
+    bx, by = bar_centre()
+    zb = bar_rest_z()
+    post = [(0.0, 0.0), (0.0030, 0.0), (0.0030, zb - zf - 0.0036), (0.0, zb - zf - 0.0036)]
+    parts.append(_lathe(post, M["metal"], seg=20, fillets=[0, 0.0004, 0.0006, 0], at=(bx, by, zf)))
+    hx, hy = around(PIVOT, CUE_LEVER["deg"], CUE_LEVER["s"])
+    hinge = [(0.0, 0.0), (0.0052, 0.0), (0.0048, WELL_DEPTH + 0.0040), (0.0, WELL_DEPTH + 0.0046)]
+    parts.append(_lathe(hinge, M["body"], seg=32, fillets=[0, 0.0006, 0.0015, 0], at=(hx, hy, zf)))
+    return geo.merge(parts)
+
+
+def rest_point():
+    """Where the parked tube's axis lies over the rest (prop frame)."""
+    p = tube_point(REST_S)
+    c, s = math.cos(THETA_REST), math.sin(THETA_REST)
+    return (PIVOT[0] + c * p[0] - s * p[1], PIVOT[1] + s * p[0] + c * p[1], Z_ARM + p[2])
+
+
+def _bar_span():
+    """The cue bar's arc: its radius from the pivot and the angles (radians) it spans under the tube's swing."""
+    p = tube_point(CUE_S)
+    r, off = math.hypot(p[0], p[1]), math.atan2(p[1], p[0])
+    return r, THETA_IN + off - 0.10, THETA_REST + off + 0.10
+
+
+def bar_centre():
+    r, a0, a1 = _bar_span()
+    return around(PIVOT, math.degrees(0.5 * (a0 + a1)), r)
+
+
+def bar_rest_z():
+    """The top of the cue bar with the arm down: BAR_GAP under the level tube."""
+    return Z_ARM - R_TUBE - BAR_GAP
+
+
+def cue_bar_mesh():
+    """The lift bar in its own frame (origin at its middle's top, prop axes): an arc under the tube's whole swing, on a
+    plunger that slides in its post."""
+    r, a0, a1 = _bar_span()
+    a = np.linspace(a0, a1, 28)
+    cx, cy = bar_centre()
+    path = np.column_stack([PIVOT[0] + r * np.cos(a) - cx, PIVOT[1] + r * np.sin(a) - cy, np.full(len(a), -0.0016)])
+    taper = np.minimum(1.0, np.sin(np.linspace(0.08, math.pi - 0.08, len(a))) * 4.0)
+    bar = geo.sweep(path, geo.rrect(0.0060, 0.0032, 0.0012, 3), scale=taper[:, None] * [1.0, 1.0], up=(0.0, 0.0, 1.0),
+                  mat=M["body"])
+    plunger = _lathe([(0.0, 0.0), (0.0018, 0.0), (0.0018, 0.0072), (0.0, 0.0072)], M["metal"], seg=16,
+                     fillets=[0, 0.0003, 0.0003, 0], at=(0.0, 0.0, -0.0102))
+    return geo.merge([bar, plunger])
+
+
+def cue_lever_mesh():
+    """The cue lever in its frame (origin on its hinge, x along the lever): a tapered bar with a round tip."""
+    n = 14
+    t = np.linspace(0.0, 1.0, n)
+    path = np.column_stack([CUE_LEVER["len"] * t, np.zeros(n), 0.0016 * np.sin(math.pi * t)])
+    w = np.interp(t, [0.0, 0.15, 0.85, 1.0], [0.55, 1.0, 0.8, 0.5])
+    lever = geo.sweep(path, geo.rrect(0.0042, 0.0030, 0.0012, 3), scale=w[:, None] * [1.0, 1.0], up=(0.0, 0.0, 1.0),
+                    mat=M["body"])
+    tip = _lathe([(0.0, -0.0032), (0.0034, -0.0028), (0.0034, 0.0024), (0.0, 0.0032)], M["body"], seg=24,
+                 fillets=[0, 0.0012, 0.0012, 0], at=(CUE_LEVER["len"], 0.0, 0.0))
+    return geo.merge([lever, tip])
+
+
+def hinge_point():
+    """The cue lever's hinge (prop frame) and the direction it points (degrees)."""
+    hx, hy = around(PIVOT, CUE_LEVER["deg"], CUE_LEVER["s"])
+    return (hx, hy, Z_PLATE + 0.0040), CUE_LEVER["deg"]
+
+
+# ===================================================================================================================
+# platter, mat, record, label, adapter (the platter's frame: the spindle's axis on the plate's top face)
+# ===================================================================================================================
+def platter_mesh():
+    """The platter: a bright lower lip, the dark bevel the strobe dots are drawn on (material `rim`), a bright top lip
+    and the flat top the mat lies on; the spindle."""
+    top = PLATTER_TOP - Z_PLATE
+    prof = [(0.0, 0.0015), (0.1640, 0.0015), (PLATTER_R, 0.0040), (PLATTER_R, 0.0058), (0.1650, 0.0068),
+            (0.1540, 0.0168), (0.1534, 0.0182), (TOP_R, top), (0.0, top)]
+    fil = [0.0, 0.0012, 0.0008, 0.0005, 0.0006, 0.0005, 0.0004, 0.0006, 0.0]
+    p = _lathe(prof, M["metal"], seg=SEG, fillets=fil, n=3)
+    p = _assign(p, M["rim"], lambda C: (C[:, 2] > 0.0063) & (C[:, 2] < 0.0172) & (np.hypot(C[:, 0], C[:, 1]) > 0.152))
+    sp = [(0.0, top - 0.002), (SPINDLE_R, top - 0.002), (SPINDLE_R, SPINDLE_TOP - Z_PLATE - 0.0012),
+          (0.0, SPINDLE_TOP - Z_PLATE)]
+    spindle = _lathe(sp, M["metal"], seg=24, fillets=[0, 0.0, 0.0016, 0])
+    return geo.merge([p, spindle])
+
+
+def mat_mesh():
+    """The felt slipmat: a soft-edged disc with the spindle's hole."""
+    z0 = PLATTER_TOP - Z_PLATE
+    z1 = z0 + MAT_T
+    loop = [(SPINDLE_R + 0.0010, z0), (MAT_R - 0.0004, z0), (MAT_R, z1 - 0.0010), (MAT_R - 0.0010, z1),
+            (SPINDLE_R + 0.0016, z1), (SPINDLE_R + 0.0010, z1 - 0.0006)]
+    return _lathe(loop, M["mat"], seg=SEG, fillets=[0.0002, 0.0004, 0.0008, 0.0008, 0.0004, 0.0002], n=2, closed=True)
+
+
+def record_mesh():
+    """The 7-inch single: a rounded bead at its rim, the recorded surface at Z_REC, the raised label area round the 38.2 mm
+    centre hole (all `vinyl`: the grooves and the sheen are drawn by its material)."""
+    z0 = Z_MAT - Z_PLATE
+    loop = [(HOLE_R, z0), (REC_R - 0.0004, z0), (REC_R, z0 + 0.0006), (REC_R - 0.0003, z0 + BEAD_T),
+            (REC_R - 0.0010, z0 + BEAD_T), (LEADIN_R + 0.0004, z0 + REC_T), (LABEL_AREA_R + 0.0010, z0 + REC_T),
+            (LABEL_AREA_R - 0.0004, z0 + LABEL_AREA_T), (HOLE_R + 0.0004, z0 + LABEL_AREA_T),
+            (HOLE_R, z0 + LABEL_AREA_T - 0.0004)]
+    fil = [0.0002, 0.0003, 0.0003, 0.0002, 0.0006, 0.0008, 0.0006, 0.0004, 0.0002, 0.0001]
+    return _lathe(loop, M["vinyl"], seg=SEG, fillets=fil, n=2, closed=True)
+
+
+def label_mesh():
+    """The paper label: a flat ring on the label area (a graphic layer, its printed rings drawn by its material)."""
+    z = Z_LABEL - Z_PLATE
+    return _lathe([(LABEL_R, z), (0.5 * (LABEL_R + HOLE_R), z), (HOLE_R + 0.0005, z)], M["label"], seg=SEG)
+
+
+def adapter_mesh():
+    """The 45 adapter: a bright puck that fills the centre hole, its top rounded, the spindle through its bore."""
+    z0 = Z_MAT - Z_PLATE
+    z1 = ADAPTER_TOP - Z_PLATE
+    loop = [(SPINDLE_R + 0.0002, z0), (ADAPTER_R - 0.0005, z0), (ADAPTER_R, z0 + 0.0005), (ADAPTER_R, z1 - 0.0010),
+            (ADAPTER_R - 0.0024, z1), (SPINDLE_R + 0.0012, z1), (SPINDLE_R + 0.0002, z1 - 0.0008)]
+    fil = [0.0001, 0.0003, 0.0003, 0.0028, 0.0020, 0.0004, 0.0001]
+    return _lathe(loop, M["metal"], seg=96, fillets=fil, n=3, closed=True)
+
+
+SPIN = ("mat", "record", "label", "adapter")     # ride the platter
+
+
+def parts():
+    """{key: Part(mesh, origin, rot)}: see the module docstring."""
+    platter_at = (SPINDLE[0], SPINDLE[1], Z_PLATE)
+    arm_at = (PIVOT[0], PIVOT[1], Z_ARM)
+    yaw = math.degrees(THETA_REST)
+    bx, by = bar_centre()
+    hinge, hdeg = hinge_point()
+    out = {"plinth": Part(geo.merge([plate_mesh(), base_mesh()]), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+           "feet": Part(feet_mesh(), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+           "controls": Part(controls_mesh(), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+           "arm_base": Part(arm_base_mesh(), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+           "platter": Part(platter_mesh(), platter_at, (0.0, 0.0, 0.0)),
+           "mat": Part(mat_mesh(), platter_at, (0.0, 0.0, 0.0)),
+           "record": Part(record_mesh(), platter_at, (0.0, 0.0, 0.0)),
+           "label": Part(label_mesh(), platter_at, (0.0, 0.0, 0.0)),
+           "adapter": Part(adapter_mesh(), platter_at, (0.0, 0.0, 0.0)),
+           "yoke": Part(yoke_mesh(), arm_at, (0.0, 0.0, yaw)),
+           "arm": Part(arm_mesh(), arm_at, (0.0, 0.0, yaw)),
+           "cue_bar": Part(cue_bar_mesh(), (bx, by, bar_rest_z()), (0.0, 0.0, 0.0)),
+           "cue_lever": Part(cue_lever_mesh(), hinge, (0.0, 0.0, hdeg))}
+    return out
+
+
+def _drive(owner, path, index, expr, prop, root):
+    """A driver on `owner[path]` that reads the root's properties by their names."""
+    kit.drive(owner, path, expr, index, root)
+
+
+def _turns(root, rpm):
+    """`turns` at a steady `rpm`: 0 at clip second 0, linear both ways (the keys stage rewrites it when `rpm` is keyed)."""
+    clock = kit.clock
+    kit.set_fcurve(root, '["turns"]', 0, [clock.frame0, clock.frame0 + clock.fps], [0.0, rpm / 60.0], interp="LINEAR", goes_on=True)
+
+
+def _strobe(name, root, colour, watts):
+    """The strobe lamp's light: a small red point at the lens by the power knob, shining on the dots."""
+    to = (SPINDLE[0] - POWER[0], SPINDLE[1] - POWER[1])
+    n = math.hypot(*to)
+    at = (POWER[0] + to[0] / n * (POWER_R + 0.0062), POWER[1] + to[1] / n * (POWER_R + 0.0062), Z_PLATE + 0.0045)
+    kit.light(f"{name}_strobe", "POINT", root, at, energy=watts, color=colour, shadow_soft_size=0.003)
+
+
+name = kit.name
+root = kit.root
+slots = dict(slots or {})
+start = options(slots)
+watts = float(slots.get("strobe", STROBE_W))
+if watts < 0:
+    raise ValueError(f"turntable: strobe is watts (>= 0), got {watts:g}")
+pal = Pal(slots)
+kit.clear_drivers(root)
+for k, (_d, (lo, hi), doc) in PARAMS.items():
+    root[k] = start[k]
+    kit.describe(root, k, default=start[k])
+root["turns"] = 0.0
+_turns(root, start["rpm"])
+mats = kit.materials.turntable_mats.Materials(name, pal, MATS, ROLE_OF_MAT)
+objs = {}
+for key, part in parts().items():
+    on_platter = key in SPIN
+    parent = objs["platter"] if on_platter else root
+    loc = (0.0, 0.0, 0.0) if on_platter else part.origin
+    objs[key] = kit.mesh_object(f"{name}_{key}", part.mesh, parent, mats.of, loc=loc, rot=part.rot)
+fast = float(abs(start["rpm"]) > RPM_45)
+for role, lit in (("led33", 1.0 - fast), ("led45", fast)):
+    kit.node_value(mats.role(role), f"mk_{role}", lit)
+kit.exempt(objs["label"])
+_drive(objs["platter"], "rotation_euler", 2, EXPR["spin"], "turns", root)
+for key in ("arm", "yoke"):
+    kit.clear_drivers(objs[key])
+    _drive(objs[key], "rotation_euler", 2, EXPR["yaw"], "arm", root)
+_drive(objs["arm"], "rotation_euler", 1, EXPR["lift"], "cue", root)
+bar = objs["cue_bar"]
+_drive(bar, "location", 2, f"{bar_rest_z():.6f} + {EXPR['bar']}", "cue", root)
+_drive(objs["cue_lever"], "rotation_euler", 1, EXPR["lever"], "cue", root)
+kit.empty(f"{name}_stylus", objs["arm"], "ARROWS", size=0.006, loc=STYLUS_LOCAL)
+_strobe(name, root, pal.lin("lamp"), watts)
+kit.card(card(name, pal.roles(), start))

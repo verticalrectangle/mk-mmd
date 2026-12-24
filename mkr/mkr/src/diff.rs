@@ -1,4 +1,4 @@
-//! `mkr diff`: two folders of frames and layers compared file by file, for `mk round` (mkmmd/render/rounddiff.py).
+//! `mkr diff`: two folders of frames and layers compared file by file, for `mk round` (rounddiff).
 //!
 //! The list names the files (paths relative to both folders, one a line, a tab and a tag after one when sheets are
 //! wanted). Each pair is read whole; the same bytes are the same file and nothing is decoded. Otherwise a PNG is decoded

@@ -1,5 +1,5 @@
-// The graded picture to the encoder's bytes (mkmmd.post.to_u8: clip(x, 0, 1) * 255 + 0.5, truncated) as rgb24, four
-// pixels to three words, and its darkest luma (mkmmd.post.luma_min; the graded picture is never below 0, so the
+// The graded picture to the encoder's bytes (post.to_u8: clip(x, 0, 1) * 255 + 0.5, truncated) as rgb24, four
+// pixels to three words, and its darkest luma (post.luma_min; the graded picture is never below 0, so the
 // float's bits order as the numbers do).
 
 struct Dims {

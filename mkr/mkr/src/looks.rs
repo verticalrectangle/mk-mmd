@@ -1,9 +1,9 @@
 //! The render-time looks mkr draws (docs/design.md: Shots: Looks: silhouette and vector; Rendering: mkr's looks): a
 //! frame or layer in a shot's or a [[medium]] window's silhouette or vector look is not lit; mkr draws the passes
-//! mkmmd.blender.styles renders in Blender for it (looks_gpu.rs), writes them into the request's spool and mk render's
-//! worker processes compose them with the same compose_silhouette / compose_vector (mkmmd/render/compose.py).
+//! styles renders in Blender for it (looks_gpu.rs), writes them into the request's spool and mk render's
+//! worker processes compose them with the same compose_silhouette / compose_vector (compose).
 //!
-//! The request's `looks` (mkmmd/render/mkr.py `look_jobs`, its object patterns sorted on the bake's records as
+//! The request's `looks` (mkr `look_jobs`, its object patterns sorted on the bake's records as
 //! styles.Looks sorts the scene's objects):
 //!
 //!   {"spool": DIR | null, "limit": n, "outputs": {output: {
@@ -150,13 +150,15 @@ pub struct LookJob {
     pub look: String,
 }
 
-/// A look job mkr finishes itself, by its record's keys: a vector look's cut-out paper (`cutout`: cutout.rs), or its
-/// pencil (`sketch`) or flat fills (`fill`) under its lines (sketch.rs).
+/// A look job mkr finishes itself, by its record's keys: a vector look's cut-out paper (`cutout`: cutout.rs), its
+/// pencil (`sketch`) or flat fills (`fill`) under its lines (sketch.rs), or any look's coats on a page (`coats`:
+/// sheet.rs).
 #[derive(Deserialize, Serialize, Debug, Clone)]
 #[serde(untagged)]
 pub enum Finish {
     Cutout(crate::cutout::Finish),
     Sketch(crate::sketch::Finish),
+    Sheet(crate::sheet::Finish),
 }
 
 impl Finish {
@@ -164,6 +166,7 @@ impl Finish {
         match self {
             Finish::Sketch(f) => &f.files,
             Finish::Cutout(f) => &f.files,
+            Finish::Sheet(f) => &f.files,
         }
     }
 
@@ -173,6 +176,7 @@ impl Finish {
         match &mut rec {
             Finish::Sketch(f) => f.files.clear(),
             Finish::Cutout(f) => f.files.clear(),
+            Finish::Sheet(f) => f.files.clear(),
         }
         rec
     }

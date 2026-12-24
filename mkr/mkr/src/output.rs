@@ -123,12 +123,56 @@ impl Pixels {
     }
 }
 
-/// A pool that writes frames in the background; `finish` waits for all of them and returns the first error.
+/// Who takes the pictures on the GPU instead of files (mk-film: the frames finished and encoded in the same process,
+/// on the same device). A picture is known by the path its file would have.
+pub trait Take: Send + Sync {
+    /// The files of every picture this run draws, said before the first: any other a reader asks for is on disk.
+    fn coming(&self, paths: Vec<PathBuf>);
+    /// The picture of file `path`: its drawing is submitted, so work submitted after this call may read it.
+    fn put(self: Arc<Self>, path: PathBuf, picture: Handed);
+    /// The picture of file `from` is `to`'s too; false when `from`'s is no longer held (`to` is then drawn).
+    fn again(self: Arc<Self>, from: &Path, to: &Path) -> bool;
+    /// The pictures of the clip's frames from index `k` on come next: returns when there is room for them.
+    fn room(&self, k: usize) -> Result<()>;
+}
+
+/// A picture handed over on the GPU.
+#[derive(Clone)]
+pub struct Handed {
+    pub size: (u32, u32),
+    /// w x h RGBA8 words, row 0 the top, as its PNG would be read (a storage buffer, copied from too).
+    pub words: wgpu::Buffer,
+    /// A figure's or a mask's grey bytes to read on the CPU (MAP_READ), rows `stride` bytes apart: none for the others.
+    pub grey: Option<(wgpu::Buffer, usize)>,
+    /// The submission that draws it.
+    pub at: Option<wgpu::SubmissionIndex>,
+}
+
+/// How a picture lies in the buffer it was drawn to (shaders/hand.wgsl).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Layout {
+    /// RGBA8 words whose alpha is not the picture's.
+    Rgbx,
+    Rgba,
+    /// A grey byte a pixel, rows `stride` words apart.
+    Grey { stride: u32 },
+}
+
+struct Taking {
+    take: Arc<dyn Take>,
+    device: wgpu::Device,
+    pipe: wgpu::ComputePipeline,
+    bgl: wgpu::BindGroupLayout,
+}
+
+/// A pool that writes frames in the background; `finish` waits for all of them and returns the first error. Or, with
+/// `taken_by`, what hands them over on the GPU (`hand`, then `give` once submitted) and writes none.
 pub struct Writer {
     pool: rayon::ThreadPool,
     tx: mpsc::Sender<Result<()>>,
     rx: mpsc::Receiver<Result<()>>,
     pending: usize,
+    taking: Option<Taking>,
 }
 
 /// A picture queued for its file whose bytes other files take too (`Writer::push_shared`, `Writer::copy`).
@@ -142,6 +186,8 @@ enum Written {
     Done(PathBuf),
     /// Not written (the writers' first error says why).
     Failed,
+    /// Handed over on the GPU under this path last.
+    Taken(PathBuf),
 }
 
 impl Writer {
@@ -151,7 +197,83 @@ impl Writer {
             .thread_name(|i| format!("mkr-png-{i}"))
             .build()?;
         let (tx, rx) = mpsc::channel();
-        Ok(Writer { pool, tx, rx, pending: 0 })
+        Ok(Writer { pool, tx, rx, pending: 0, taking: None })
+    }
+
+    /// Hand every picture to `take` on `gpu` from now on.
+    pub fn taken_by(&mut self, gpu: &crate::gpu::Gpu, take: Arc<dyn Take>) {
+        let device = &gpu.device;
+        let entry = |binding, read_only| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only }, has_dynamic_offset: false,
+                                            min_binding_size: None },
+            count: None,
+        };
+        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("hand"), entries: &[entry(0, true), entry(1, false)],
+        });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("hand"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/hand.wgsl").into()),
+        });
+        let pipe = crate::render::compute_pipe(device, &module, &bgl, "take", 16, gpu.cache.as_ref());
+        self.taking = Some(Taking { take, device: device.clone(), pipe, bgl });
+    }
+
+    /// Whether pictures are handed over on the GPU (none is read back for a file).
+    pub fn taken(&self) -> bool {
+        self.taking.is_some()
+    }
+
+    /// The w x h picture in `src` (a storage buffer) recorded into `enc` for whoever takes it, to be given (`give`)
+    /// once `enc` is submitted; None when pictures go to files.
+    pub fn hand(&self, device: &wgpu::Device, enc: &mut wgpu::CommandEncoder, src: &wgpu::Buffer, w: u32, h: u32,
+                layout: Layout) -> Option<Handed> {
+        let t = self.taking.as_ref()?;
+        let words = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("handed picture"),
+            size: (w * h * 4) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("hand"),
+            layout: &t.bgl,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: src.as_entire_binding() },
+                       wgpu::BindGroupEntry { binding: 1, resource: words.as_entire_binding() }],
+        });
+        let (stride, kind) = match layout {
+            Layout::Rgbx => (w, 0u32),
+            Layout::Rgba => (w, 1),
+            Layout::Grey { stride } => (stride, 2),
+        };
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("hand"), timestamp_writes: None });
+            pass.set_pipeline(&t.pipe);
+            pass.set_bind_group(0, &group, &[]);
+            pass.set_immediates(0, bytemuck::cast_slice(&[w, h, stride, kind]));
+            pass.dispatch_workgroups(w.div_ceil(16), h.div_ceil(16), 1);
+        }
+        let grey = (kind == 2).then(|| {
+            let bytes = (stride * 4 * h) as u64;
+            let read = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("handed grey"),
+                size: bytes,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            enc.copy_buffer_to_buffer(src, 0, &read, 0, bytes);
+            (read, stride as usize * 4)
+        });
+        Some(Handed { size: (w, h), words, grey, at: None })
+    }
+
+    /// The picture of file `path` (`hand`) given over, its encoder submitted at `at`; its handle for `copy`.
+    pub fn give(&self, path: PathBuf, picture: Handed, at: wgpu::SubmissionIndex) -> Shared {
+        if let Some(t) = &self.taking {
+            t.take.clone().put(path.clone(), Handed { at: Some(at), ..picture });
+        }
+        Shared(Arc::new(Mutex::new(Written::Taken(path))))
     }
 
     /// The pictures worth queueing so that every writer has one and the next waits: twice the writers.
@@ -179,6 +301,12 @@ impl Writer {
     /// `first` is there (a frame's negative layer and its screen layer, layers.rs).
     pub fn push_after(&mut self, first: Option<(PathBuf, Pixels)>, path: PathBuf, w: u32, h: u32, pixels: Pixels,
                       limit: usize) -> Result<()> {
+        if let Some(t) = &self.taking {
+            for (path, pixels) in first.into_iter().chain([(path, pixels)]) {
+                t.take.clone().put(path, uploaded(&t.device, w, h, pixels)?);
+            }
+            return Ok(());
+        }
         self.room(limit)?;
         let tx = self.tx.clone();
         self.pending += 1;
@@ -195,6 +323,10 @@ impl Writer {
 
     /// `push`, returning the picture's handle: `copy` gives other files its bytes, once it is on disk (encoded once).
     pub fn push_shared(&mut self, path: PathBuf, w: u32, h: u32, pixels: Pixels, limit: usize) -> Result<Shared> {
+        if let Some(t) = &self.taking {
+            t.take.clone().put(path.clone(), uploaded(&t.device, w, h, pixels)?);
+            return Ok(Shared(Arc::new(Mutex::new(Written::Taken(path)))));
+        }
         self.room(limit)?;
         let shared = Shared(Arc::new(Mutex::new(Written::Pending(Vec::new()))));
         let state = shared.0.clone();
@@ -214,17 +346,25 @@ impl Writer {
     }
 
     /// Give `to` the bytes of the picture `from` (`push_shared`): copied from its file once that is on disk. Nothing is
-    /// written when `from` could not be (its error is the writers' already).
-    pub fn copy(&mut self, from: &Shared, to: PathBuf, limit: usize) -> Result<()> {
+    /// written when `from` could not be (its error is the writers' already). False when `from` was handed over (`give`)
+    /// and is no longer held: `to` is still to be drawn.
+    pub fn copy(&mut self, from: &Shared, to: PathBuf, limit: usize) -> Result<bool> {
         let src = {
             let mut st = from.0.lock().unwrap_or_else(|e| e.into_inner());
             match &mut *st {
                 Written::Pending(v) => {
                     v.push(to);
-                    return Ok(());
+                    return Ok(true);
                 }
                 Written::Done(src) => src.clone(),
-                Written::Failed => return Ok(()),
+                Written::Failed => return Ok(true),
+                Written::Taken(src) => {
+                    let held = self.taking.as_ref().is_some_and(|t| t.take.clone().again(src, &to));
+                    if held {
+                        *src = to;          // the later one is held longer
+                    }
+                    return Ok(held);
+                }
             }
         };
         self.room(limit)?;
@@ -233,7 +373,7 @@ impl Writer {
         self.pool.spawn(move || {
             let _ = tx.send(copy_file(&src, &to));
         });
-        Ok(())
+        Ok(true)
     }
 
     pub fn finish(mut self) -> Result<()> {
@@ -247,6 +387,30 @@ impl Writer {
         }
         first
     }
+}
+
+/// A picture that was read back, on the GPU as a drawn one is handed over.
+fn uploaded(device: &wgpu::Device, w: u32, h: u32, pixels: Pixels) -> Result<Handed> {
+    use wgpu::util::DeviceExt;
+    let grey = matches!(pixels, Pixels::Grey { .. });
+    let channels = pixels.channels() as usize;
+    let rows = pixels.rows(w, h)?;
+    let words: Vec<u32> = rows.chunks_exact(channels).map(|p| match *p {
+        [r, g, b] => u32::from_le_bytes([r, g, b, 255]),
+        [r, g, b, a] => u32::from_le_bytes([r, g, b, a]),
+        [v, ..] => u32::from_le_bytes([v, v, v, 255]),
+        [] => 0,
+    }).collect();
+    let buffer = |usage, contents: &[u8]| device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("handed picture"), contents, usage,
+    });
+    let bytes: Vec<u8> = if grey { rows.chunks_exact(channels).map(|p| p[0]).collect() } else { Vec::new() };
+    Ok(Handed {
+        size: (w, h),
+        words: buffer(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, bytemuck::cast_slice(&words)),
+        grey: grey.then(|| (buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, &bytes), w as usize)),
+        at: None,
+    })
 }
 
 #[cfg(test)]

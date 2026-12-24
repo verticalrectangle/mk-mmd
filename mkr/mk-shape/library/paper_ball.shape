@@ -1,0 +1,248 @@
+"""Props).
+
+    [[prop]]
+    name = "hat"
+    card = "library:paper_cowboy_hat"
+    attach = "<cast>:head"
+    attach_rot = [-90, 0, 0]                      # stands it on a head bone (+Y up); tilt it back by a few more
+    slots = { on = 13.0, holes = [[0.07, -0.035, 0.036, 0.026], [-0.075, -0.02, 0.036, 0.024]], step = 12 }
+
+    [[prop]]
+    name = "bag_floor"
+    card = "library:backpack"
+    at = [0.4, -0.3, 0.0]
+    slots = { drop = [12.2, 0.8], straps = "loose", step = 12 }
+
+    [[prop]]
+    name = "ball_1"
+    card = "library:paper_ball"
+    slots = { throw = { t = 0.0833, from = [1.2, -0.6, 1.8], to = [0.1, 0.0, 1.3], bounce = [0.6, -0.4, 0.9] }, step = 12 }
+
+Objects: the hat `<name>_hat`; the backpack `<name>_bag` under the empty `<name>_body` (the drop: its location and
+rotation about X); the desk `<name>_desk`; the notebook `<name>_book` and, with `key = true`, `<name>_page_key` (the
+right page's card, flat, in the `key` colour); the pencil `<name>_pencil`; the ball `<name>_ball` (its throw on its
+location and rotation); the closet `<name>_walls` (flat panels), `<name>_closet` (shelf, rods, coats) and `<name>_door` (origin on the hinge, opening on rotation z).
+Card and paper are flat on purpose (`mk_form_exempt`); the turned and bent pieces are forms."""
+import math
+
+import numpy as np
+
+G = 9.81
+BOOK_ROLES = {"paper": "base", "rule": "foam:base:0.5", "margin": "love:base:0.4", "cover": "pine:text:0.3",
+              "coil": "subtle", "key": "#20c84a"}
+PENCIL_ROLES = {"barrel": "gold", "wood": "gold:base:0.6", "lead": "text", "ferrule": "subtle", "eraser": "rose"}
+BALL_ROLES = {"paper": "base"}
+CLOSET_ROLES = {"wall": "overlay:text:0.4", "trim": "surface:text:0.3", "door": "surface:text:0.2",
+                "knob": "gold", "shelf": "overlay:text:0.3", "rod": "subtle", "hanger": "gold:text:0.3",
+                "coat_a": "pine:text:0.4", "coat_b": "love:text:0.45", "coat_c": "gold:text:0.45"}
+BOOK_MATS, PENCIL_MATS, BALL_MATS, CLOSET_MATS = tuple(BOOK_ROLES), tuple(PENCIL_ROLES), tuple(BALL_ROLES), tuple(CLOSET_ROLES)
+
+
+def _num(v, what, lo=None, hi=None):
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise ValueError(f"{what}: a number, got {v!r}")
+    if (lo is not None and v < lo) or (hi is not None and v > hi):
+        raise ValueError(f"{what}: {v!r} is outside {lo}..{hi}")
+    return float(v)
+
+
+def _vec(v, what, n=3):
+    if not isinstance(v, (list, tuple)) or len(v) != n:
+        raise ValueError(f"{what}: a list of {n} numbers, got {v!r}")
+    return [_num(x, what) for x in v]
+
+
+def common_options(slots, kind):
+    """`on`, `off` (clip seconds: shown in [on, off)), `step`, `step_from`, `size` (a uniform scale of the meshes)."""
+    o = {"on": None, "off": None, "step": 0.0, "step_from": 0.0, "size": 1.0}
+    for k in ("on", "off"):
+        if slots.get(k) is not None:
+            o[k] = _num(slots[k], f"{kind}: {k}")
+    if "step" in slots:
+        o["step"] = _num(slots["step"], f"{kind}: step", 0.0, 240.0)
+    if "step_from" in slots:
+        o["step_from"] = _num(slots["step_from"], f"{kind}: step_from")
+    if "size" in slots:
+        o["size"] = _num(slots["size"], f"{kind}: size", 0.1, 5.0)
+    return o
+
+
+def shown(o, t):
+    """Per clip second: shown in [on, off)."""
+    t = np.asarray(t, float)
+    s = np.ones(len(t), bool)
+    if o["on"] is not None:
+        s &= t >= o["on"] - 1e-9
+    if o["off"] is not None:
+        s &= t < o["off"] - 1e-9
+    return s
+
+
+def _outward(m):
+    return m if m.volume() > 0 else m.flip()
+
+
+def _lathe(profile, seg, mat, phase=0.0):
+    return _outward(geo.lathe(profile, seg=seg, mat=mat, phase=phase))
+
+
+# ===================================================================================================================
+# the paper ball
+# ===================================================================================================================
+def ball_options(slots):
+    o = common_options(slots, "paper_ball")
+    o["radius"] = _num(slots.get("radius", 0.03), "paper_ball: radius", 0.005, 0.2)
+    o["seed"] = int(_num(slots.get("seed", 1), "paper_ball: seed", 0, 1e6))
+    th = slots.get("throw")
+    o["throw"] = None
+    if th is not None:
+        if not isinstance(th, dict) or not {"t", "from", "to"} <= set(th):
+            raise ValueError("paper_ball: throw = {t, from, to, bounce, floor, flight, spin}")
+        o["throw"] = {"t": _num(th["t"], "paper_ball: throw.t"),
+                      "from": np.array(_vec(th["from"], "paper_ball: throw.from")),
+                      "to": np.array(_vec(th["to"], "paper_ball: throw.to")),
+                      "bounce": np.array(_vec(th.get("bounce", [0.0, 0.6, 0.8]), "paper_ball: throw.bounce")),
+                      "floor": _num(th.get("floor", 0.0), "paper_ball: throw.floor"),
+                      "flight": _num(th.get("flight", 0.45), "paper_ball: throw.flight", 0.05, 5.0),
+                      "spin": _num(th.get("spin", 9.0), "paper_ball: throw.spin", 0.0, 100.0)}
+    return o
+
+
+def ball_meshes(o):
+    """A crumpled ball: a sphere cut flat by random planes (the facets of the creases), dented here and there."""
+    rng = np.random.default_rng(o["seed"])
+    R = o["radius"]
+    prof = np.stack([np.sin(np.linspace(0, np.pi, 13)), -np.cos(np.linspace(0, np.pi, 13))], -1)
+    m = _lathe(prof, 18, 0)
+    d = m.V / np.maximum(np.linalg.norm(m.V, axis=1, keepdims=True), 1e-9)
+    N = rng.normal(size=(26, 3))
+    N /= np.linalg.norm(N, axis=1, keepdims=True)
+    dist = rng.uniform(0.80, 0.97, 26)
+    cosv = d @ N.T
+    r = np.min(np.where(cosv > 1e-3, dist[None] / np.maximum(cosv, 1e-3), 1.2), axis=1)
+    r = np.clip(r, 0.72, 1.06)
+    for c in N[:5]:
+        r *= 1.0 - 0.10 * np.clip(d @ (-c), 0.0, 1.0) ** 6
+    m.V = d * (R * r)[:, None]
+    return [m]
+
+
+def ball_motion(o, t):
+    """Per clip second (position in the prop's frame (n, 3), rotation XYZ in radians (n, 3), shown): along a throw's arc
+    from `from` (`flight` s before `t`) to `to` ON `t`, off along `bounce` under gravity down to `floor` (its radius
+    over it), one small rebound, a short roll, still. Without `throw`: at the origin."""
+    t = np.asarray(t, float)
+    n = len(t)
+    vis = shown(o, t)
+    if o["throw"] is None:
+        return np.zeros((n, 3)), np.zeros((n, 3)), vis
+    th = o["throw"]
+    g = np.array([0.0, 0.0, -G])
+    T = th["flight"]
+    v0 = (th["to"] - th["from"] - 0.5 * g * T * T) / T
+    zf = th["floor"] + o["radius"] * 0.85
+    vb = th["bounce"]
+    # after the hit: fall to the floor
+    a, b, c = 0.5 * g[2], vb[2], th["to"][2] - zf
+    t1 = (-b - math.sqrt(max(b * b - 4 * a * c, 0.0))) / (2 * a)
+    land = th["to"] + vb * t1 + 0.5 * g * t1 * t1
+    vh = vb * np.array([1.0, 1.0, 0.0]) * 0.45
+    up = 0.3 * abs(vb[2] + g[2] * t1)
+    t2 = 2 * up / G                                     # the rebound's hop
+    pos = np.zeros((n, 3))
+    s = t - (th["t"] - T)
+    before = s < T
+    pos[before] = th["from"] + v0 * np.maximum(s[before], 0.0)[:, None] + 0.5 * g * np.maximum(s[before], 0.0)[:, None] ** 2
+    u = t - th["t"]
+    air = (~before) & (u < t1)
+    pos[air] = th["to"] + vb * u[air][:, None] + 0.5 * g * u[air][:, None] ** 2
+    w = u - t1
+    hop = (~before) & (~air) & (w < t2)
+    pos[hop] = land + vh * w[hop][:, None] + np.array([0.0, 0.0, 1.0]) * (up * w[hop] - 0.5 * G * w[hop] ** 2)[:, None]
+    rest = (~before) & (~air) & (~hop)
+    roll = 0.25
+    q = np.clip(w[rest] - t2, 0.0, roll)
+    end = land + vh * t2
+    pos[rest] = end + (vh * 0.6)[None] * (q - q * q / (2 * roll))[:, None]
+    pos[:, 2] = np.where(rest | hop, np.maximum(pos[:, 2], zf), pos[:, 2])
+    pos[rest, 2] = zf
+    rng = np.random.default_rng(o["seed"] + 7)
+    axis = rng.normal(size=3)
+    axis /= np.linalg.norm(axis)
+    spin_t = np.clip(t - (th["t"] - T), 0.0, T + t1 + t2 + roll)
+    rot = axis[None] * (th["spin"] * spin_t)[:, None]
+    vis &= t >= th["t"] - T - 1e-9
+    return pos, rot, vis
+
+
+def ball_card(name, o, roles):
+    R = o["radius"] * o["size"]
+    return {"size": [round(2 * R, 4)] * 3, "origin": "keep", "front": "-Y", "blocks": False, "colliders": [],
+            "slots": dict(roles), "use": {"look": [{"name": "ball", "point": [0.0, 0.0, 0.0]}]},
+            "ball": {"radius": round(R, 4), "throw_t": o["throw"]["t"] if o["throw"] else None,
+                     "sets_off": round(o["throw"]["t"] - o["throw"]["flight"], 4) if o["throw"] else None}}
+
+
+def _mats(name, roles, slots, kind):
+    mats = {}
+    for role, spec in roles.items():
+        c = kit.rgb(spec, slots, f"{kind}: {role}")
+        mats[role] = kit.materials.parent_cutout_mats.paper(f"{name}_{role}", c, tuple(min(1.0, 1.1 * v + 0.02) for v in c))
+    return mats
+
+
+def _object(name, meshes, parent, mats, order, loc=(0.0, 0.0, 0.0)):
+    o = kit.mesh_object(name, geo.merge(meshes), parent, lambda i: mats[order[i]], loc=loc)
+    o.rotation_mode = "XYZ"
+    return o
+
+
+def _key_shown(o, keys, shown):
+    """hide_render and hide_viewport keyed CONSTANT where `shown` (per key) changes, and on the first key."""
+    shown = np.asarray(shown, bool)
+    ch = np.concatenate([[True], shown[1:] != shown[:-1]])
+    for attr in ("hide_render", "hide_viewport"):
+        setattr(o, attr, not bool(shown[0]))
+        kit.set_fcurve(o, attr, 0, np.asarray(keys, float)[ch], (~shown[ch]).astype(float), interp="CONSTANT")
+
+
+FLAT = "card and paper"
+
+
+def _times(o):
+    clock = kit.clock
+    f0, fps = clock.frame0, clock.fps
+    return kit.key_times(clock.start, clock.end, f0, fps, o["step"], o["step_from"])
+
+
+def _shown_keys(objs, o, extra=None):
+    if o["on"] is None and o["off"] is None and extra is None:
+        return
+    keys, times, _interp = _times(o)
+    vis = shown(o, times) if extra is None else extra(times)
+    for ob in objs:
+        _key_shown(ob, keys, vis)
+
+
+def _setup(name, slots, roles, kind):
+    slots = dict(slots or {})
+    r = kit.roles(slots, roles, kind)
+    return slots, r, _mats(name, r, slots, kind)
+
+
+name = kit.name
+root = kit.root
+slots, roles, mats = _setup(name, slots, BALL_ROLES, "paper_ball")
+o = ball_options(slots)
+ob = _object(f"{name}_ball", ball_meshes(o), root, mats, BALL_MATS)
+kit.exempt(ob, FLAT + ": a crumpled sheet")
+if o["throw"] is not None:
+    keys, times, interp = _times(o)
+    pos, rot, _vis = ball_motion(o, times)
+    for i in range(3):
+        kit.set_fcurve(ob, "location", i, keys, pos[:, i], interp=interp)
+        kit.set_fcurve(ob, "rotation_euler", i, keys, rot[:, i], interp=interp)
+    _shown_keys([ob], o, lambda t: ball_motion(o, t)[2])
+else:
+    _shown_keys([ob], o)
+kit.card(ball_card(name, o, roles))

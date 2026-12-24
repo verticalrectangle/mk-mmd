@@ -1,4 +1,4 @@
-// A decoded PNG (RGBA8 per pixel, r | g << 8 | b << 16 | a << 24) to float as mkmmd.post.read makes it: v / 255 in
+// A decoded PNG (RGBA8 per pixel, r | g << 8 | b << 16 | a << 24) to float as post.read makes it: v / 255 in
 // float32 (`lut`, from numpy). `unpack_picture` keeps all four channels, `unpack_mask` the red one (a keep mask read
 // as RGB, its first channel used), `unpack_alpha` the alpha one (a negative layer: only its coverage is read); `expand`
 // widens a worker's float RGB picture (w * h * 3 float32); `widen_luma` a

@@ -42,7 +42,7 @@ pub struct Unsupported {
     pub scene: Option<String>,
 }
 
-/// What mkr never draws of the layers (mkmmd.core.transition.demands, screen type, keep masks).
+/// What mkr never draws of the layers (transition.demands, screen type, keep masks).
 fn blender_layers() -> BTreeMap<String, String> {
     [
         ("look", "a plate, bare frame, matte or figure through a reflection, or a look mk render did not give mkr"),

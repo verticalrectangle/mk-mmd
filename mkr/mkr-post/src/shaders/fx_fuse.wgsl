@@ -1,11 +1,11 @@
-// fuse (fx/fuse.rs; mkmmd.fuse: FuseFx.fuse_light, _fuse), from its masks as fx_lines.wgsl drew them (bytes: the cool
+// fuse (fx/fuse.rs; fuse: FuseFx.fuse_light, _fuse), from its masks as fx_lines.wgsl drew them (bytes: the cool
 // line, the hot line, the white heat, then the embers' sparks, w x h each), every step numpy's float32 expression:
 //   light: a = cool / 255, b = hot / 255 (times float32(1 / 255)); cover = min(a + b, 1), paint = a color + b core:
 //          plane .xyz paint, .w cover (blurred whole for the glow);
 //   lay:   the lit line over its glow (gc = 1 - exp(-bc gain), gp = blurred paint gc / max(bc, 1e-6)), the embers,
-//          their sparks and the flares over that (each `over`, its blobs as mkmmd.fuse.blob), the heat (the white mask
+//          their sparks and the flares over that (each `over`, its blobs as fuse.blob), the heat (the white mask
 //          and the blobs' white middles); then cover and paint taken by k = strength (times the mask's region), painted
-//          over the picture, the heat burnt (mkmmd.lasers.burn) and screened over it.
+//          over the picture, the heat burnt (lasers.burn) and screened over it.
 
 struct Params {
     w: u32,
@@ -44,7 +44,7 @@ struct Light {
 @group(0) @binding(8) var<storage, read> region: array<vec4<f32>>;
 
 const INV255: f32 = 0.003921568859368563;    // float32(1 / 255)
-const BURN: f32 = 0.6;                        // mkmmd.lasers.BURN
+const BURN: f32 = 0.6;                        // lasers.BURN
 
 fn here(id: vec3<u32>) -> i32 {
     if (id.x >= P.w || id.y >= P.h) {
@@ -69,7 +69,7 @@ fn light(@builtin(global_invocation_id) id: vec3<u32>) {
     plane[i] = vec4<f32>(a * P.color.xyz + b * P.core.xyz, cover);
 }
 
-// mkmmd.fuse.blob's squared distance of pixel (x, y) from `at` (float32 arange - at, squared and summed).
+// fuse.blob's squared distance of pixel (x, y) from `at` (float32 arange - at, squared and summed).
 fn d2_at(x: u32, y: u32, at: vec2<f32>) -> f32 {
     let dx = f32(x) - at.x;
     let dy = f32(y) - at.y;
@@ -84,7 +84,7 @@ fn soft(d2: f32, r2: f32) -> f32 {
     return 1.0 / (1.0 + d2 / r2);
 }
 
-// mkmmd.lasers.burn of one pixel's light: its brightest channel held to 1, its hue kept, what lies past turned white.
+// lasers.burn of one pixel's light: its brightest channel held to 1, its hue kept, what lies past turned white.
 fn burn(lit: vec3<f32>) -> vec3<f32> {
     let k = max(max(max(lit.x, lit.y), lit.z), 1.0);
     let col = lit / k;

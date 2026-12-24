@@ -1,0 +1,197 @@
+"""Character parts: the contract between part builders (bpy-free, numpy) and the assembler (Blender + mmd_tools).
+
+A character is built from a spec (TOML) by part builders, in order (body, head, hair, outfit, ...). Each builder is a
+plain function `build(ctx) -> Part` that only uses numpy (and PIL for textures), so it is testable without Blender;
+the assembler turns the parts into one mmd_tools model and exports a PMX.
+
+Model space: metres, Z up, the character faces -Y, feet on z = 0, centred on x = 0; the character's LEFT is +X.
+Names: bones, morphs and materials use their PMX (Japanese) names; English names go in `name_en`. Side prefixes are
+左/右 for standard bones (左腕) and chain bones may use either a prefix or a suffix (三つ編左1, 尻尾1_2).
+
+This module is the frozen interface: fields may be ADDED (with defaults), never renamed or removed."""
+from dataclasses import dataclass
+from dataclasses import field
+from dataclasses import replace
+import numpy as np
+
+PANELS = ("eye", "brow", "mouth", "other")
+
+
+@dataclass
+class Material:
+    name: object
+    name_en: object = ''
+    diffuse: object = (1.0, 1.0, 1.0, 1.0)
+    specular: object = (0.0, 0.0, 0.0)
+    shininess: object = 5.0
+    ambient: object = (0.5, 0.5, 0.5)
+    texture: object = ''
+    toon: object = ''
+    sphere: object = ''
+    sphere_mode: object = 'none'
+    double_sided: object = False
+    edge: object = True
+    edge_color: object = (0.1, 0.05, 0.05, 1.0)
+    edge_size: object = 1.0
+    drop_shadow: object = True
+    self_shadow_map: object = True
+    self_shadow: object = True
+    alpha_blend: object = False
+    comment: object = ''
+
+
+@dataclass
+class Bone:
+    name: object
+    head: object
+    tail: object = None
+    parent: object = ''
+    name_en: object = ''
+    tail_bone: object = ''
+    visible: object = True
+    movable: object = False
+    rotatable: object = True
+    deform: object = True
+    layer: object = 0
+    after_physics: object = False
+    fixed_axis: object = None
+    local_x: object = None
+    local_z: object = None
+    grant: object = None
+    ik: object = None
+    #  "iterations": 40, "angle": 114.6 (deg per iteration)}
+    semantic: object = ''
+
+
+@dataclass
+class Mesh:
+    name: object
+    verts: object
+    faces: object
+    uv: object = None
+    face_mat: object = None
+    mats: object = field(default_factory=list)
+    weights: object = field(default_factory=dict)
+    morphs: object = field(default_factory=dict)
+    normals: object = None
+    sharp: object = field(default_factory=list)
+    subsurf: object = 0
+    crease: object = field(default_factory=dict)
+    smooth: object = True
+
+
+@dataclass
+class Morph:
+    name: object
+    panel: object = 'other'
+    name_en: object = ''
+
+
+@dataclass
+class RigidBody:
+    name: object
+    bone: object
+    shape: object = 'capsule'
+    size: object = (0.05, 0.1, 0.0)
+    location: object = (0.0, 0.0, 0.0)
+    rotation: object = (0.0, 0.0, 0.0)
+    mode: object = 'static'
+    group: object = 0
+    no_collide: object = ()
+    mass: object = 1.0
+    damping: object = (0.5, 0.5)
+    friction: object = 0.5
+    bounce: object = 0.0
+
+
+@dataclass
+class Joint:
+    name: object
+    a: object
+    b: object
+    location: object = (0.0, 0.0, 0.0)
+    rotation: object = (0.0, 0.0, 0.0)
+    move_lo: object = (0.0, 0.0, 0.0)
+    move_hi: object = (0.0, 0.0, 0.0)
+    rot_lo: object = (0.0, 0.0, 0.0)
+    rot_hi: object = (0.0, 0.0, 0.0)
+    spring_move: object = (0.0, 0.0, 0.0)
+    spring_rot: object = (0.0, 0.0, 0.0)
+
+
+@dataclass
+class Part:
+    name: object
+    meshes: object = field(default_factory=list)
+    materials: object = field(default_factory=list)
+    bones: object = field(default_factory=list)
+    morphs: object = field(default_factory=list)
+    bodies: object = field(default_factory=list)
+    joints: object = field(default_factory=list)
+    frames: object = field(default_factory=dict)
+    info: object = field(default_factory=dict)
+    rig: object = field(default_factory=dict)
+
+
+# cloth): {layer: [entry, ...]}, PMX bone names
+
+
+def check(part):
+    """Raise ValueError for a malformed part (shapes, indices, names, weights, morphs)."""
+    mats = {m.name for m in part.materials}
+    bones = {b.name for b in part.bones}
+    for m in part.meshes:
+        v = np.asarray(m.verts, float)
+        if v.ndim != 2 or v.shape[1] != 3 or not np.isfinite(v).all():
+            raise ValueError(f"{part.name}/{m.name}: verts must be finite (n, 3)")
+        n = len(v)
+        corners = 0
+        for f in m.faces:
+            if len(f) < 3 or min(f) < 0 or max(f) >= n or len(set(f)) != len(f):
+                raise ValueError(f"{part.name}/{m.name}: bad face {list(f)[:6]}")
+            corners += len(f)
+        if m.uv is not None and np.asarray(m.uv).shape != (corners, 2):
+            raise ValueError(f"{part.name}/{m.name}: uv must be (face corners {corners}, 2)")
+        if m.face_mat is not None and len(m.face_mat) != len(m.faces):
+            raise ValueError(f"{part.name}/{m.name}: face_mat length != faces")
+        if m.face_mat is not None and len(m.faces) and (min(m.face_mat) < 0 or max(m.face_mat) >= len(m.mats)):
+            raise ValueError(f"{part.name}/{m.name}: face_mat index outside mats")
+        unknown = [x for x in m.mats if x not in mats]
+        if unknown and part.materials:
+            raise ValueError(f"{part.name}/{m.name}: materials {unknown} not declared by the part")
+        for b, w in m.weights.items():
+            w = np.asarray(w, float)
+            if w.shape != (n,) or not np.isfinite(w).all() or w.min() < 0:
+                raise ValueError(f"{part.name}/{m.name}: weights for {b} must be (n,) >= 0")
+        for k, d in m.morphs.items():
+            if np.asarray(d, float).shape != (n, 3):
+                raise ValueError(f"{part.name}/{m.name}: morph {k} must be (n, 3)")
+    for mo in part.morphs:
+        if mo.panel not in PANELS:
+            raise ValueError(f"{part.name}: morph {mo.name} panel {mo.panel!r} not in {PANELS}")
+    names = [b.name for b in part.bones]
+    if len(names) != len(set(names)):
+        raise ValueError(f"{part.name}: duplicate bone names")
+    return bones
+
+
+def scaled(part, k):
+    """A copy of `part` made `k` times bigger about the origin (the floor under the figure): vertices, morph offsets,
+    bones, rigid bodies (sizes and places), joints (places and travel limits) and the points of its cloth copies. Angles,
+    masses, springs, materials, fold drivers and `info` (what the builders told each other, in the units they built in)
+    stay as they are."""
+    k = float(k)
+
+    def pt(p):
+        return None if p is None else tuple(float(x) * k for x in p)
+
+    meshes = [replace(m, verts=np.asarray(m.verts, float) * k,
+                      morphs={n: np.asarray(d, float) * k for n, d in m.morphs.items()}) for m in part.meshes]
+    bones = [replace(b, head=pt(b.head), tail=pt(b.tail)) for b in part.bones]
+    bodies = [replace(rb, size=pt(rb.size), location=pt(rb.location)) for rb in part.bodies]
+    joints = [replace(j, location=pt(j.location), move_lo=pt(j.move_lo), move_hi=pt(j.move_hi)) for j in part.joints]
+    rig = dict(part.rig)
+    if rig.get("cloth"):
+        rig["cloth"] = [dict(c, points={n: np.asarray(a, float) * k for n, a in c.get("points", {}).items()})
+                        for c in rig["cloth"]]
+    return replace(part, meshes=meshes, bones=bones, bodies=bodies, joints=joints, rig=rig)

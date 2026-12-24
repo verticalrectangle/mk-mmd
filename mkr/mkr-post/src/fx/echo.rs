@@ -1,6 +1,6 @@
-//! echo (mkmmd.framefx.echo): copies of the frames before laid on the picture, each at its opacity, keeping the
+//! echo (framefx.echo): copies of the frames before laid on the picture, each at its opacity, keeping the
 //! brighter (`lighten`) or the darker of the two, tinted where they differ from the ground (shaders/fx_echo.wgsl).
-//! mkmmd.gpufx.echo names the frames and works the opacities out.
+//! echo names the frames and works the opacities out.
 
 use std::sync::Arc;
 

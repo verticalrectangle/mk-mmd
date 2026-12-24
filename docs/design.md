@@ -1,6 +1,6 @@
 # mk-mmd design
 
-mk-mmd is a command-line toolkit for making music videos with MMD models in Blender: understand a model's rig, pose it, put
+mk-mmd is a command-line toolkit for making music videos with MMD models: understand a model's rig, pose it, put
 things in its hands, perform, simulate hair, build sets, frame shots, set type, render and grade. It is built for agents
 first (JSON in and out, checks that fail loudly, fast retries) and is pleasant for people too. It imports models and motions
 and never edits them: the one PMX it writes is the one of a character it built itself (`mk model`), and nothing is exported
@@ -15,7 +15,7 @@ paper-dawn look. Times in this document are clip seconds, lengths metres, angles
 ## Contents
 
 - [Layers](#layers)
-- [The bridge](#the-bridge)
+
 - [The GPU lock](#the-gpu-lock)
 - [Conventions](#conventions)
 - [Configuration](#configuration)
@@ -29,6 +29,8 @@ paper-dawn look. Times in this document are clip seconds, lengths metres, angles
 - [Building](#building)
 - [Placement](#placement)
 - [PMX props](#pmx-props)
+- [glTF props](#gltf-props)
+- [Packed parts](#packed-parts)
 - [Grips](#grips)
 - [Playing a worn guitar](#playing-a-worn-guitar)
 - [Shots](#shots)
@@ -41,104 +43,45 @@ paper-dawn look. Times in this document are clip seconds, lengths metres, angles
 - [VRM (mk model vrm)](#vrm-mk-model-vrm)
 - [Briefs (mk brief)](#briefs-mk-brief)
 - [Reviews (mk review)](#reviews-mk-review)
-- [The site (mk site, mkmmd/site)](#the-site-mk-site-mkmmdsite)
+- [The site (mk site)](#the-site-mk-site)
 - [Exporting the page (mk export web)](#exporting-the-page-mk-export-web)
 
 
 ## Layers
 
-| Layer | Package | Runs in | May import |
-|---|---|---|---|
-| core | `mkmmd.core` | the CLI and Blender | stdlib, numpy |
-| solvers | `mkmmd.solvers` | the CLI only (`solvers.geom` is numpy only and also runs in Blender's sim stage) | numpy, scipy, numba (optional) |
-| blender | `mkmmd.blender` (`ops_*.py`, `build/`, `library/`, `model/`) | Blender; the stage modules of `build/` and `ops_core.py`, `ops_sample.py` also in the CLI on the native backend | bpy, mathutils, `mkmmd.core`, `mkmmd.solvers.geom` (a stage module: none of bpy, bmesh, mathutils; `mkmmd.scn` instead) |
-| scn | `mkmmd.scn` (the scene interface `ctx.sc`, `xf`) | the CLI and Blender | numpy; mathutils in Blender |
-| native | `mkmmd.native` (the native backend, `mk build --native`, the parts, the native bake) | the CLI only | numpy, `mkr-rig` in-process (`libmkr_rig.so` through ctypes), `mkmmd.core`, `mkmmd.scn`, the stage modules; Blender only as the part maker's subprocess |
-| cli | `mkmmd.cli`, `mkmmd.checks`, `mkmmd.bridge`, `mkmmd.project`, `mkmmd.assets`, `mkmmd.cache`, `mkmmd.config` | the CLI only | everything except bpy |
-| model | `mkmmd.model` (`mk model`) | the CLI only | numpy, scipy, Pillow, `mkmmd.core` |
-| ref | `mkmmd.ref` (`mk ref`) | the CLI only | numpy, opencv, Pillow; MediaPipe with the `ref` extra |
-| timeline | `mkmmd.timeline` (`mk timeline`) | the CLI only | numpy; torch, torchaudio, demucs, faster-whisper with the `timeline` extra |
-| post | `mkmmd.post`, `mkmmd.cutfx`, `mkmmd.matte` (`mk post`, the cut effects) | the CLI only | numpy, opencv, Pillow, `mkmmd.core` |
-| review | `mkmmd.review` (`mk review`) | the CLI and the site's server | stdlib, numpy, Pillow, `mkmmd.model.lab` |
-| brief | `mkmmd.brief` (`mk brief`) | the CLI and the site's server | stdlib, Pillow, `mkmmd.project`; ffprobe |
-| site | `mkmmd.site` (`mk site`, the review page): the server, its API, `web/` (plain JavaScript) | its own process on 127.0.0.1, the page in a browser or Tern's browser block | stdlib, numpy, `mkmmd.review`, `mkmmd.brief`, `mk model glb`, `mk timeline analyze` and Blender (model files) as subprocesses |
-| tern | `tern/` (the Tern plugin: Luau, `plugin.toml`) | Tern's session daemon and windows | Tern's `tern` API; runs `mk` |
+One program, `mk` (`mkr/mk`), over the crates of the workspace `mkr/`. A crate knows those below it and none above.
 
-Rules:
+| Crates | What they hold |
+|---|---|
+| `mk` | the commands: arguments, reports, exit codes |
+| `mk-tools`, `mk-measure` | checks, `q`, assets and credits, timeline, `ref` with its networks, briefs, reviews, the site, the round; measures of an encoded video |
+| `mk-run` | the build: the stages in order, the parts made beside them, what stands from the last build |
+| `mk-stage-body`, `mk-stage-cut`, `mk-stage-sim`, `mk-bake` | the stages: motion, pose, flight, perform and what moves a body; shots, lights, text, keys, ribbons; sim, folds, cloth, stepped; the bake |
+| `mk-props`, `mk-shape`, `mk-kit`, `mk-model-make`, `mk-model-body`, `mk-model-core`, `mk-model-out` | props, sets and characters: the library of shape files, their language and what it can ask for; the parts of a character, its body, and the PMX, VRM and `.glb` it becomes |
+| `mk-film` | render and post in one process: the cut's plan, the looks, the effects, the encoder |
+| `mkr`, `mkr-post`, `mkr-shade`, `mkr-gpulock` | the GPU: the renderer, the effects and the grade, the material graphs as shaders, the lock |
+| `mk-ctx`, `mk-build`, `mk-model`, `mkr-solve` | what the stages share: the context, the tables' rules, PMX models, the solvers |
+| `mk-scene`, `mkr-rig`, `mk-mat`, `mk-geo`, `mk-base` | the scene and its evaluation (bones, constraints, drivers, keys, deformed meshes), materials, geometry, and what everything reads: expressions, palettes, timelines, type, files |
 
-- Blender imports, samples, keys and renders. Numerical work (posing maths, IK, grips, hair, gaze, placement,
-  framing, metrics) lives in `core` or `solvers` and works on sampled arrays, so it is fast, testable and traceable.
-- `core` and `blender` run under Blender 4.2's Python 3.11 with numpy 1.24: no Python-3.12-only syntax, no
-  numpy-2-only API, no scipy.
-- No model, project or prop names inside the library. Bones are addressed by semantic names (`head`, `wrist.R`,
-  `index2.L`) resolved through the model's map; props through their cards; projects pass their own numbers in.
-- Everything a command produces is reproducible from its inputs; slow results are cached by a hash of their inputs
-  (see [Cache](#cache)).
-- A build stage reaches the scene only through `ctx.sc` ([native_build.md](native_build.md): the scene interface), so
-  it runs on both backends: Blender's (`mkmmd/blender/scn_bpy.py`, the reference) and the native one
-  (`mkmmd/native/scn_native.py`, no Blender).
-
-## The bridge
-
-The CLI runs Blender headless for anything that needs a scene:
-
-```
-blender -b SCENE.blend -y --python-exit-code 3 --python-expr BOOT -- job.json result.json
-```
-
-- `job.json`: `{"op": str, "args": {...}, "project": {...} | null, "config": {...}}`
-- `result.json`: `{"ok": bool, "data": ..., "error": str, "trace": str, "seconds": float}`
-- Blender-side handlers register with `@runtime.op("name")` in `mkmmd/blender/ops_*.py`: `ping`, `list`, `q`,
-  `sample`, `visibility`, `hand_model`, `inspect_model`, `look`, `render_frames`, `build`, `model_finish`, `model_studio`.
-- The Blender log of every job goes to `~/.cache/mk/jobs/<time>-<op>-<id>/blender.log`; the folder is kept when a job fails
-  (`MK_KEEP_JOBS=1` keeps it on success too). A failing job makes the command print `error`, `log` (the path) and `trace`
-  and exit 3.
-- Jobs without a scene open `~/.cache/mk/empty.blend` (a factory-default empty scene made once with Blender's user
-  folders pointed at a scratch place), never `--factory-startup`: without the user's preferences Blender's extension
-  sync removes the wheels of extensions it sees as disabled (mmd_tools' opencc), breaking PMX import in every running
-  Blender. `mk doctor --fix` restores the wheels.
-- Every Blender the CLI starts (a job, `mk serve`, and a build's breathe probe) runs in a transient systemd scope of its
-  own (`systemd-run --user --scope`, `mkmmd/core/jobscope.py`) with its memory capped at `blender_memory` of the RAM
-  (0.6). Otherwise a Blender runs in the cgroup of whatever started mk, often a terminal app's systemd service, and when
-  the memory runs out the kernel kills the biggest process, a Blender, and the service's default `OOMPolicy=stop` stops
-  the whole service: the terminal closes with the job. In a scope of its own an overflow kills that job alone, and the
-  command says so (`Blender 'build' was killed: most likely the memory ran out ...`). Without systemd-run or a user
-  manager, or with `blender_memory = 0`, Blender runs as it is.
-- `mk serve SCENE.blend` keeps one Blender alive on a Unix socket. The bridge uses it automatically for the ops that
-  leave the scene as they found it (`ping`, `list`, `q`, `sample`, `visibility`, `hand_model`), which matters for big files:
-  `mk q`, `mk check` and `mk grip` answer in under a second. Ops that change scene state (`look` hides objects, removes markers,
-  adds a camera; `build`; `render_frames`) always get a fresh Blender. A scene built natively needs no server (those
-  commands read its scene file in their own process) and `mk serve` refuses it.
-- `sample` is how numbers leave Blender: one pass over a set of frames writes posed bone and object matrices, rest
-  matrices, expression values, the active camera, resolved colliders, evaluated meshes (world-space triangles of what
-  a render shows, for [`form`](#form)) and a character's skinned limbs on every frame, with their rest shape (for
-  `skin_collapse`) to an `.npz`; checks and solvers work on that.
+A key a stage reads stands in that stage's list of keys; a key in no list is refused with the ones there are. What mk cannot
+do for a project is refused by name with what to change, before anything is made or drawn.
 
 ## The GPU lock
 
-One GPU job at a time (`mkmmd/gpulock.py`; in Rust the crate `mkr/mkr-gpulock`). The card's memory is shared by every job on
-it, and what does not fit spills into system memory, which cannot be swapped: two or three renders at once filled the 12 GB
-card, spilled 10 GB into RAM and got processes killed. So every job that draws on the GPU holds one lock while it runs and the
-others wait their turn, saying once on stderr who has it (`waiting for the GPU, held by <pid> <command>`):
-
-- `mkr` and `mkr-post` take it when they open the GPU (`Gpu::new`) and keep it until they exit;
-- the bridge's render jobs (`render_frames`, `look`, `lab_build`, `lab_variant`) hold it while Blender runs;
-- `mk render`, and `mk post` when it uses the GPU (mkr-post or the vaapi encoder: both by default), hold it for the whole command, so what
-  they start (mkr, mkr-post, Blender jobs, the encoder) runs inside their turn;
-- anything else that uses the GPU (a Blender script run by hand, GPU tests such as `cargo test` in `mkr/`, a scratch mkr
-  build) goes through `mk gpu run [--what TEXT] -- CMD [ARG...]`: the command and everything it starts hold the lock until
-  the last of them exits.
+One GPU job at a time (the crate `mkr-gpulock`). The card's memory is shared by every job on it, and what does not fit spills
+into system memory, which cannot be swapped: two or three renders at once filled a 12 GB card, spilled 10 GB into RAM and got
+processes killed. So `mk render`, `mk post` and `mk look` hold one lock while they run and the others wait their turn, saying
+once on stderr who has it (`waiting for the GPU, held by <pid> <command>`). Anything else that uses the GPU (tests, a scratch
+build) goes through `mk gpu run [--what TEXT] -- CMD [ARG...]`: the command and everything it starts hold the lock until the
+last of them exits.
 
 The lock is an advisory `flock` on `$MK_GPU_LOCK`, else `<cache>/gpu.lock` (`$MK_CACHE`, default `~/.cache/mk`); the
-kernel releases it however its holder ends, so a crashed or killed job never leaves it held. The holder writes its pid and
-command into the file. Jobs are served first come, first served: one that finds the GPU busy, or others already waiting,
-puts a ticket `<ns>-<pid>` into `gpu.lock.queue/` beside the lock file and waits until its ticket is the oldest of those
-whose process still runs (`waiting for the GPU, held by <pid> <command> (N in line)`); a finished or killed job's ticket is
+kernel releases it however its holder ends. The holder writes its pid and command into the file. Jobs are served first come,
+first served: one that finds the GPU busy, or others already waiting, puts a ticket `<ns>-<pid>` into `gpu.lock.queue/` beside
+the lock file and waits until its ticket is the oldest of those whose process still runs; a finished or killed job's ticket is
 dropped by whoever sees it. A holder sets `MK_GPU_LOCK_HELD=1` for what it starts, and anything that finds it set skips
-the lock (a job inside a job does not wait for itself). Hold it only while the GPU works and for minutes, not hours: a
-loop of renders takes it per render (`mk parity tune` per evaluation). `mk gpu status` prints who holds it, the card's
-memory in use and spilled into system memory (`spilled_mb`, the GTT pool), and the processes using GPU memory, largest
-first.
+the lock. Hold it only while the GPU works and for minutes, not hours. `mk gpu status` prints who holds it, the card's memory
+in use and spilled into system memory (`spilled_mb`), and the processes using GPU memory, largest first.
 
 ## Conventions
 
@@ -147,7 +90,7 @@ first.
 - Time: `frame(t) = frame0 + t * fps`, fractional. Clip time 0 is `[project] frame0`; earlier frames are pre-roll (the hair
   settles there). Every time in `mk.toml` is in clip seconds unless a key says song seconds (`[audio] start`).
 - Output: JSON on stdout (UTF-8, Japanese names kept). Images are written to files and their paths printed.
-- Exit codes: 0 ok, 1 a check, gate or verification failed, 2 usage or configuration error, 3 Blender or runtime error.
+- Exit codes: 0 ok, 1 a check, gate or verification failed, 2 usage or configuration error, 3 runtime error.
 - Lyrics: the text lives in a project's local files (lyrics, timelines, mk.toml); the tools read it freely to align,
   render and check type, and logs may show it. The repository (code, tests, docs examples, commits) refers to words as
   `(line, word)` indices, numbered from 1, and carries no lyric text.
@@ -161,16 +104,16 @@ first.
 ### Expressions
 
 `mk q`, the `a`, `b` and `points` arguments of checks, `mk look --target` and the `anchor` / `center` of
-[transitions and inserts](#transitions-and-inserts) take a Python expression evaluated in the scene at every frame asked for. Names:
+[transitions and inserts](#transitions-and-inserts) take an expression (Python's, with numpy's functions as `np`) evaluated in the scene at every frame asked for. Names:
 
 | Name | Meaning |
 |---|---|
-| `bone(NAME[, armature])` | world-space view of a posed bone: `.head` `.tail` `.center` `.dir` `.length` `.matrix` `.quat` `.local_quat`. NAME is a Blender name, a semantic name (`head`, `wrist.R`, `index2.L`) or a PMX name |
+| `bone(NAME[, armature])` | world-space view of a posed bone: `.head` `.tail` `.center` `.dir` `.length` `.matrix` `.quat` `.local_quat`. NAME is a name of the scene, a semantic name (`head`, `wrist.R`, `index2.L`) or a PMX name |
 | `obj(NAME)` | world-space view of an object: `.loc` `.matrix` `.quat` `.euler` `.dims` `.bbox` `.visible` |
 | `morph(NAME[, armature])` | the value of a shape key on the model's meshes |
-| `cam()`, `screen(point[, camera])` | the active camera as an `obj` view; a world point to camera-view coordinates `(x, y, depth)` (x, y in 0..1 from the bottom left of the frame, depth in metres), a shot camera seen at its own output's size; through a fisheye ([Fisheye shots](#fisheye-shots)) the place in its picture and, as depth, the distance from the camera, negative past its field |
+| `cam()`, `screen(point[, camera])` | the active camera as an `obj` view; a world point to camera-view coordinates `(x, y, depth)` (x, y in 0..1 from the bottom left of the frame, depth in metres), a shot camera seen at its own output's size; through a fisheye ([Fisheye shots](#what-a-shot-is-refused-for)) the place in its picture and, as depth, the distance from the camera, negative past its field |
 | `dist(a, b)`, `angle(a, b)` | distance (m) and angle (degrees) between vectors |
-| `arm(NAME)`, `scene`, `bpy`, `np`, `math`, `Vector`, `fps`, `frame0` | the armature object, the Blender scene and modules, the project's `fps` and `frame0` |
+| `arm(NAME)`, `scene`, `bpy`, `np`, `math`, `Vector`, `fps`, `frame0` | the armature object, the scene (read as `bpy` reads one: `bpy.data.objects["x"]["prop"]`), the project's `fps` and `frame0` |
 | `frame`, `t` | the frame being evaluated and its clip seconds (`None` without a project) |
 
 `mk q SCENE 'bone("head").head' --frames 181:280` prints the values; `--list armatures|bones|semantic|morphs|cameras|markers|
@@ -182,18 +125,12 @@ collections|actions|objects` lists names; `--summary` prints min, max and mean.
 
 | Key | Env | Default |
 |---|---|---|
-| `blender` | `MK_BLENDER` | `~/blender-portable/blender-4.2.3-linux-x64/blender` |
-| `mmd_addon` | `MK_MMD_ADDON` | `bl_ext.user_default.mmd_tools` |
 | `assets` | `MK_ASSETS` | `~/mk-assets` |
 | `player` | `MK_PLAYER` | none: the system's opener (`mk play`) |
 | `vaapi_device` | `MK_VAAPI_DEVICE` | `/dev/dri/renderD128`: the GPU `mk post --encoder vaapi` encodes on |
-| `blender_memory` | `MK_BLENDER_MEMORY` | `0.6`: the share of the RAM one Blender job may hold, in a systemd scope of its own ([The bridge](#the-bridge)); `0` or `"off"`: no scope |
-| `build` | `MK_BUILD` | `auto`: the backend of `mk build` without `--native` or `--blender` ([native_build.md](native_build.md#when-mk-build-builds-natively)): `auto` (native unless the native side refuses the project or is not built on the machine, which `mk build` says in one line before building in Blender), `native` (a stage the native side refuses fails the build) or `blender` |
-| `native_stamps` | `MK_NATIVE_STAMPS` (`1` or `0`) | `true`: a native build records what each stage read and, the next time, restores the stages whose reads did not change instead of running them; `false` (or `MK_NATIVE_STAMPS=0`): every stage runs every time ([native_build.md](native_build.md#when-mk-build-builds-natively)) |
 
-Environment only: `MK_CONFIG` (the config file, default `~/.config/mk/config.toml`), `MK_CACHE` (the user scratch folder:
-job folders, serve sockets, samples, look output outside a project, reference downloads; default `~/.cache/mk`),
-`MK_KEEP_JOBS=1` (keep every job folder). `mk doctor` checks all of it.
+Environment only: `MK_CONFIG` (the config file, default `~/.config/mk/config.toml`), `MK_CACHE` (the user's scratch folder:
+look output outside a project, reference downloads, the GPU lock; default `~/.cache/mk`). `mk doctor` checks all of it.
 
 ## Project file
 
@@ -208,7 +145,7 @@ Paths are relative to the project folder (`~` works). Every section is optional 
 | `[scene]` | scene stage | `start`, `end` (frame range; default: 3 s of pre-roll before `frame0` to the last frame of the clip), `settle_frames` (24: the frames the rest pose takes to ease into the base pose) |
 | `[look]` | sets, props, lights, post | `palette`, `slots`, and the colour management keys: see [Lights and the look](#lights-and-the-look) and [Palettes](#palettes) |
 | `[[look.span]]` | lights, the bake, mkr | a part of the clip seen through another look (`from`, `to` and any of `exposure`, `contrast`, `gamma`; what it leaves out is `[look]`'s): see [Lights and the look](#lights-and-the-look) |
-| `[render]` | `mk render` | `samples`, `shutter`, `engine`, `fast_look`: see [Rendering and post](#rendering-and-post) |
+| `[render]` | `mk render`, `mk look` | `samples`, `shutter`, `fast_look`: see [Rendering and post](#rendering-and-post) |
 | `[post]` | `mk post` | the grade: see [Rendering and post](#rendering-and-post) |
 | `[[post.span]]` | `mk post` | a part of the clip graded its own way (`from`, `to`, `fade` and any of the grade's keys, laid over `[post]`'s): [Spans](#spans) |
 | `[[excerpt]]` | `mk post` | spans of the clip written as videos of their own beside each output (`name`, `from`, `to`, `outputs`, `loop`): [Excerpts](#excerpts) |
@@ -224,7 +161,7 @@ Paths are relative to the project folder (`~` works). Every section is optional 
 [project]
 name = "night_drive"
 fps = 30
-frame0 = 181            # Blender frame of clip time 0
+frame0 = 181            # scene frame of clip time 0
 duration = 24.6         # clip length, seconds
 blend = "build/night_drive.blend"
 
@@ -285,7 +222,7 @@ as the strokes of handwriting, has a shape of its own (`tracks/ink.json`, see [I
 
 `[project] include` names files whose tables lie under the project's own: one string or a list, each a path (relative to
 the folder of the file that names it; `~` works) or `look:<name>`, a look of the library. The files are read in the order
-given and the project's own file last, each laid over what came before it (`mkmmd/project.py`):
+given and the project's own file last, each laid over what came before it:
 
 - tables merge key by key: `[post] grain = { size = 1.5 }` keeps an included `amount`;
 - a list of tables (`[[vector.materials]]`, `[[post.span]]`, `[[fx]]`) is joined, the nearer file's entries first: the
@@ -302,7 +239,7 @@ name = "night_drive"
 include = ["look:paper-dawn", "~/mk-assets/looks/my_model.paper-dawn.toml"]   # the look, then the character's colours in it
 ```
 
-A look is `mkmmd/looks/<name>.toml`: the project-level settings of a house style, written once (its palette, the vector
+A look is inside the program (`mkr/mk-base/looks/<name>.toml`): the project-level settings of a house style, written once (its palette, the vector
 look's page, ink, light and shared tones, the grade). A look sets tables only. What belongs to one character (its own
 tones and the `[[vector.materials]]` rules that give them to its materials) goes in a file of its own, kept with the
 model's data and included after the look; what belongs to one video stays in its `mk.toml`. `paper-dawn` is the look
@@ -313,11 +250,11 @@ the rules, their reasons, and which of them the look file sets and which are the
 
 Written by `mk inspect MODEL.pmx` (to `<assets>/rigs/<folder>__<file>.rig.json`, or `--out`) or `mk assets add` (to
 `<assets>/rigs/<slug>.rig.json`, recorded in the registry entry), and by `mk model build` for the characters it makes. Bone
-names are the Blender names mmd_tools gives on import (left/right prefixes become `.L`/`.R` suffixes); `jp` keeps the original
+names are the names the import gives (left/right prefixes become `.L`/`.R` suffixes); `jp` keeps the original
 PMX name. Positions are in armature space (metres at the import scale); body geometry is in its bone's rest frame, so it
 follows the bone wherever the model is placed and posed.
 
-It is one data model in layers (`mkmmd/core/rig.py`). The import describes the first five from any PMX; `mk model` adds
+It is one data model in layers. The import describes the first five from any PMX; `mk model` adds
 the last two, which a PMX cannot hold, from what its part builders declare (`Part.rig`, PMX bone names, translated when
 rig.json is written):
 
@@ -338,7 +275,7 @@ rig.json is written):
   "scale": 0.08,
   "comment": "the PMX comment (author notes), first 4000 characters",
   "kind": "character",                                                         // "prop" when the head, arms and legs are not all found
-  "map": {"head": "頭", "wrist.R": "手首.R", "index2.L": "人指２.L", ...},   // semantic -> Blender bone
+  "map": {"head": "頭", "wrist.R": "手首.R", "index2.L": "人指２.L", ...},   // semantic -> the scene's bone
   "missing": ["upper_body3", ...], "missing_required": [],                  // standard bones not found
   "bones": {"頭": {"jp": "頭", "parent": "首", "head": [x, y, z], "tail": [x, y, z], "deform": true,
                   "helper": false},                                          // helper: mmd_tools _dummy_/_shadow_
@@ -372,14 +309,14 @@ to (a skirt's or a sleeve's sideways joints: the chains make one sheet). Familie
 `accessory`, `other`); projects tune the secondary-motion solver per family (see [Sim](#sim)).
 
 `folds` (mk-built models whose parts sculpt them) lists shapes a joint angle drives: `{"morph": "セーター肘左",
-"piece": "sweater", "driver": {...}}`, the morph a vertex morph of the model, the driver one of `mkmmd.core.folds`'
+"piece": "sweater", "driver": {...}}`, the morph a vertex morph of the model, the driver one of `folds`'
 kinds: `{"kind": "angle", "bone", "ref", "dir": [x, y, z], "from", "to"}` (the angle in degrees between the bone's
 direction and `dir`, armature space at rest, carried by `ref`: an elbow's bend, an arm raised from hanging) or
 `{"kind": "twist", "bone", "ref", "axis", "from", "to"}` (the bone's signed turn relative to `ref` about `axis`: a waist
 twisting). The shape's weight runs from 0 at `from` to 1 at `to` (smoothstep). The [folds stage](#folds) keys them from the
 final pose of every frame; in MMD they are plain sliders.
 
-`cloth` (mk-built models whose parts make a garment's simulation copy, `mkmmd.model.cloth`) lists one entry per garment:
+`cloth` (mk-built models whose parts make a garment's simulation copy, `cloth`) lists one entry per garment:
 `{"name": "sweater", "materials": ["セーター"], "bones": [...], "settings": {...}, "file": "carly.cloth.npz", "sha1": "...",
 "arrays": ["sweater.sim", ...]}`. Its arrays are in `<model>.cloth.npz` beside the PMX (`mk model build` writes it; a file
 whose sha1 is not the entry's is refused): `<name>.sim` the simulated cloth's vertices (model space at rest) and
@@ -392,7 +329,7 @@ whether it collides with the body; a sleeve does not, or an arm crossing her che
 the simulated cloth, `settings` the garment's cloth (the keys of [Cloth](#cloth)). The [cloth stage](#cloth) simulates
 it; MMD has the PMX's own chains and fold shapes.
 
-**Semantic names** (`mkmmd/core/bonemap.py`, matched on the PMX name after NFKC normalisation): single bones `root`,
+**Semantic names** (matched on the PMX name after NFKC normalisation): single bones `root`,
 `view_center`, `center`, `groove`, `waist`, `lower_body`, `upper_body`, `upper_body2`, `upper_body3`, `neck`, `head`,
 `eyes`; and, with the suffix `.L` / `.R`, `eye`, `shoulder_p`, `shoulder`, `shoulder_c`, `arm`, `arm_twist`, `arm_twist1..3`,
 `elbow`, `wrist_twist`, `wrist_twist1..3`, `wrist`, the finger joints `thumb0..2`, `index1..3`, `middle1..3`, `ring1..3`,
@@ -406,7 +343,7 @@ uses).
 
 ## Prop card
 
-Every prop has a card. Procedural props ship their cards in their builders (`mkmmd/blender/library/props/`); a card file
+Every prop has a card. Procedural props ship their cards in their builders; a card file
 (`card = "cards/mug.json"`) or an asset of kind `prop` keeps its own next to the files in the asset library. `schema`, `name`,
 `kind` and `license` are metadata; the rest is read by the build, the placement rules, the poses and the checks.
 
@@ -414,9 +351,9 @@ Every prop has a card. Procedural props ship their cards in their builders (`mkm
 {
   "schema": 1,
   "name": "bentwood_chair",
-  "kind": "procedural",                    // metadata: procedural | pmx | blend
+  "kind": "procedural",                    // metadata: procedural | pmx | gltf | part
   "builder": "library:cafe_chair",         // procedural only: the library builder a card file calls
-  "source": null,                          // file path for imported props (a .blend to append from)
+  "source": null,                          // a prop made elsewhere: a glTF file (.glb, .gltf) or a packed part (.part)
   "license": {"text": "...", "credit": "...", "url": "..."},
   "size": [0.43, 0.48, 0.85], "origin": "floor_center", "front": "-Y",
   "use": {                                 // use points: places other tools act on, in the prop's local frame
@@ -451,7 +388,7 @@ Fields the placement rules and the build add (all optional; see [Placement](#pla
 {min, max} (the visible geometry in the prop's frame; the props stage measures it when a card has none), `layers` (the plan
 boxes per height slice), `front` (`-Y`: the axis a person faces), `flat` (true: other props may stand on or overlap it, a
 rug), `blocks` (false: it does not occupy its footprint), `origin` (`floor_center`, `center`, `keep`; `wall_center` for
-something hung on a wall: its origin lies on the wall plane), `use.rest` planes with `size` [w, d] or `radius`,
+something hung on a wall: its origin lies on the wall plane; a glTF prop takes the first three), `use.rest` planes with `size` [w, d] or `radius`,
 `use.surface` panels, `form_max` and `form_exempt` (the form guard, see [Form](#form)), and for imported props `parts`,
 `armature` and `stats`. A **set** card may carry `use.rest` (its `floor`) and `obstacles`, `[{name, min, max}]` axis-aligned
 boxes in the set's frame that placed props keep clear of (windows, doors, built-ins), plus `paths` (centre lines with lanes,
@@ -517,8 +454,7 @@ a check is about.
 ## Checks
 
 A check is a named metric with a threshold. Metrics compute from sampled data or renders and return numbers; `mk
-check` prints every result and exits 1 if any fails (a check that cannot be computed fails with an `error`). All sampled
-metrics of one run share a single Blender pass over the union of their frames.
+check` prints every result and exits 1 if any fails (a check that cannot be computed fails with an `error`). All sampled metrics of one run share one pass over the union of their frames.
 
 ```toml
 [[check]]
@@ -534,12 +470,12 @@ max = 0.5                # min and max: the check passes when min <= value <= ma
  "detail": {"at_frame": 412, ...}}
 ```
 
-Every metric that measures over frames names its worst moment in `detail.at_frame` (the Blender frame of the value; an
+Every metric that measures over frames names its worst moment in `detail.at_frame` (the scene frame of the value; an
 image metric, the frame its worst image is named for). A run of the project's checks (not an ad-hoc one, and not one
 with `--frames`) keeps its results in `.mk/checks.json`, merged by name into the last runs' (an `--only` run keeps the
 others): the site's Checks tab and the music timeline's marks read it.
 
-`mk check --only NAME`, `--frames SPEC` and `mk check [SCENE.blend] METRIC --args JSON --max X` (an ad-hoc check) are the other
+`mk check --only NAME`, `--frames SPEC` and `mk check [SCENE] METRIC --args JSON --max X` (an ad-hoc check) are the other
 ways in; `mk check --list` prints every metric's arguments and default limits. Metrics that read a character take `cast` (a
 `[[cast]]` name; the only member by default), or `armature` and `rig` (a rig.json path) outside a project.
 
@@ -549,14 +485,14 @@ ways in; `mk check --list` prints every metric's arguments and default limits. M
 | `contact` | largest distance (mm) between two points (expressions or tracks) where `when` holds | `component = "z"` for a signed axis difference |
 | `penetration` | deepest chain point inside a body or collider (mm) | measured on the baked bones, i.e. what renders, with each chain's own radius; reports the frame, the bone and the shape (`body:<bone>` for the model's own bodies). The bodies of every chain the member's `[sim.<cast>]` simulates are left out, as the solver leaves them (a simulated skirt is no obstacle to the hair over it) |
 | `strands_over` | frames on which a chain point of a member's `families` lies in front of a target as the shot's camera sees it, by more than `margin_mm` (`max` 0) | hair where it must not be: on the baked bones (what renders, as `penetration`), the frames the member `shows`, points the camera's frame holds. `over = {prop = NAME}`: the prop card's collision boxes (a point counts where the ray from the camera through it goes on into a box; inside a box is `penetration`'s); `over = "face"`: the region of her face between her cheeks, brow and chin, from her eye bones (the plane through them, square to the way her head looks) in eye distances from between the eyes (`region`), the point over it along the view and in front of that plane; a face turned more than 80 degrees from the camera shows none. Detail by shot: `frames` (runs), `n`, `chains` (each chain's root bone and its frames), `max_mm`, `at_frame`; `lines` |
-| `order_flips` | pairs of a cut-out look's pieces whose order flips within a shot (`max` 0) | the cut-out lays its pieces far to near by each one's median depth less its `nearer` ([Rendering and post](#rendering-and-post)), and a piece laid after another grows over it: two pieces within millimetres of each other are a coin toss on every step, and a median that walks past another's as the view turns buries a piece for a stretch: parts that come and go. Read from the order mkr laid each finished picture's pieces in, which `mk render` keeps beside the frames (`renders/<preset>/<output>/order.json`: a frame kept keeps its order; a picture composed on the CPU has none). Per shot and layer (the cut's frames, each plate), every pair one of which lies on the other on screen (their boxes' intersection `cover` of the smaller box) whose order changes between two frames while on one side of the change their keys never lie more than `toss_mm` apart (a flip: the frames each way, the pieces by their materials, the gap between their keys on each side in mm, how many changes; worst first: the most changes, then the smallest gaps); pairs that pass each other by more both ways (a hand before the body) are only counted (`crossings`), and a pair that keeps its order with less than `margin_mm` between their keys on some frame is listed `at_risk` (not counted); `lines` |
+| `order_flips` | pairs of a cut-out look's pieces whose order flips within a shot (`max` 0) | the cut-out lays its pieces far to near by each one's median depth less its `nearer` ([Rendering and post](#rendering-and-post)), and a piece laid after another grows over it: two pieces within millimetres of each other are a coin toss on every step, and a median that walks past another's as the view turns buries a piece for a stretch: parts that come and go. Read from the order mkr laid each finished picture's pieces in, which `mk render` keeps beside the frames (`renders/<preset>/<output>/order.json`: a frame kept keeps its order). Per shot and layer (the cut's frames, each plate), every pair one of which lies on the other on screen (their boxes' intersection `cover` of the smaller box) whose order changes between two frames while on one side of the change their keys never lie more than `toss_mm` apart (a flip: the frames each way, the pieces by their materials, the gap between their keys on each side in mm, how many changes; worst first: the most changes, then the smallest gaps); pairs that pass each other by more both ways (a hand before the body) are only counted (`crossings`), and a pair that keeps its order with less than `margin_mm` between their keys on some frame is listed `at_risk` (not counted); `lines` |
 | `foot_slide` | 95th percentile horizontal speed of planted feet (mm/frame) | between consecutive frames only: `frames` with gaps (a dance's stops) are measured run by run. An ankle is judged by what of its foot is down: the point of the sole under the ankle, or the ball of the foot (the toes' joint, where the model has that bone), so a heel lifting about planted toes is not a slide |
 | `stillness` | the share of frames on which a part of the body turns less than a breath from the frame before (percent) | a body that stands like a statue while its hands and face move reads as stiff: a held pose should drift, a standing body shift its weight (`groove`), a lean run past its end and settle. In the world, between consecutive frames only, so a walk or a turn of the whole body counts as moving. Default `max` 40; detail: `mean_deg`, `longest_frames` (the longest still run) and `at_frame` (where it starts). Ask it shot by shot (`frames`) |
 | `arm_sweep` | how far a forearm sweeps from side to side: the angle it points out of the plane that cuts the chest in two halves, the range over the frames (degrees, the larger arm's) | arms that flap across the body. A walking arm goes forward and back with its elbow behind it and hardly sweeps (10 to 15); an elbow held out to the side folds the forearm in across the body and out again with every step (30 and more): a stiff sideways sway from the front, however right its timing. For a walk or a stand (a dance's arms sweep on purpose). Default `max` 20; detail: each forearm's `in_deg`, `out_deg` and the `frames` they are at |
 | `ground` | how deep (mm) the skin of a character's feet goes under the surface of what it stands on, the deepest vertex over the frames | the skin its ankle bones carry (the toes with them), read straight down at every vertex against a set's or a prop's geometry as a render shows it: a studio sweep's floor and the cove it curves up into, a stage, a slope. A step back into a cove counts as what it is; a surface more than `reach` over a vertex (a table top, a ceiling) is not its ground. A few millimetres is a sole pressed on the floor: default `max` 10; detail: `at_frame`, `foot`, `p95_mm`, `frames_over_10mm`, `worst_frames`, `ground` (the objects read) |
 | `joint_limits` | worst excess over a limit (deg) | elbow fold-through and in-plane hyperextension, knees, wrists, neck, spine (limits calibrated on professional MMD dances; sideways elbow bends are not flagged: MMD rigs treat the elbow as a ball joint), and how far each arm turns about itself, by anatomy: `forearm_twist` and `arm_twist` (below); each series over its limit names its worst frame (`at_frame`) and up to ten `spans` of frames over it (`[first, last, worst, degrees]`) |
 | `skin_collapse` | largest change of a limb's cross-section against its rest size, as a share | the skinned meshes of a character's upper arms, forearms, thighs and shins cut square to each segment from 30 to 80 % of its length, on every frame: a twist the rig's weights cannot follow pulls a sleeve in (below); default `max` 0.15; detail: `at_frame`, `kind` (`collapse` or `swell`), `region` (`forearm.L` ...), `bone` (the heaviest bone at the cut), `object`, `at` (the cut, as a fraction of the segment), `regions` (each one's worst `loss` and `swell`) |
-| `framing` | smallest margin to each output's safe area | per output through the active camera; matches Blender's projection; fractions of the frame, negative = outside the safe area |
+| `framing` | smallest margin to each output's safe area | per output through the active camera; fractions of the frame, negative = outside the safe area |
 | `occlusion` | largest share of subject points hidden from the camera | ray casts; the subject's own meshes do not count |
 | `camera_inside` | frames with the camera inside a closed mesh a render shows | hidden objects (colliders) and `ignore` (glow and haze volumes) are passed through |
 | `flicker` | worst frame's 99th percentile of temporal luma noise | on rendered frames; motion makes it large too, so compare shots with themselves |
@@ -578,7 +514,7 @@ early for its next move is travelling, which the rules do not cover. The hands r
 their places on it), so mirror and palm are measured in its frame: the world with the upper body's motion undone, in the
 armature's axes.
 
-**Arm twists.** `joint_limits` measures how far each arm turns about itself as `mkmmd.core.armtwist` defines it, the pose
+**Arm twists.** `joint_limits` measures how far each arm turns about itself as `armtwist` defines it, the pose
 stage's arm rig holding the same ([Posing](#posing)): `forearm_twist` is the swing-twist of the hand (the wrist bone)
 relative to the elbow about the rest forearm (elbow to wrist), so a twist bone's roll and any the wrist adds both count;
 `arm_twist` is the upper arm's distal bone (its twist bone, else the arm bone) relative to the chest about the rest upper
@@ -644,8 +580,7 @@ millimetres rarely show: look before fixing. A check passes or fails a number; w
 `prop = "car"` takes every object a render shows under that prop root (colliders, objects hidden from render and characters
 are left out), `objects = [...]` names objects as they are, `exclude = [...]` drops names or fnmatch patterns, `frame` picks
 the frame (default the project's `frame0`). The `sample` op evaluates modifiers as a render does (Subdivision Surface and
-Multires at render levels) and returns world-space triangles (`meshes` in its job); the maths is `mkmmd.core.form` (numpy
-only, tested without Blender). Triangles are welded per object, grouped into loose parts and grown into planar patches
+Multires at render levels) and returns world-space triangles (`meshes` in its job); the maths is `form`. Triangles are welded per object, grouped into loose parts and grown into planar patches
 (neighbouring normals within 3 degrees of the patch's mean); a patch is *large* from (0.12 x the prop's diameter)^2 up, a flat
 panel at the size the prop is looked at. Per part:
 
@@ -670,12 +605,12 @@ patterns]` measures and lists those objects but weighs them at `exempt_weight` (
 form_exempt = [...] }`; `exclude` removes objects altogether. Graphic layers (a label, a display segment) are tagged, never
 used to hide a form.
 
-The props stage runs the same maths on every library prop it places (`mkmmd/blender/build/form_warn.py`; pmx and appended
-.blend props are someone else's modelling and are skipped, and so is a prop over 600 000 triangles) and logs `WARNING prop
+The props stage runs the same maths on every library prop it places (pmx and glTF
+props and packed parts are someone else's modelling and are skipped, and so is a prop over 600 000 triangles) and logs `WARNING prop
 'car': form 0.51 > 0.25 (car_body part 25: a box: ...)` when one is over its limit. The prop's card says what is fair: `form_max`
 (default 0.25; a thing that is a box by nature says 0.7; 1 or more switches the guard off) and `form_exempt` (object names or
 fnmatch patterns counted at weight 0), in the builder's card or the project's `[[prop]] card_extra`. Results are cached in
-`<project>/.mk/cache/form/` by a hash of the evaluated geometry in the prop's own frame and of `core/form.py`, so an unchanged
+`<project>/.mk/cache/form/` by a hash of the evaluated geometry in the prop's own frame, so an unchanged
 prop costs a mesh evaluation and no analysis.
 
 Calibration on the library props and test scenes:
@@ -708,18 +643,13 @@ with [screen type](#screen-type) composited as `mk post` makes them; `--no-style
 `--no-transitions` leaves the effects out. Output goes to `<project>/.mk/look/<time>/` (outside a project
 `~/.cache/mk/look/<time>/`) unless `--out` says otherwise.
 
-By default mkr draws the images from the scene's bake (`--engine mkr`; `mk build` writes the bake): the cut and the shots'
+The images are drawn from the scene's bake (`mk build` writes it): the cut and the shots'
 cameras (`--cam <shot>@<output>`, that shot's plates), each output at `--size`'s share of its size, with the layers the
-cut's effects read and the screen type. It refuses, before drawing anything, a bake older than the scene and anything mkr
-cannot draw (as `mkr info` sorts it), so nothing renders in Blender. Orbit views (`--view`), `--hide`, `--ab`, `--map` and
-another scene file need a Blender engine (`--engine eevee`, `workbench` or `cycles`).
+cut's effects read and the screen type. It refuses, before drawing anything, a bake older than the scene and anything the renderer cannot draw.
 
 ### Measuring and marking a render
 
-`mk look --map` also writes `<image>.map.npz` beside each image (`mkmmd/pixmap.py`): the Blender op hands over the image's
-camera and its frame's geometry (every mesh that renders, as it renders and its mesh's own rest coordinates, in triangles with
-their object, material and polygon), and the CLI rasterises it through that camera, as Blender places it (sensor fit, lens
-shift; perspective or orthographic): at each pixel's centre ray the nearest triangle (both faces, transparent materials too),
+`mk look --map` also writes `<image>.map.npz` beside each image: the frame's geometry (every mesh that renders, with its rest coordinates, object, material and polygon) seen through the image's camera (perspective or orthographic): at each pixel's centre ray the nearest triangle (both faces, transparent materials too),
 its exact barycentric weights and its depth. So a pixel tells its material and object, where it is in the world and on the
 model at rest, and how many centimetres it spans. `mk measure MAP` reads it: `--edges MATS --x A:B[:STEP]` (the first and last
 row of the materials per column: pixels, the size as seen and between the two surface points, in the world and at rest, and
@@ -727,153 +657,68 @@ the runs), `--extent` (per row), `--gaps` (per row, the runs showing no surface,
 space under an arm), `--at X,Y`, `--dist X,Y:X,Y` and `--where X,Y,Z` (a world point in the picture, hidden or not); a
 material it lacks is an error that lists those it has. `mk mark IMAGE` draws on any image (a render, a photo, a drawing):
 `--grid [STEP]` the image's own pixel coordinates, `--crop X0,Y0,X1,Y1 --zoom K` a close look that keeps them, `--marks
-FILE.toml` a plan (`mkmmd/marks.py`: `[[line]]` points, dashed, smooth Catmull-Rom curves, named; `[[fill]]` points or
+FILE.toml` a plan (`[[line]]` points, dashed, smooth Catmull-Rom curves, named; `[[fill]]` points or
 `between` two named lines; `[[arrow]]`, `[[circle]]`, `[[box]]`, `[[text]]`; a point is `[x, y]` in pixels or `[x, y, z]` in
 the world's metres through the image's map; a misspelt key is an error) and `--ref PHOTO` the photo beside it at the same
 height.
 
+### Measuring an encoded video
+
+`mk video` (`mkr/mk-measure`) reads a finished video file, decoded by `ffmpeg` a frame at a time. Frames count from 0, the
+file's own first frame.
+
+- `mk video flashes FILE`: flashes in every second, after WCAG 2.3.1. A flash is two opposite changes of 0.1 or more in
+  relative luminance, the darker side under 0.8. The picture is judged in spots a ninth of its short side across (9 x 16 for
+  a 9:16 picture), and changes within a twelfth of a second count as one. `picture` counts changes that cover a quarter of the
+  frame; its limit is 3 flashes in any second, and over it the exit code is 1. `phone` counts changes that cover a quarter of
+  any field of 10 degrees on a phone held 30 cm away (11 of 7 x 7 spots); it is stricter and has no exit code. `red` counts
+  changes to or from a saturated red (R / (R + G + B) of 0.8 or more in linear light, more than 0.2 away in the CIE 1976
+  diagram) over the same two areas; over the picture it has the same limit. `--at FRAMES` shows on which spots a change of
+  light lies, `--map OUT.jpg` draws the worst seconds of the phone measure, `--detector` adds `ffmpeg`'s own measure
+  (1 is its limit), `--windows OUT.json` writes every second's numbers, and `--card` has the graphics card decode, under the
+  [GPU lock](#the-gpu-lock): the same numbers for a fifth of the processor's time.
+- `mk video loop FILE --rounds N`: the coded sound where a loop meets itself, in a file that holds it N times, or with
+  `--rounds 1` the end of one round against its start: the biggest step between two samples within 2 ms of the join, the step
+  that one sample in a thousand is over in the second around it, and the level of each 25 ms from 100 ms before to 100 ms
+  after. It gives numbers and no verdict: a click is a step far over the usual one, a gap a dip in the level.
+- `mk video stills FILE --out SHEET.jpg`: frames on a sheet, by number (`--frames`), one a beat (`--every SECONDS`) or on both
+  sides of cuts (`--around`), whole or a part (`--crop`); `--out FOLDER` writes each in a file at full size.
+- `mk video compare A B`: the stretches in which more than 0.4 % of the picture differs by more than a tenth, seen 270 pixels
+  across and softened.
+
+The limits of the flash measure: it knows one viewing distance, spots larger than fine patterns, and the levels the file is
+encoded with, not a screen's brightness. It is not a certified test. A video that passes is not thereby safe for a
+photosensitive viewer; the measure is a help in finding the worst places.
+
 ## Building
 
-`mk build` assembles the scene from `mk.toml` and saves it beside `[project] blend`: natively where it can (in mk's own
-process, no Blender: the scene file `<blend minus .blend>.scene/`), else, or with `--blender`, in one Blender session
-(the .blend); [native_build.md](native_build.md#when-mk-build-builds-natively) says which and why. Both write the bake,
-and `mk check`, `mk q`, `mk grip`, `mk look` and `mk render` read either (`--out` saves elsewhere,
-`--until STAGE` stops after a stage and saves, `--skip STAGE` leaves one out). It prints the per-stage report and the build log as
-JSON; `WARNING` lines in the log are findings (a hand short of its goal, a prop over its form limit, a pattern that matches
-nothing). Solvers (secondary motion, grips, the pen) run outside Blender as `python -m <module> IN.npz OUT.npz` on the CLI's
-Python, those a stage has at once side by side (as many as the cores and the memory hold, the biggest first; the secondary
-motion's solves on the card all in one process, `python -m mkmmd.solvers.strands_gpu IN OUT IN OUT ...`, one run of
-`mkr-solve`), and are cached in `<project>/.mk/cache/` by a hash of their inputs and of their code. A stage that samples the
-scene on every frame (the gaze's targets, the shots' mounts and targets, the secondary motion's sources, the folds' bones,
-the cloth's motion key) evaluates only what it reads and what that depends on (`mkmmd.blender.scope`: parents, constraint
-and driver targets, the objects modifiers name), every other object left out of the view layer's evaluation for the pass
-and put back after: on a set dressed with a thousand animated props a frame change went from 13 to 4 ms, the samples the
-same.
+`mk build` assembles the scene from `mk.toml` and saves it beside `[project] blend`, a name that only says where: for
+`build/film.blend` the scene is the folder `build/film.scene/` and its bake `build/film.bake/`. `mk check`, `mk q`, `mk grip`,
+`mk look` and `mk render` read them. `--out` saves elsewhere, `--until STAGE` stops after a stage (then clips, saves and
+bakes), `--skip STAGE` leaves one out. It prints the per-stage report and the build log as JSON; `WARNING` lines in the log are
+findings (a hand short of its goal, a prop over its form limit, a pattern that matches nothing).
 
-**Two backends.** The stages run either in Blender or in mk's own process on the native backend, with no Blender
-([native_build.md](native_build.md)): `mk build --native` builds natively (a stage the native side refuses fails the
-build), `--blender` in Blender; without either the build follows `build` in the user config
-([Configuration](#configuration): `blender` by default; `auto` is native unless a stage's `native_refuses` answers from
-the tables, which `mk build` reports in one line before building in Blender). A native build saves a scene file,
-`<[project] blend minus .blend>.scene/`, instead of the
-.blend, takes sets, props, cast models, motions and type from the part cache (`<project>/.mk/cache/parts/`, or
-`$MK_PARTS`; one Blender makes what is missing), and writes the same bake folder. `mk check`, `mk q` and `mk build
---bake` read whichever of the two the last build saved (`mkmmd.native.build.last_build`). The bake of either backend
-is written by the native assembler and `mkr-rig bake` (`--baker native`, the default); `--baker blender` keeps
-Blender's own frame walk, the reference, which a scene the native bake refuses falls back to. No `mk.toml` key
-selects the backend: it is the CLI's.
+The sets, props and models of a project are made side by side on every core while the first stages run. Solves (secondary
+motion, grips, straps, cloth, the pen) are kept in `<project>/.mk/cache/` by a hash of their inputs and of the solver, so a
+change solves again only what it reaches.
 
-A build with nothing changed is not run again: a build that succeeds leaves a stamp in `<project>/.mk/cache/build/`
-(`mkmmd/core/buildstamp.py`) and the next `mk build` of the same `.blend` answers its report (with `unchanged`) without
-starting Blender when all of it holds: the job is the same (the hash of the project as the Blender side gets it but its
-mk.toml tables, the stages and paths asked for, the configuration, the Blender binary's size and mtime, the solvers'
-Python); every top-level table of mk.toml (resolved with its includes and looks) that the build looked at is the same
-(the build's `ctx.data` notes each table a stage reads, present or not, and a read of the whole of it, an iteration or a
-copy, notes them all: `buildstamp.Tables`); what the build took from the cut's plan is the same (the frames each shot
-lends to transitions, inserts and collages, the points the layers ask for, or the plan's error: `buildstamp.cut`, made
-again from today's mk.toml; the shots and the bake read the plan only through `Ctx.cut_plan`); every file the build read
-is as it was (each by its size and mtime, or else the same content: what its Python opened for reading, noted by an
-audit hook (`mkmmd/blender/build/reads.py`), and what the scene points at on disk: images, fonts, libraries and what was
-appended from them, sounds, clips, caches, volumes); the code of every module it ran (the library's, mmd_tools', the
-solvers') is the same; every folder it listed holds the same names; and the files it made (the .blend and the .bake,
-.wear and .cloth folders beside it) are untouched. So a change to a table no stage reads (`[[fx]]` but for its frames and
-points, `[post]`, `[[check]]`) builds nothing: the answer's report carries the shots stage's `_cut_effects` of today's
-plan. The project's cache, what the build wrote itself, the job folders, Blender's own folder, /proc, /sys, /dev and /run
-are no inputs. `--force` builds anyway; `--bake` always bakes. A solve whose result was kept under the keys before
-`solver_code` (they hashed every file of `mkmmd/solvers`, up to commit 88c91e3) is taken from there when the solver's
-code is the same as at that commit, so the change of keys solves nothing again (`build/__init__.py`: `_adopt`; it reads
-that commit's files with git).
+A build is the same to the last bit every time, which is what the cached solves and the frames kept by `mk render` rest on.
 
-A change to some shots' cameras alone is made on the scene the last build saved instead of building it again
-(`mkmmd/blender/build/recamera.py`, the `build_camera` op). The stamp notes which stages read each table
-(`buildstamp.Tables.by`), and the shots stage keeps beside it what it read of the scene: every target's world point
-and every mount's matrix, on every frame of the scene (`shots.Sampler`; the frames no shot read them on are read after
-the cameras are made, so a camera whose frames move finds them too). When the stamp holds for everything but
-`[[shot]]` entries that differ only in what makes their cameras (`from`, `to`, `mount`, `at`, `look`, `lens`, `roll`,
-`lag`, `shake`, `keys`, `frame`, `shift`, `dof`, `follow`, in the shot or an output's table:
-`mkmmd.core.shotspec.CAMERA`), `mk build` opens the saved scene and makes those shots' cameras again from what the
-stage read, not from the scene (the stages after shots move what the cameras read: stepped holds the cast on twos, the
-sim keys the hair); the markers, the shot table and the scene camera as the stage makes them. Their clip ranges are
-searched again on their frames with only the objects that can come into their view evaluated ([Clip
-ranges](#clip-ranges)), their rows of the bake written as its loop writes them (where each is, its lens, shift and
-clip range, the lit section's depth of field, on every frame) with bake.json's cut and shot table, into a copy of the
-bake that then takes its place, and the scene is saved before the build answers (the saved scene of Stars Calling, 600
-MB, in about 2 s): nothing that reads the scene sees one older than its bake. Scene and bake are what a build of the
-same mk.toml makes, to the bit (`tests/test_build_camera.py`: every file of the bake but mmd_tools' per-run node names
-in bake.json, every camera's keys, the markers). It builds whole instead when another table changed too, a stage
-other than shots read `[[shot]]` (the text stage's lyric zones read the cut), the cut's plan gives transitions, inserts
-or points other frames, a camera reads a target or mount the stage never read, a stage after shots changed one of
-those cameras (a `[[key]]` on it), or something else reads a shot camera: a target aimed at the camera (a light's
-`look = "camera"`), an object riding one or pointing at one (a constraint, a modifier), a driver or a node that reads
-one or the scene's camera, a layer's point or a ring's centre whose expression may read one (`buildstamp.camera_free`),
-screen type or type placed per shot.
+**What stands from the last build.** A build notes in `<project>/.mk/cache/` which tables of `mk.toml` each stage read, which
+files, and what of the cut's plan.
 
-A change to a look alone is made on the saved scene too (`mkmmd/blender/build/relook.py`, the `build_look` op): when
-the stamp holds for everything but `[vector]` (its tones, colours, material rules: `match`, `group`, `nearer`, ...),
-`[[medium]]` and `[[shot]]` entries that differ only in a look's keys (`style`, `colors`, `tones`, `materials`,
-`lines`, `sketch`, `cutout`, `hide`, `keep`, `accent`, `tint`, `knockout`, `grow`, `samples`, `reflection`:
-`mkmmd.core.shotspec.LOOK`), each read by the shots stage alone, and the cut's plan gives the same, `mk build` opens the
-saved scene and normalises every shot's and window's look again from today's tables (`shots.relook`, every camera
-kept; a model's rules, `asset`, take the materials the build's shots stage found on that model's meshes, kept in the
-stamp, as the stages after shots may add others), checks their patterns on the scene, writes bake.json's shot table,
-windows and the screen pass's samples per look in its place, and saves the scene (`mk look` draws from the scene's
-shot table, and a later camera change keeps the looks the scene holds: the bake alone would leave it stale). Nothing
-else of the bake follows from a look: a vector look's material ids, groups and `nearer` are made at render time from
-the shot table. It builds whole instead when another table changed too, the project breathes (its probe normalises
-the looks in the other palette), a silhouette's `tint` layers follow other properties than the bake holds (the bake's
-loop reads their values on every frame), or a reflection names an object no look of the built scene had (whether it
-was a mesh when the shots stage ran cannot be told on the finished scene). `tests/test_build_look.py`: a rule's
-`nearer`, a key of every shot's `cutout`, a tone's colour, each the bytes of a whole build.
+- Nothing it read has changed: the last report is answered at once, with `unchanged`. A change to a table no stage reads
+  (`[[fx]]` but for its frames and points, `[post]`, `[render]`, `[[check]]`) builds nothing.
+- Only shots' cameras changed (`from`, `to`, `mount`, `at`, `look`, `lens`, `roll`, `lag`, `shake`, `keys`, `frame`, `shift`,
+  `dof`, `follow`), and nothing else reads those cameras: they are made again on the saved scene, their clip ranges searched on
+  their own frames, and their rows of the bake written.
+- Only looks changed (`[vector]`, `[[medium]]`, a shot's `style`, `colors`, `tones`, `materials`, `lines`, `sketch`, `cutout`,
+  `hide`, `keep`, `accent`, `tint`, `knockout`, `grow`, `samples`, `reflection`): every look is read again and the bake's
+  records of them written.
+- Anything else: every stage runs, with the cached solves and parts.
 
-`mk build --native` with its stamp on (the default) takes both paths by the same rule (`buildstamp.camera_change`,
-`buildstamp.look_change`), on what the native stamp keeps of the last native build (the tables each stage read, but
-those read only through the cut's plan; what the shots stage read; what reads a shot camera; the cast's materials), and
-every other read of every stage must be as it was: it starts from that build's state after `save`, makes the cameras
-(then clip and save as a build does, and of the bake only those cameras' rows, their clip search on their own frames
-and bake.json's cut and shot table, as Blender's path writes them: `mkmmd/native/camerabake.py`; the whole bake when
-the last one kept no walk inputs or its shot cameras differ) or the looks (then bake.json's records of them and the
-save) again, and the scene file and bake are a whole native build's to the bit (`mkmmd/native/shortpath.py`,
-`tests/test_native_stamps_short.py`, `tests/test_native_bake.py`, `--verify-stamps`). The native bake reads the tables only for the cut's points,
-through the same marker as the cut's plan.
-
-A change to one cast member's tables alone builds every stage and bakes for what that member reaches
-(`mkmmd/blender/build/partial.py`). The stamp keeps a hash of each member's part of the member tables (`[pose.<m>]`,
-`[perform.<m>]`, `[sim.<m>]`, `[move.<m>]`, `[motion.<m>]`, `[folds.<m>]`, `[cloth.<m>]`, and each `[[stepped]]`
-entry with its `cast`: `buildstamp.members`); when the stamp holds for everything but those tables and every change in
-them is one `[[cast]]` member's (an entry of `[[stepped]]` keeps its place and its `cast`), `mk build` gives the build
-that member's name (`buildstamp.member`; a change it cannot put to one member is a whole build). Every bake keeps a
-frames record in the project's cache (`.mk/cache/bake_frames/`): what its frame loop read of each object on every frame
-(matrices, visibility, shape-key values, the attributes materials read off an object, lights, the layers' points), its
-clip search on each camera's frame (the least depth and the object it is of), where the search saw each object, and a
-fingerprint of everything each object's evaluation reads (its transform, parent, constraints, modifiers and the files
-a Mesh Cache reads, keys, drivers, NLA strips and their clocks, custom properties but mmd_tools' per-run `mmd_bind`
-names, its data's geometry, shape keys and keys). The rules of dependence: an object is live when it is the member's
-(her root and everything under it, her armature, meshes and arm goals), when its fingerprint is not the record's
-(whatever the build made otherwise: a yarn tied to her hand, a prop she holds, her marionette's strings, another
-member whose sim she collides with), or when it hangs on a live object (parented to it, a constraint, modifier,
-driver or curve aimed at it), followed through. The bake walks the frames with only the live objects, the cameras,
-their focus objects and the objects the layers' live points name evaluated, takes the other objects' readings from the
-record and their bones and frame-by-frame geometries from the last bake.bin and lit.bin, and runs everything after the
-loop as a whole bake does, on the whole scene: the capture, the glTF export, bake.bin and lit.bin, the self-check, and
-the frames the self-check and the bend fit read Blender's meshes on. A camera's clip search keeps the last least depth
-when it was of an object that is not live (the least of the kept one and of what is evaluated), takes what is
-evaluated when the last was of a live object and nothing evaluated is beyond it, and searches every other frame of it
-again on the whole scene. It bakes whole when it cannot be sure: a modifier that reads more than its pointers name or
-the frames before (physics, geometry nodes, particles), instancing, a driver on a data block of another kind, an
-animated material or world, screen type, point rings, a layer point whose expression reaches the scene otherwise than
-by object names, no record or one of another bake or code, an armature whose joints the last bake did not keep, or
-more than four fifths of the scene live. `tests/test_build_member.py`: a key of her pose, then her stepped window, each
-the bytes of a whole build; two members changed, a whole build.
-
-In such a build the stages run as a whole build runs them (every object, key and name made by the same code), but the
-other members' walks over the frames are not walked again (`mkmmd/blender/build/walkmemo.py`): the sim's sampling of
-each armature's bones and of each object it reads, perform's pass over a member's eyes and gaze targets, and each
-yarn's ends are kept in the project's cache (`.mk/cache/walks/`) under a hash of what they read, of the frames, of mk's
-code and of the fingerprints of every object the walk evaluates and what they hang on (as the bake's record takes
-them); a member build takes each walk whose hash it finds, so a member another reads (a collider on her, a yarn tied
-to her) has its readers' walks made again with her. Every build keeps its walks and removes the entries it did not use.
-Replaying her stages on the saved scene was not taken: removing her and appending her model again changes the
-collections' order, the materials' suffixes and data names, which the bake follows.
+The scene and the bake are those of a whole build in every case. A new `mk` builds once anew. `--force` builds whatever is
+noted; `--bake` bakes again.
 
 ### Stages
 
@@ -884,7 +729,7 @@ member or the camera cannot be used by a stage that runs before them):
 |---|---|---|---|
 | scene | `[scene]`, `[[output]]` | empty scene, fps, frame range including the pre-roll before `frame0`, default render size | [Scene](#scene) |
 | sets | `[[set]]` | library set builders with their paths, surfaces and lights | [Sets](#sets) |
-| props | `[[prop]]`, `[[scatter]]` | library props (`library:<name>`), card files, MMD accessory models; use points, colliders, `bounds`; placement rules and clutter with a per-prop report | [Props](#props), [Placement](#placement), [PMX props](#pmx-props) |
+| props | `[[prop]]`, `[[scatter]]` | library props (`library:<name>`), card files, MMD accessory models, glTF files, packed parts; use points, colliders, `bounds`; placement rules and clutter with a per-prop report | [Props](#props), [Placement](#placement), [PMX props](#pmx-props) |
 | vehicles | `[[vehicle]]` | a prop drives a set path's lane: position and heading per frame, roll and pitch, spinning wheels, a steering wheel that follows the curves | [Vehicles](#vehicles) |
 | cast | `[[cast]]` | models imported without Bullet, named, placed; morph sliders bound when the model has group, bone or material morphs | [Cast](#cast) |
 | pose | `[pose.<cast>]`, `[[move.<cast>]]`, `[[prop]] wear / attach / anchor_to` | the base pose: sit on a seat or stand, feet, spine, head, arm IK, finger presets, grips, drape, worn props; named moves on the clock | [Posing](#posing), [Moves](#moves), [Grips](#grips), [Playing a worn guitar](#playing-a-worn-guitar) |
@@ -896,16 +741,16 @@ member or the camera cannot be used by a stage that runs before them):
 | lights | `[[light]]`, `[look]` | lights in palette colours (mounted, aimed, keyed); view transform, contrast look, exposure | [Lights and the look](#lights-and-the-look) |
 | text | `[[text]]` | type on set and prop surfaces, lyric type, handwriting, screen type | [Text](#text) |
 | keys | `[[key]]` | keys on set, prop and object properties | [Keys](#keys) |
-| sim | `[sim.<cast>]` | secondary motion solved outside Blender and baked to keys | [Sim](#sim) |
+| sim | `[sim.<cast>]` | secondary motion, solved and baked to keys | [Sim](#sim) |
 | folds | `[folds.<cast>]` | the fold shapes a joint angle drives (rig.json `folds`), keyed from the final pose | [Folds](#folds) |
-| cloth | `[cloth.<cast>]` | garments' cloth copies (rig.json `cloth`) simulated with Blender's cloth, the garment's faces following it | [Cloth](#cloth) |
+| cloth | `[cloth.<cast>]` | garments' cloth copies (rig.json `cloth`) simulated, the garment's faces following them | [Cloth](#cloth) |
 | stepped | `[[stepped]]` | the cast on twos: each member's whole motion held 1 / fps s at a time over a window, the cameras on every frame | [Stepped motion](#stepped-motion) |
 | marionette | `[perform.<cast>] marionette` | a marionette's threads drawn from where the cross's anchors and her bones are on every frame, after everything that moves her (so they step with her); the bars held on her steps | [Marionette](#marionette) |
 | wire | `[[flight]]` | the flown props baked where their targets ended up (the lag, heading, bank and perches keyed on the root, every frame or on the prop's step grid) and a dragonfly's wire drawn from the hand to its belly, kept out of the target | [Flights](#flights) |
 | yarn | `[[yarn]]` | a thread of yarn between two figures, tied in a bow at one end and wound on a ball at the other: its sag, its snaps and the ball's jerk, the ball paying out as the ends part, keyed on its `step` grid from where the figures are after everything that moves them | [Yarn](#yarn) |
 | clip | | every shot camera starts at half the depth of the nearest geometry it sees, keyed on every frame (follows `--until` as `save` and `bake` do) | [Clip ranges](#clip-ranges) |
-| save | | the `.blend` | |
-| bake | | `<blend>.bake/`: the clip for the site's scene viewer and mk's own renderers, every frame's bones, morphs, objects, visibility and shot cameras (with their clip ranges), the meshes, what the glb cannot carry as Blender evaluates it on each frame, what the vector look needs (each object's record, the materials' viewport alpha and textures, the rings' centres, the studio light), the [[medium]] windows, and the lit scene mkr draws from: the view transform, world, lights, material node graphs, images and every mesh as Blender renders it, checked against Blender's ([The bake](#the-bake); `mk build --bake` bakes a saved scene again) | [The bake](#the-bake), [The site](#the-site-mk-site-mkmmdsite), [Rendering](#rendering) |
+| save | | the scene folder, `build/<name>.scene/` | |
+| bake | | `<blend>.bake/`: the clip for the site's scene viewer and mk's own renderers, every frame's bones, morphs, objects, visibility and shot cameras (with their clip ranges), the meshes, what changes its shape on each frame, what the vector look needs (each object's record, the materials' viewport alpha and textures, the rings' centres, the studio light), the [[medium]] windows, and the lit scene mkr draws from: the view transform, world, lights, material node graphs, images and every mesh ([The bake](#the-bake); `mk build --bake` bakes a saved scene again) | [The bake](#the-bake), [The site](#the-site-mk-site), [Rendering](#rendering) |
 
 The text stage runs after `lights` and before `keys`, so a `[[key]]` can toggle a text's `hide_render` or move it. A stage
 that has nothing to read for a cast member (no `[pose.rin]`, no `[perform.rin]`) leaves it alone, and a `[pose.x]`, `[perform.x]` or `[sim.x]` named after no cast member is ignored
@@ -913,89 +758,29 @@ without a word (see [Cast](#cast)).
 
 ### The bake
 
-The bake stage writes `<blend>.bake/` (version 5): `scene.glb`, `bake.json` and `bake.bin` (float32 values per frame) for the
-site's scene viewer and the vector look's renderer, and the `lit` section of bake.json with `lit.bin` (vertex attributes,
-triangles and shape-key deltas, little-endian), `view_lut.bin` (and a `view_lut_<i>.bin` per look of a `[[look.span]]`),
-and `images/` for mkr, mk's GPU renderer of the lit frames.
-`mkmmd/blender/build/bake.py` has the format of the first and `bake_lit.py` of the second. Positions and directions are in
-glTF's axes (+Y up); what node graphs read (Generated coordinates, attributes) stays in Blender's. While Blender's glTF
-exporter writes `scene.glb` a node socket's `links` come from a table made once per node tree (`bake.quick_links`):
-Blender's own property walks every link of the tree on each read and the exporter reads it at every step of its search
-behind each material socket, which was 93 of the 109 s a scene with a hundred procedural materials took to export (12 s
-with the table, the same file byte for byte). An object baked frame by frame for both bake.bin and the lit section has
-its evaluated mesh made once a frame and read by both (`bake_lit.Meshes`).
+The bake stage writes `<blend minus .blend>.bake/` (version 5): what the renderer and the site's scene viewer read, so neither
+opens the scene.
 
-- View: Blender's display transform for the scene's view settings (transform, look, exposure, gamma, curves, display), captured
-  by saving a float image of a 65³ grid of scene-linear values (2^-12.5 to 2^12.5 on a log2 scale) through them as a 16-bit
-  PNG with no dither and reading it back: the display-referred value before 8-bit quantisation (`zero` for black), and the
-  render's dither. Film filter and transparency, every render and EEVEE setting. A scene whose look, exposure or gamma
-  changes over the clip ([`[[look.span]]`](#lights-and-the-look)) keeps `[look]`'s as the record's own (`view_lut.bin`, the
-  look of every frame outside the spans) and adds `spans`: `{frames = [first, last], lut = {file, n, lo, hi}, zero, floor,
-  look, exposure, gamma}` per longest run of frames seen through another look, each distinct look captured once
-  (`view_lut_<i>.bin`) as the view settings are on the first frame it shows on; mkr resolves each frame through its own.
-  Without such a change the record is what it always was, no `spans` key.
-- World, materials and node groups: every node of their trees with every value of the node (colour ramps with a 257-sample
-  table, curve mappings sampled where Blender builds its tables), its sockets, the links and what a muted node passes through;
-  node groups once each with their interface. Images as files: absolute paths, packed and generated ones written into
-  `images/`, and one Blender cannot load marked `missing` (Blender draws it magenta).
-- On every frame: each light (position, direction, colour, energy, size, spot cone, whether it shows), each shot camera's
-  depth of field, every node value that is keyed or driven (the mmd_bind inputs mmd_tools drives with a material morph), and
-  per mesh what its materials' Attribute nodes of type Object, Instancer or View Layer read off its object (`object_attrs`:
-  a custom property, else an RNA path, of the object, else of its data, as Blender looks it up; a ringing string's swing, the
-  ink's clock), which mkr fills into each draw's own parameters.
-- Meshes: every mesh the clip shows, as Blender renders it, its vertices split where Blender's corner data differs, with what
-  its materials read (UV maps, colour attributes, named attributes, tangents, Generated coordinates), its triangles grouped by
-  material slot, and its world matrix, visibility and shape-key values on every frame (a key that stays 0 over the clip is
-  left out). A mesh is `static`, `skinned` (one armature modifier: up to 8 bones a vertex, weighted as the modifier normalises
-  them, on the joints the bake already has) or `by_frame`: anything else Blender evaluates (other modifiers, curves, text,
-  metaballs, mmd_tools' SDEF, preserve volume, absolute shape keys) as its evaluated mesh in its own space, with its world
-  matrix, on every frame it shows: an unchanged geometry or array is not stored again (a sign's type riding a car, 38 000
-  vertices, is stored once and moves with its matrix), up to 256 MB an object, evaluated with the render's modifier settings
-  (shown as in renders, Subdivision Surface and Multires at their render levels, curves and metaballs at their render
-  resolution: the scene is put back after the bake; the report's `lit.render_settings` lists what that changed, and the
-  version-4 `by_frame` geometry of those objects is evaluated the same way). Instances (geometry nodes' object instances,
-  collection instances, particles) are meshes of their own that share their source's vertices. A mesh that bends (skinned or
-  shape-keyed) carries its corner fans, so a renderer rebuilds its normals on the deformed mesh as Blender does, custom
-  normals included; the bake picks each fan's reference edge against Blender's own deformed normals on a few frames (turning
-  the rest normals with the joints instead misses Blender's by 14 to 23° on 1 % of an MMD model's corners), and keeps the
-  edge the bake before it picked while that is within 0.1° a frame of the best (`mkmmd.core.bend.KEEP`): many fans have two
-  edges about as good, and which wins by a hair follows the frames it is fitted on, so without that any change of the
-  motion moved a few hundred fans to another edge and, with them, every frame's normals.
-- Every lit mesh names its look record (`record`: the object's own entry in bake.json's `objects`, an instance its
-  instancer's), and `lit.records` holds the records of those no look sorts (screen type, objects drawn for one output only),
-  so the figure, bare and keep patterns resolve from the bake alone.
-- What Blender renders that the bake cannot hold (a volume, hair, a point cloud, a mesh over its cap, instances of a deforming
-  object) is listed in `left_out` with the frames it shows on, so `mk render` leaves those frames to Blender.
-- Screen type (`lit.screen`): every word of it on the frames it shows (`show` [on, off) frames, `aspect` its output,
-  `knockout`, `negative`: a negative word is drawn alone into `negative/<frame>.png` before the rest goes into `screen/<frame>.png`,
-  and the PNG writer puts the first file on disk before the second), the screen layer's orthographic camera per output (one frame height tall, at z = 10 looking down, +Y up,
-  in glTF's axes), its pass (EEVEE, film transparent, lights off, black world, no motion blur or dither, the shot look's
-  samples or 16), its view transform (Standard, no look) captured as a LUT like the scene's, and its file format
-  (straight RGBA, 8 bits). A word is held as fitted geometry (`mkmmd/core/fitgeo.py`, numpy, tested; mkr decodes it in
-  `mkr/mkr/src/screen_geo.rs`): the prototype shapes of its islands (a letter, each outline copy of it, its parts), and
-  per frame one map of the whole word or a map per island (affine; with quadratic terms for letters that wobble before
-  the word bends round a ring; projective for a tilt seen in perspective) and the islands' attribute values, every map
-  measured as decoded against Blender's evaluation (1e-5 frame heights, normals within 1.1 degrees); a frame no map
-  holds starts a new geometry. Crimson and Clover's 297 words, 21.8 GB as meshes of every frame, fit in a few tens of
-  MB. The layer may add 512 MB to lit.bin in all: what is not baked when that runs out is listed in `lit.screen.left_out`
-  with its output and frames, and those frames' screen layers are Blender's. The self-check decodes every word on the
-  first, middle and last frame of its window from the files and measures it against Blender's drawing (`check.screen`).
-- Points (`lit.points`): every world point the cut's layers ask for (a transition's or insert's anchor, an effect's
-  centre: `point` items of mkmmd.core.transition.demands), evaluated on the frames that ask for it as `mk render` evaluates
-  it (the `mk q` namespace; NaN elsewhere, a failure kept with its frames) with the shot per run of frames. The point layer
-  file is `{"p": [x, 1 - y], "depth": z, "m": hypot((qx - x) w / h, qy - y)}`, (x, y, z) the point through the shot
-  camera of the output (0..1 from the bottom left, z its depth), (qx, qy) the point one metre along the camera's own +Y
-  axis seen the same way, w and h the output's size (a fisheye's: mkmmd.core.fisheye, which mkr leaves to Blender).
-- Self-check: the bake rebuilds every static and skinned mesh from lit.bin and bake.bin alone on the export frame, the middle
-  frame and the last, and measures it against Blender's evaluated mesh. The report's `lit` has the worst distance per mesh
-  (`check_mm`; over 0.1 mm is a WARNING), bake.json's `lit.check` the normals' worst, 99th and 99.9th-percentile angle too.
-- What is held a row a frame (`per_frame`): every array of bake.bin that has one row for each frame of the clip, as
-  `[float offset, floats a row]`, or `[float offset, floats a row, scope]` where only some frames read it: `camera:NAME` (a
-  camera's own rows: the frames seen through it), `armature:NAME` (its joints: the frames that show a mesh it bends),
-  `mesh:NAME` (a mesh's matrix, shape-key values and object attributes: the frames that show it). The marks are made where
-  the bake writes each array (`put(arr, per_frame=True, scope=...)`); what is not marked counts as part of every frame.
-  `mk render` keys mkr's frames on them to keep the ones a rebuild left as they were ([Rendering](#rendering):
-  `mkmmd/render/reuse.py`).
+| File | Holds |
+|---|---|
+| `bake.json` | the records: cut, cameras, objects, materials with their node graphs, lights, world, images, looks |
+| `bake.bin` | float32 values per frame: bones, morphs, matrices, visibility, cameras with their clip ranges |
+| `lit.bin` | the meshes as they are drawn: vertex attributes, triangles, shape-key deltas; those that change by frame, on every frame |
+| `view_lut.bin` | the view transform as a table; `view_lut_<i>.bin` for each look of a `[[look.span]]` |
+| `scene.glb` | the same meshes for the site, made when the site asks for them |
+| `images/` | pictures the build painted; a file's own stays where it is and is named by its path |
+
+Positions and directions are in glTF's axes (+Y up); what node graphs read (Generated coordinates, attributes) stays Z up.
+
+- The view: transform, look, exposure and gamma as a 65³ grid of scene-linear values (2^-12.5 to 2^12.5 on a log2 scale). With
+  [`[[look.span]]`](#lights-and-the-look) the record is `[look]`'s and `spans` name the frames seen through another.
+- The world, materials and node groups: every node with its values, sockets and links. A texture that is not there or cannot be
+  read is drawn magenta and named in the build's report (`textures_missing`, `textures_unread`).
+- On every frame: each light, each shot camera's depth of field, every keyed or driven node value, and what materials read off
+  an object (a ringing string's swing, the ink's clock).
+- Meshes: `static`, `skinned` (up to 8 bones a vertex, its shape keys as deltas, a key that stays 0 left out) or by frame
+  (cloth, straps, ribbons, screen type: its vertices on every frame it shows).
+- The bend fit: the normals of a mesh that bends follow the bend, fitted per vertex on frames of the clip.
 
 ### Targets
 
@@ -1007,7 +792,7 @@ a target that rides a moving prop or a posed bone moves with it.
 | `[x, y, z]` | a world point |
 | `{prop = "car", point = [..]}` | a point in a prop's local frame (follows the prop) |
 | `{cast = "rin", point = [..]}` | a point in a cast member's own frame: its model root, at `[[cast]] at` and turned by `yaw`; x its left, y behind it, z up. A pose, a gaze or a camera written this way keeps working when the character is moved to another place in the world (a hand's `dir` and `palm` stay world directions) |
-| `{cast = "rin", bone = "head", point = [..]}` | the same point given where it is at rest, riding that bone (semantic, Blender or PMX name): carried by the bone's move from its rest pose, so a close-up camera in front of her eye stays in front of it however she dances |
+| `{cast = "rin", bone = "head", point = [..]}` | the same point given where it is at rest, riding that bone (semantic, scene or PMX name): carried by the bone's move from its rest pose, so a close-up camera in front of her eye stays in front of it however she dances |
 | `{path = "road:road", s = 640, offset = -6.0, z = 1.2}` | a point beside a set's path: arc length `s` (m), `offset` (m left of the centre line, or a lane name such as `"fwd1"`), `z` above the road |
 | `"car:road"` | a prop use point by name (the first match in the order look, rest, grip, sit, anchor, surface, pose); a use point that rides an object follows it |
 | `"cast:rin"`, `"cast:rin.head"` | another character's eyes, or one of their bones (a semantic name) |
@@ -1020,7 +805,7 @@ A `[[shot]] at` takes a list or a dict target only (no strings); a list of three
 `[scene]` (all optional) sets the frame range: `start` (default `max(1, frame0 - 3 * fps)`: three seconds of pre-roll), `end`
 (default the clip's last frame, `frame0 + round(duration * fps) - 1`) and `settle_frames` (24: the character eases from its rest
 pose into the base pose over these pre-roll frames, the hair settles in the same time). The stage clears the scene, sets fps and
-the frame range, takes the render size from the first `[[output]]`, selects EEVEE Next and metric units and removes timeline
+the frame range, takes the render size from the first `[[output]]`, selects metric units and removes timeline
 markers. The scene's custom property `mk_frame0` is the frame of clip second 0: library props whose drivers run on the song's
 clock (`heart`) and that key events at clip seconds (`meteor`, `airplane`) read it.
 
@@ -1035,8 +820,8 @@ Colours are palette slot names or `#hex` (and `"slot:slot:t"` mixes two); builde
 | `kind` | What it is |
 |---|---|
 | `test_road` | a flat two-lane S-curve on a ground plane, for vehicle and camera tests: `length` (600 m), `lane_width` (3.6), `curve` (the lateral swing of the S, 40 m); path `road` with lanes `R1` (with the path) and `L1` |
-| `night_sky` | the scene's world: a gradient dome, a city glow, thin lit clouds, stars, the moon with its halo and an optional moonlight, EEVEE ray tracing; nothing spatial (the sky is in world angles, `at` and `yaw` do not turn it) |
-| `photo_world` | the scene's world made of ONE photo projected round the scene in world directions, so any camera (a Cycles fisheye too) sees it bent as through its lens, it lights the cast and glossy things reflect it; nothing spatial (`at` and `yaw` do not turn it) |
+| `night_sky` | the scene's world: a gradient dome, a city glow, thin lit clouds, stars, the moon with its halo and an optional moonlight, ray tracing; nothing spatial (the sky is in world angles, `at` and `yaw` do not turn it) |
+| `photo_world` | the scene's world made of ONE photo projected round the scene in world directions, so any camera sees it bent as through its lens, it lights the cast and glossy things reflect it; nothing spatial (`at` and `yaw` do not turn it) |
 | `highway` | a divided night highway along a centre line, built to scale (3 km and more) from a few merged meshes: lanes as card paths, lamps with baked spill, gantries and billboards as `use.surface`, tunnels, trees, wet asphalt |
 | `skyline` | a distant night city (an arc or a band of buildings with shader-lit windows, glow, beacons) around the set root |
 | `hills` | layered ridges on the horizon: curtains round `center` (x, y) at each layer's `distance`, rolling ridge lines up to `height` (`seed`, `rough` 0..1), an `arc` = [from, to] degrees (azimuth from +X toward +Y) that can leave a city's direction open; flat colours (`color`, "base") pulled toward the horizon haze by `haze` (rising with distance), so they read as silhouettes whatever lights the scene |
@@ -1053,8 +838,7 @@ strength 1.0, haze 0.1}` or `false`); `clouds` (`{cover 0.4, softness 0.5, opaci
 `eevee` (`{raytracing true, trace_scale 1, quality 0.5, probe 2048}` or `false` to leave the renderer settings alone). Card:
 `use.look` `moon` and `glow`.
 
-**`photo_world`** keys (the maths is `mkmmd/core/photoworld.py`, tested; the world's nodes follow it step by step, checked by
-rendering a numbered grid in Cycles, EEVEE and a Cycles fisheye, about one level in 255 from the prediction): `image` (required:
+**`photo_world`** keys : `image` (required:
 the photo, a file, project-relative, absolute or `~/...`, or the slug of a registry entry whose path is an image: jpg, jpeg, png,
 webp, exr or hdr; a missing file or one that is not an image is an error; its alpha, if it has one, lets `fill` through), `toward`
 (`[0, 1, 0]`: behind a cast member who faces -y, what a camera in front of her sees; the world direction of the photo's centre),
@@ -1067,10 +851,10 @@ casts on the cast and what glossy things and puddles reflect; daylight on the ca
 the photo) and `saturation` (1). A ray at the angle θ from `toward` and the azimuth φ about it shows the photo at the true angle
 α = θ · fov / spread, at tan(α) / tan(fov / 2) · (cos φ, sin φ) half long sides from its centre, aspect-correct, sampled smoothly
 (Smart: cubic when magnified): `spread = fov` is the perspective of the camera that took it, a larger one stretches the photo
-angularly and uniformly about its centre, so a modest photo fills a fisheye's 180 degrees and its straight lines still bend as
+angularly and uniformly about its centre, so a modest photo fills 180 degrees and its straight lines still bend as
 through a lens; where α reaches 90 degrees or the point falls outside the photo, the world is `fill`. The rest of the sphere is
 `fill` too and lights the cast as such: a sky colour there is a soft fill from behind the camera, near black none. Under AgX the
-photo's whites roll off and its colours soften; `[look] view = "Standard"` shows it as shot. EEVEE: the world probe is 2048 px and
+photo's whites roll off and its colours soften; `[look] view = "Standard"` shows it as shot. The world probe is 2048 px and
 its sun extraction is off. Card: `use.look` `centre` (100 km out along `toward`). `mk assets credits` counts the photo (see
 [Asset registry](#asset-registry)).
 
@@ -1080,7 +864,7 @@ its sun extraction is off. Card: `use.look` `centre` (100 km out along `toward`)
 |---|---|
 | Centre line | `points` (control points of a Catmull-Rom spline) or a gently winding road from `seed` (0), `length` (2000), `turn_deg` (12), `leg` (250), `z` (0) |
 | Cross-section | `lanes` (2, with the path), `oncoming` (= lanes; 0 = one-way), `lane_width` (3.6), `shoulder` (2.5), `inner_shoulder` (0.9), `divided` (true), `median` (3.0), `drive` ("right" or "left"), `dash` ([3.0, 12.0]: paint, period). Lanes are named `fwd1..` (with the path) and `opp1..`, 1 being next to the median |
-| Roadside | `drop` (0.6), `guardrails` (true), `barrier` (true), `ds` (3: station spacing), `trees` (`{density 9 per 100 m per side, seed, near 11, far 70, height [6, 14], pine 0.6}` or `false`); `studs` (`true` or `{spacing 12, size 0.11, strength 2.4}`: retroreflective studs on the lane lines, white, and on the median-side edges, gold); `overpasses` (`[{s, clearance 5.5, width 11, deck 1.0, overhang 14, parapet 1.0, lamp 450, name}]`: road bridges with gold strip lights along both fascias and a real warm lamp under the deck over each carriageway; lamp poles near a deck are dropped); `signs` (`[{s, side "right", size [3.4, 1.8], height 2.2, offset, name}]`: boards on two posts, each a `use.surface` `<name>_panel`); `markers` (`true` or `{every 160, first 40, side "right"}`: mile-marker plates); `pylons` (`true` or `{side "left", offset 60, spacing 200, first 40, height 34, light 40}`: a power line, lattice towers with three sagging cables and a blinking red light on each); `masts` (`[{s, offset -120, height 95, lights 4, light 60, name}]`: radio masts with blinking red lights). Built by `mkmmd/blender/library/sets/roadside.py` |
+| Roadside | `drop` (0.6), `guardrails` (true), `barrier` (true), `ds` (3: station spacing), `trees` (`{density 9 per 100 m per side, seed, near 11, far 70, height [6, 14], pine 0.6}` or `false`); `studs` (`true` or `{spacing 12, size 0.11, strength 2.4}`: retroreflective studs on the lane lines, white, and on the median-side edges, gold); `overpasses` (`[{s, clearance 5.5, width 11, deck 1.0, overhang 14, parapet 1.0, lamp 450, name}]`: road bridges with gold strip lights along both fascias and a real warm lamp under the deck over each carriageway; lamp poles near a deck are dropped); `signs` (`[{s, side "right", size [3.4, 1.8], height 2.2, offset, name}]`: boards on two posts, each a `use.surface` `<name>_panel`); `markers` (`true` or `{every 160, first 40, side "right"}`: mile-marker plates); `pylons` (`true` or `{side "left", offset 60, spacing 200, first 40, height 34, light 40}`: a power line, lattice towers with three sagging cables and a blinking red light on each); `masts` (`[{s, offset -120, height 95, lights 4, light 60, name}]`: radio masts with blinking red lights). Built by `roadside` |
 | Lamps | `lamps` (`{spacing 40, first 20, height 9, arm 3.2, layout "auto" / "outer" / "left" / "right" / "stagger", power 5000, strength 1500, halo 4, halo_strength 2, haze 10, haze_strength 0.035, core 0.42, core_strength 40, soft 1.1, soft_strength 7}` or `false`) |
 | Real lights | `lights` (`{every 4, range [s0, s1], max 16, power, reach 90, shadow false, specular 0.5}`): every n-th lamp gets a real spot, the others are lit by baked light (`spill` vertex attribute) |
 | Signs | `gantries` (`[{s, panels 2, panel [4.2, 2.4], clearance 5.6, span "forward" or "full", name}]`), `billboards` (`[{s, side, offset, size [12, 5], height 6, angle 12, name}]`); each panel is an object `<set>_<name>_panel<j>` and a card `use.surface` (`gantry1_panel1`, `billboard1_panel`) |
@@ -1099,10 +883,7 @@ strength 1.5}`: relative weights of the lit colours), `aviation` (12 red lights)
 
 **`cafe_room`** keys (all optional): `frame0` and `duration` (default the project's), `ticks` (clip seconds at which a rain splat lands
 on the glass; default every 1.5 s) or `timeline` (a file whose `ticks` or `tempo.ticks` are read, else its `beats`, the only tempo marks
-`mk timeline analyze` writes: a splat on every beat), `seed` (4242), `pendant` ([x, y], default [0, -0.48]), `render` (true: configure EEVEE Next and AgX
-"Base Contrast"), `rain` and `lightning` (true), `glass` (`"refract"`: from the room the pane is refracting glass, which mkr does not
-draw, so it leaves the scene to Blender; `"clear"`: alpha-transparent from both sides, the street seen straight through beaded
-drops and fog, which mkr draws), `colors` (role to slot or `#hex`: `plaster`, `wainscot`, `window_paint`, `oak`,
+`mk timeline analyze` writes: a splat on every beat), `seed` (4242), `pendant` ([x, y], default [0, -0.48]), `render` (true: set ray tracing and AgX "Base Contrast"), `rain` and `lightning` (true), `glass` (give `"clear"`: alpha-transparent from both sides, the street seen straight through beaded drops and fog; `"refract"`, refracting glass, is not drawn and is refused), `colors` (role to slot or `#hex`: `plaster`, `wainscot`, `window_paint`, `oak`,
 `oak_dark`, `cream`, `fog_tint`, ...). Room frame: a character sits at the origin facing -Y, +X is her left, the window wall is
 x = -0.80, the wall behind her y = 1.05; the big window spans y -1.75..0.65, z 0.82..2.85 and a small round table is expected at
 (0, -0.48). Animatable custom properties on the set root (key them with `[[key]]`; the initial values are also spec keys):
@@ -1111,8 +892,7 @@ x = -0.80, the wall behind her y = 1.05; the big window spans y -1.75..0.65, z 0
 (seconds since clip start, driven by the frame). `night` (0..1) is the hour: at 1 the street is dark and blue with half
 its windows lit (one in four by day), the daylight through the window, the room's fills and the sky's ambient are nearly
 out, and the pendant lights the table instead of the room: its all-round light a fifth, a cone straight down (the lamp's
-pool: the table, whoever sits at it and a round of floor) and a little of it back up off the table top onto her face
-(EEVEE bounces none), so the walls fall dark. What colours them then is the project's: `[[light]]`s for neon at the
+pool: the table, whoever sits at it and a round of floor) and a little of it back up off the table top onto her face, so the walls fall dark. What colours them then is the project's: `[[light]]`s for neon at the
 window, `[look] exposure` and `contrast`; a strike (`flash`) lights the night too. At 0 the set draws as it did.
 Card: `use.look` `window`, `street`, `pendant`, `sky`; `use.surface` the 16 panes (`pane_r1c3`, ...) and `back_wall`.
 
@@ -1129,8 +909,7 @@ the room, the window wall is y = +1.6, the door wall x = +1.8, the bed's wall x 
 out of). The architecture is tagged `mk_form_exempt`. `mk look` orbit views clip at 100 m and cut the city away: look through a `[[shot]]` camera or
 `--cam`.
 
-**`paper_theatre`** keys (all optional; the layout and the motion are `mkmmd/core/paper_theatre.py`, tested, the meshes
-`paper_theatre_parts.py`): `arrive` (clip seconds; absent: everything is there from the start): the proscenium, its valance
+**`paper_theatre`** keys (all optional): `arrive` (clip seconds; absent: everything is there from the start): the proscenium, its valance
 and the curtains, hidden before, fall in from the opening's height in 0.3 s onto the stage; the frame hops, rocks and flexes
 as card does and the curtains swing and billow (a shape key `flex` on the proscenium and on each curtain), settled within
 about a second; 0.12 s after the drop starts the hanging pieces
@@ -1170,8 +949,7 @@ her and a 3/4 view from 2 m out sees their curve, not what is beyond. Card:
 `object` the piece), a floor collider, no lights, and `theatre` (when the frame lands and settles, each piece's drop, thread
 length and period).
 
-**`paper_theatre`'s pond and machinery** (keys all optional and off by default: a theatre without them is built as above;
-the layout and the motion are `mkmmd/core/paper_theatre_pond.py`, tested, the flipbooks' shapes `paper_theatre_parts.py`).
+**`paper_theatre`'s pond and machinery** (keys all optional and off by default: a theatre without them is built as above).
 All of it is construction paper and card worked by hand, held on the set's `step` grid; whatever lands on a moment is
 there on the step held on that moment's frame (up to 1 / `step` s early, which is ON it in a picture that changes `step`
 times a second), and what travels sets off early. What changes shape (a day half sliding round the backdrop's bends, a
@@ -1247,8 +1025,7 @@ themselves (frame0 + round(t x fps)); outside them the floor gives way to `_cove
 straight over her sees water, pads, buds and ripples alone. The lilies are buds again from `day`, and the tab back up.
 
 **`paper_theatre`'s café** (`cafe = true` or `{hole, slap}`; off by default: a theatre without it is built as above, and it
-is refused beside the pond's keys; the layout and the motion are `mkmmd/core/paper_theatre_cafe.py`, tested, the meshes
-`paper_theatre_parts.py`). The theatre dressed as a small café of construction paper and card round her chair (the chair
+is refused beside the pond's keys). The theatre dressed as a small café of construction paper and card round her chair (the chair
 and the table are props: `paper_cafe_chair`, `paper_cafe_table`); the hills, the grass, the sun and the hanging pieces
 are gone. A flat of card stands across the stage 0.92 m behind her (`wall` over a `wall_low` dado and its rail) with a tall
 window right behind her head (1.16 m wide, from 0.36 m up to an arched head at 2.26 m, a card frame and a sill in
@@ -1298,8 +1075,7 @@ open the hole is) and `_slap` (the strip: its origin is its middle on the border
 `cup3`, `flap`.
 
 **`paper_theatre`'s café stage and house** (`cafe.stage = true` or `{table, cards, card_height, bob, look_up, stars,
-mic}`; off by default: a café without it is built as above; the layout and the motion are
-`mkmmd/core/paper_theatre_stage.py`, tested). The café grown into a café with a stage and a house in front of the
+mic}`; off by default: a café without it is built as above). The café grown into a café with a stage and a house in front of the
 proscenium (the set's frame as the theatre's: she stands at the origin facing -Y on the stage floor, z = 0). The
 stage: the floor on a riser 0.35 m high, its front (the base with its pelmet) and its sides the proscenium's card down
 to the house's floor (z = -0.35); a spike mark of crossed tape where the mic stands (`mic`, [-0.36, -0.3]: before her,
@@ -1361,7 +1137,7 @@ pictures, the times).
 
 **`paper_theatre`'s coffee house** (`cafe.coffee = true` or `{table, tables, bulbs, raise, sway, lower}`; off by default: a
 café without it is built as above; it is refused beside `cafe.stage`, `cafe.hole` or `cafe.slap`, having no sky over the
-room; the layout and the motion are `mkmmd/core/paper_theatre_coffee.py`, tested). The café dressed as a coffee house of
+room). The café dressed as a coffee house of
 wood, brick and rusty iron in cut paper, laid out for 9:16 frames in front of her (the set's frame as the theatre's: she
 sits at the origin facing -Y; nothing but brick round her head from a camera close in front of her face at her eyes'
 height or a little above, the top middle over her head plain brick, the frame's right edge, which lies under a phone
@@ -1421,8 +1197,7 @@ times). Colour roles (with `coffee` only): those named above, and the coffee hou
 among them) is a name an earlier dressing uses, so their materials keep their places.
 
 **`paper_theatre`'s farm** (`farm = true` or `{window, sun, fly, slider}`; off by default: a theatre without it is built
-as above; it is refused beside `cafe`, `arrive` or the pond's keys, its pieces being there from the start; the layout
-and the motion are `mkmmd/core/paper_theatre_farm.py`, tested). The theatre dressed as a little farm at night, every
+as above; it is refused beside `cafe`, `arrive` or the pond's keys, its pieces being there from the start). The theatre dressed as a little farm at night, every
 piece its own construction paper or card on a folded stand, every piece its own colour role, far enough from the others
 in RGB that a colour key takes one and leaves the rest (the night, the lawn and the hills, the three a cut keys, stand
 0.1 in a key's `rgb` units from every other piece; the hills' four papers are one family a key takes together). The
@@ -1477,7 +1252,7 @@ and the farm's own defaults for `night` (text), `star` (gold:surface:0.45), `moo
 
 **`paper_theatre`'s office** (`office = true` or `{flip, tick, stamp, line, party, picture, easel}`; off by default: a theatre
 without it is built as above; it is refused beside `cafe`, `farm`, `arrive` or the pond's keys, its room there from the
-start; the layout and the motion are `mkmmd/core/paper_theatre_office.py`, tested). The theatre dressed as a little
+start). The theatre dressed as a little
 office-classroom of construction paper and card (the set's frame as the theatre's: she stands at the origin facing -Y,
 stage left is -X as the lens sees it); the hills, the grass, the sun and the hanging pieces are gone, the backdrop and
 the floor are plain paper. A back wall of card (`wall` over a `wall_low` dado and its `rail`; its face at y 0.95, 3.24 m
@@ -1534,7 +1309,9 @@ object). Colour roles (with `office` only): those named above, and `clip` (the p
 | `card` | Prop |
 |---|---|
 | `"library:<name>"` | a procedural prop of the library (below); its builder gets the project palette plus `slots` |
-| `"cards/mug.json"` | a card file whose `builder` is `"library:<name>"` (that builder's card wins over keys of the file with the same name) or whose `source` is a `.blend` to append from |
+| `"cards/mug.json"` | a card file whose `builder` is `"library:<name>"` (that builder's card wins over keys of the file with the same name) or whose `source` is a glTF file or a packed part (the file's keys win over the card made from it) |
+| `"props/mug.glb"`, `.gltf` | a model of any other program (see [glTF props](#gltf-props)) |
+| `"props/mug.part"` | a prop made elsewhere with mk (see [Packed parts](#packed-parts)) |
 | `"pmx:PATH"` or a `.pmx` / `.pmd` path | an MMD accessory model (see [PMX props](#pmx-props)) |
 | a registry slug | an asset of kind `prop`: its path is a model, a card file or a folder holding a `card.json` |
 
@@ -1544,11 +1321,11 @@ object). Colour roles (with `office` only): those named above, and `clip` (the p
 | `card` | as above |
 | `at`, `yaw`, `rot` | world position (default the origin); rotation about Z in degrees, or `rot = [rx, ry, rz]` (overrides `yaw`). `at` may be a point beside a set's path, `{path = "road:road", s, offset, z}` (as a target): then `yaw` turns the prop from facing the traffic that comes along the path (0: its front, -Y, looks back down the road at the cars coming) |
 | `parent` | an object the root is parented to (it must exist: props are built in order) |
-| `slots` | `{slot: "#hex"}` colour overrides, and the builder's non-colour options (below); ignored, with a warning, for a PMX prop |
+| `slots` | `{slot: "#hex"}` colour overrides, and the builder's non-colour options (below); ignored, with a warning, for a PMX or glTF prop and a packed part, which keep their own materials |
 | `card_extra` | a table merged over the card: tables key by key, lists of entries with a `name` by name (a known name replaces, a new one is appended, an empty list clears), anything else replaces |
 | `place` | `{on, at, facing, align, clear, avoid, distance, bearing, seed}` instead of `at` / `rot`: where the prop lands on a surface (see [Placement](#placement)) |
-| `scale` | a library or card prop: a uniform scale of its root, so its use points, surfaces and object colliders grow with it (a collider's own numbers, such as a box's rounding, stay as given); give `at`, not `place`, which fits a prop by its unscaled footprint. A PMX prop: the import's scale (see [PMX props](#pmx-props)) |
-| `origin` | PMX props only (see [PMX props](#pmx-props)) |
+| `scale` | a library or card prop: a uniform scale of its root, so its use points, surfaces and object colliders grow with it (a collider's own numbers, such as a box's rounding, stay as given); give `at`, not `place`, which fits a prop by its unscaled footprint. A PMX or glTF prop: the import's scale, which `place` sees (see [PMX props](#pmx-props), [glTF props](#gltf-props)) |
+| `origin` | PMX and glTF props only: `floor_center`, `center`, `keep` (see [PMX props](#pmx-props)) |
 | `wear`, `attach`, `offset`, `attach_rot`, `anchor_to` | put the prop on a cast member: applied by the pose stage once the cast exists (see [Posing](#posing) and [Playing a worn guitar](#playing-a-worn-guitar)); an attached prop keeps its `scale` (a prop-size pair of scissors in her fist) |
 
 `[[scatter]]` fills a surface with clutter (see [Placement](#placement)). The stage measures `bounds`, `size` and the height `layers` of
@@ -1567,52 +1344,52 @@ prop. Library props (`library:<key>`); colour options are palette slots, the non
 | `offset_guitar` | an offset-waist electric of the late 1950s kind (the electric guitar's neck on a long body with a skewed waist, a big tortoiseshell pickguard, two wide flat pickups, a rocking bridge and a floating tremolo with its long arm, a toggle, a slide switch and two thumb wheels, the jack on the guard), upright like the guitar. Roles in `slots`: the guitar's, with `pickguard` and `guard_dark` (the tortoiseshell's flames and ground) and `knobs` (white plastic: knobs, pickup covers, the toggle's and the arm's tips); options `guard = "plain"` (the `pickguard` role alone) and `arm = false` or `{swing = 8, lift = 0.016, length = 0.165}` (degrees the arm lies off the strings toward the treble side, metres its tip stands further off the face than its bend, its length). Card: the guitar's contract, its strum point between the two pickups, a small pick held across (`hold`, `clear` in the strum entry), and the anchor `trem`, the arm's tip: `[[prop]] anchor_to = "<cast>"` puts the arm in that member's picking hand; see [Playing a worn guitar](#playing-a-worn-guitar) |
 | `hearts` | a field of puffy hearts that rise and sway around a point, animated by drivers on the frame (see below) |
 | `heart` | one big puffy heart that pounds on the song's beat (a bump on the beat and a smaller one after it) and bursts into a ring of little hearts every few beats; options `size` (0.2), `bpm`, `start` (a clip second on a beat), `beat` (0.25: the swell), `burst` (8 hearts), `every` (4 beats), `reach` (0.45 m), `burst_size`, `turn`, colour `heart` ("love"), `glow`. Drivers on the frame and the scene's `mk_frame0`; objects `<name>_heart`, `<name>_burst<i>` tagged `mk_heart` (silhouette accents: `accent = ["prop:mk_heart"]`); with `attach` it rides a chest |
-| `butterfly` | one butterfly about 9 cm across, flapping (`mkmmd/core/butterfly.py`: outlines from landmarks read off photographs, the meshes, the flap maths; `butterfly_pattern.py`: the wing patterns): `style` ("monarch"; "swallowtail" with tails, "morpho", "blue": a small blue), `size` (the span, 0.09 m), `way` (a colourway of the style, 0..2), `sheen` (the iridescence at a glancing view: morpho 1, blue 0.6, else 0), `glow` (0.1: the wings' own light, an underside in shade never goes black), `tile` (pattern pixels per wing, 1024). Fore and hind wings are thin membranes with a rolled edge, the hindwing tucked under the forewing; the patterns (veins fanning from a discal cell, borders, edge dots, eyespots, stripes, the sheen) are masks in a packed atlas (cached in `~/.cache/mk/butterfly`) coloured by the roles `ground`, `under` (the underside), `ink`, `spot`, `accent`, `sheen`, `body`, `eye` (palette slots, hexes or blends `"gold:2,light:1"`; `dark` and `light` name the palette's darkest slot at 42 % and its lightest). Live root properties for `[[key]]`: `flap` (3 beats/s; the keys stage integrates it into `beats`, so a keyed rate never jumps the wings), `flap_amp` (100: the full stroke, degrees), `flap_mid` (20: its middle above flat), `phase` (cycles; with `flap = 0` the pose the wings rest in: 0 up, 0.25 mid going down, 0.5 down), `hit` and `hit_time` (0.3 s): `[[key]] prop = "hit", lane = "kick"` gives one wing beat on every kick (and with `flap = 0` none in between). Objects `<name>_body` (the span's scale; it bobs with the beat) and `<name>_wing_L` / `_R` (its children, turning about their hinges): drivers only, so a freeze holds it mid-beat. Front -Y, origin the middle of the thorax; card `use.look` `head`, `body`, `tip_L`, `tip_R`, `use.anchor` `perch` (under the feet: `attach` it to a finger with that offset), `rates` |
+| `butterfly` | one butterfly about 9 cm across, flapping (outlines from landmarks read off photographs, the meshes, the flap maths and the wing patterns): `style` ("monarch"; "swallowtail" with tails, "morpho", "blue": a small blue), `size` (the span, 0.09 m), `way` (a colourway of the style, 0..2), `sheen` (the iridescence at a glancing view: morpho 1, blue 0.6, else 0), `glow` (0.1: the wings' own light, an underside in shade never goes black), `tile` (pattern pixels per wing, 1024). Fore and hind wings are thin membranes with a rolled edge, the hindwing tucked under the forewing; the patterns (veins fanning from a discal cell, borders, edge dots, eyespots, stripes, the sheen) are masks in a packed atlas (cached in `~/.cache/mk/butterfly`) coloured by the roles `ground`, `under` (the underside), `ink`, `spot`, `accent`, `sheen`, `body`, `eye` (palette slots, hexes or blends `"gold:2,light:1"`; `dark` and `light` name the palette's darkest slot at 42 % and its lightest). Live root properties for `[[key]]`: `flap` (3 beats/s; the keys stage integrates it into `beats`, so a keyed rate never jumps the wings), `flap_amp` (100: the full stroke, degrees), `flap_mid` (20: its middle above flat), `phase` (cycles; with `flap = 0` the pose the wings rest in: 0 up, 0.25 mid going down, 0.5 down), `hit` and `hit_time` (0.3 s): `[[key]] prop = "hit", lane = "kick"` gives one wing beat on every kick (and with `flap = 0` none in between). Objects `<name>_body` (the span's scale; it bobs with the beat) and `<name>_wing_L` / `_R` (its children, turning about their hinges): drivers only, so a freeze holds it mid-beat. Front -Y, origin the middle of the thorax; card `use.look` `head`, `body`, `tip_L`, `tip_R`, `use.anchor` `perch` (under the feet: `attach` it to a finger with that offset), `rates` |
 | `butterflies` | a swarm of butterflies round the root (40 to a few hundred), each with its own wing-beat phase and rate, span, style and colourway, flapping (the `butterfly`'s parts and flap), in formations blended by keyable weights: `rings` (a mandala facing -Y), `orbit` (tilted orbits round `orbit_at`: her head with `attach`), `drift` (a wandering flock); `burst` flings them out and away, `bloom` grows the rings in from the centre. One geometry-nodes object `<name>_swarm` (see below) |
-| `dragonfly` | a paper dragonfly on a steel wire, a toy theatre's rod puppet 0.45 m across (`mkmmd/core/dragonfly.py`: modelled on a chaser's top view, then made a toy): a striped paper-straw abdomen with ring grooves, a thorax, two big googly eyes (white domes, big pupils, a glint) over a little smile, folded legs, four long wings of cellophane in a dark paper frame with two veins and the pterostigma; `<name>_body`, `<name>_wing_fore_L` .. `_hind_R` (each with its film variants `_1`, `_2`), the wire `<name>_wire` (a bevelled poly curve) and its far end `<name>_hand`. Fly it with a `[[flight]]` ([Flights](#flights)). Options in `slots`: `size` (the span, 0.45), `whirr` (cycles the wings advance a pose, 0.41: they stand somewhere else on every pose, at 12 a second or 60), `amp` (70), `mid` (10), `lag` (the hindwings behind, 0.5 of a cycle), `droop` (perched, 4), `step` / `step_from` (the set's grid, as the paper theatre's), `wire` (its radius, 0.002 m), `hand` (the wire's far end in its frame until a flight keys it), `film` (0.8: the share of ink in the film at the tips), `clear_wing` (0.42), `smile` (true), `inks` (the film's colours: foam, iris, rose, gold). Roles: `straw`, `stripe` ("love"), `thorax`, `face`, `eye`, `pupil`, `shine`, `legs`, `wing`, `vein` ("text"), `spot`, `wire`. The iridescence: lit, the cellophane is see-through (blended) and its colour turns through the inks with the angle it is seen at, as a thin film's does; a flat look draws its film picture (clear bands of the inks over the cellophane's tint with a pale glint across: a cel tone, `texture = true`, the material's opaque viewport colour), and every wing has three copies with the bands moved on, one shown a pose (hide_render keyed on the step grid), so the colours shift from pose to pose as the wings whirr, on cream day paper and on plum night paper alike; perched, a flight holds them. Root properties `phase` (keyed: whirr a pose), `rest` (0 flying, 1 perched), `amp`, `mid`, `lag`, `droop`. Card: `use.look` head, body, tail; `use.anchor` belly (where the wire goes in), perch (under the feet) and hand (riding `<name>_hand`: a cut-out hand's anchor); `wire`, `dragonfly` |
-| `paper_planet` | a paper planet on a skewer, 0.8 m across (`mkmmd/core/paper_planet.py`): twelve paper gores in two close tones puffed between seams that stand as creases, as a crafter's globe, the top pole flattened under a calotte into a landing spot (0.14 m across the flat at 0.8 m), cut-paper craters glued on in two layers (a light rim, a dark floor), a wooden skewer up from below, and a toothpick through the shoulder carrying a striped paper cocktail flag (no lettering). Origin the ball's middle in place, front -Y. Options in `slots`: `size` (0.8), `up` (the clip second it is in place: it comes up from `depth` 1.6 m below over `rise` 0.7 s and is there ON `up`, a small overshoot after; absent: in place all along), `turn` (0.03 turns a second about the skewer, from `up`), `land` (a clip second or a list: something lands on it; it sinks `sink` 0.08 m on its skewer from that frame, bobs, tips and settles `settle` 0.018 m lower, the flag whipping by `whip` 1.5), `step` / `step_from` (as the paper theatre's), `seed` and `craters` (3, 7), `stripes` (the flag's, top first: foam, paper, iris). Roles `gore`, `gore2`, `cap`, `crater`, `crater_in`, `skewer`, `pick`. Keyed at build: `<name>_lift` (the rise, bob and tip) carries `<name>_ball` (turning) with its craters, skewer and pick, the pick its `<name>_flag` (shape key `whip`, -1.5 .. 1.5, turning about the pick); `<name>_top` rides the bob on the landing spot. Card: `use.anchor` / `use.look` `top` and `flag` (riding `<name>_top` and `<name>_flag_tip`), `use.rest` and `use.feet` `top`, `planet` (its times; `mkmmd.core.paper_planet.top(options, t)` is where the spot is, for keying what stands on it) |
-| `paper_plane` | a big folded paper dart of construction paper, 1.5 m long, that a figure 1.5 m tall rides side-saddle (`mkmmd/core/paper_plane.py`): one sheet folded as a child folds the classic dart (the corners to the middle twice, in half, each wing down along a line from the nose), its facets slabs of paper 6 mm thick whose ends meet on the plane that bisects each crease, their edges rolled and the folds' outsides rounded off (a `form` of 0.03), so the keel's two walls (a V) fuse into the bottom crease and everything runs to a point at the nose; each wing is two plies where the flap lies on it (its front, the classic diagonal across its top) and its leading edge is the sheet turned right back over itself, a bead two plies thick; cut-paper stars on the wings' tops and undersides and on the keel, a cut-paper stripe along each leading edge, pen speed lines (no lettering). Origin on the spine at half the length in the plane of the wings' undersides (the wings level), front -Y, +X its left. Options in `slots`: `size` (the sheet's length, 1.5: the plane is as long), `sheet` (its width over its length, 0.773), `keel` (the keel's depth at the tail over the length, 0.11), `seat` (a share of the length from the nose; default where the leading edge is 0.24 m ahead of her hips), `side` (`"L"`: her legs over its left wing, her right side toward the nose; `"R"`), `bank` (degrees, + its left wing down) and `pitch` (degrees, + its nose up), each a number or keys `[[t, degrees], ...]` (a monotone curve through them, held outside them), `flutter` (degrees each wing flexes about its root crease, 2, or keys; 0 still), `land` (a clip second or a list: from that frame it dips 0.6 x `sink` 0.05 m and comes back, the wings kicking), `step` / `step_from` (as the paper theatre's), `seed`, `doodles` (true). Roles `sheet` (the paper's outside: the undersides and the flaps on top), `inner` (its inside: the tops behind the flaps), `keel` (the keel's outside, a little darker: a piece of its own in a cut-out), `edge` (every edge of the sheet, the folded leading edges too), `star`, `stripe`, `ink`. The bank, the pitch and a landing's dip are keyed on the root (rotation mode YXZ: the bank about its own long axis, then the pitch, then the heading of `yaw`; the dip on its `delta_location` z), so a figure seated on it rides them, and `at` and `[[key]]`s on `location` and `rotation_euler` index 2 still fly it (a `[[key]]` on index 1, the bank, or 0, minus the pitch, replaces those slots); the pose stage seats her on the scene's first frame, so keep it level there. `<name>_wing_L` / `_R` turn about their root creases (local Y) for the flutter and carry `<name>_tip_L` / `_R`; `<name>_body` is the keel. Card: `use.sit` and `use.feet` `seat` (on the spine, her knees past the leading edge, her shins hanging below the wing), `use.anchor` and `use.look` `tip_L`, `tip_R` (riding the tips' empties: a trail or a target follows the bank and the flutter), `use.anchor` `nose`, `use.look` `plane`, and `colliders` for her sim (taken by default, `[sim.<cast>] props`): hidden boxes whose tops lie on the paper's top, 0.1 m deep (a skirt pressed under her as she sits is pushed back up, not out through a thin box's bottom), `<name>_col_wing_L` / `_R` (a band 0.2 of the length wide along each leading edge, riding its wing: her hair lies on the wing behind her and falls off at the real edge) and `<name>_col_spine` (0.16 of the length wide along the spine under her seat, riding the root), covering the paper within 0.35 m of her hips and 0.6 m behind her, never past its edges. A seated skirt also needs `[sim.<cast>.params.skirt] bend_max = 90`: at the default 30 its back cannot fold onto the paper and stands 4 cm down into it. `mkmmd.core.paper_plane.tips(options, t)` is where the tips are |
-| `paper_surfboard` | a longboard cut from card, 2.1 x 0.54 m and 0.04 m thick at the scale of a figure 1.5 m tall (`mkmmd/core/paper_surfboard.py`, the meshes `paper_surfboard_parts.py`): a round pointed nose, the widest a little ahead of the middle, a squash tail cut straight across with rounded corners, a stripe of another card glued down the middle of the deck, a card fin under the tail (`fin`, true); `stripe_to` (metres from the nose tip, default near the tail: its full length) ends the stripe sooner, so a board stood up behind a figure shows it above her head only. It lies flat in its own frame: bottom z = 0, deck z = 0.04, nose -Y, tail +Y, the origin under the deck's middle. Card: `use.feet` `deck` (standing on it, the front foot to the nose), `use.rest` `deck` with `use.anchor` `head` and `hips` (lying along it, head to the nose), `use.grip` `carry` and `use.anchor` `carry` (the balance point on the right rail: under an arm), `use.anchor` `tail` (pointing out of the tail: stood upright on it, +Y down) with `use.grip` `upright` (one hand on the rail about 1.2 m up from the tail), `use.anchor` `nose`, `use.surface` `deck`; a hidden collider box under the deck's middle (`<name>_col_deck`) her hair lies on. Roles in `slots`: `deck`, `rail`, `bottom`, `stripe`, `fin`. A figure lying on it is turned by `[[key]]`s on her root (`rotation_euler` (-90, 0, yaw - 90) lays her on her back) keyed with the board's own |
-| `paper_car` | a toy car cut from card for the paper theatre, 2.6 x 1.3 m, sized round a small seated figure (1.2 to 1.5 m, short arms) (`mkmmd/core/paper_car.py`, the meshes `paper_car_parts.py`): its side profile cut from card and extruded across it (bonnet, rear deck, side panels with a stripe), bumpers, a grille, two round headlamps on the bonnet, an upright exhaust stack at the tail's left corner, card-disc wheels with hubs and brass fasteners stuck on its sides. `kind` "open" (default: a cockpit with two seats, a dash and a steering wheel on a column, the driver on +X) or "saloon" (a cabin with windows, nobody inside: the cars of a queue). Faces -Y, origin on the floor under its middle; it never rolls. What moves is paper moved by hand on the step grid (`step` 12, `step_from`, `on` as [[stepped]] `on`): `idle` `[[from, to], ...]` the body shivers `shiver` (0.004) m on alternate steps while the engine runs; `cough` `[t, ...]` the body jumps up and pitches on the step held on each and a puff of paper smoke (`<name>_puff<k>`) leaves the exhaust, grows, drifts back and up and shrinks away; `cough_kick` (false) makes each cough a jump up ON its step that settles the next and is still by the third, the same each time (two coughs a quarter second apart read as two jumps), its puff popping out ON the step and rising clear of the exhaust within a quarter second; `honk` `[t, ...]` a jagged paper blast (`<name>_honk`) pops off the bonnet (or at `honk_at`, [x, y, z] in the car's frame; `honk_size` (1) times 0.4 m across), trembles and is gone after 0.5 s; `steer` `[[t, deg], ...]` (+ to the right) turns the steering wheel `<name>_wheel` (a hand riding it with `ride = "<name>_wheel"` goes with it). The open cockpit: `cowl` (0.7) the dash's top edge (m), `cowl_depth` (0) how far the dash reaches back from the firewall over the footwell (its face hangs 0.22 m from its top, the feet and shins under it; a dashboard of `dash` card lies on its top), `door` (0.62) the doors' tops, `bonnet_lines` (false) a centre crease down the bonnet's slope and two vent slits either side of it just in front of the firewall, strips of `dash` card on its top (other cars' bonnets stay plain), `wheel` ([0.16, 0.66]) the steering wheel's centre [y, z] behind the dash's face, `wheel_r` (0.11) its radius, `rake` (40) its axis' rise in degrees: a cowl as high as a seated figure's waist hides her lap from a camera above her hips; a wider wheel then holds her hands higher and further apart, over the dash and clear of her face (a wrist thread runs up past it). Objects `<name>_body` (an empty: what shakes; the shell, the column, the blast under it: parent a dash prop to it), `_shell`, `_wheels` (on the root), `_column`, `_wheel`, `_honk`, `_puff<k>`. Card: `use.sit` `driver` / `passenger`, `use.feet`, `use.grip` `wheel` (a ring), `use.anchor` `exhaust`, `honk`, `dash`, `dash_top_L`, `use.look` `road`, `dash`. Roles in `slots`: `body`, `stripe`, `inside`, `seat`, `dash`, `steering`, `tyre`, `hub`, `trim`, `lamp`, `glass`, `brad`, `blast`, `blast_core`, `smoke` |
-| `paper_gauge` | a dial gauge of card with no letters or digits (`mkmmd/core/paper_gauge.py`): a round face `size` (0.16) m across with a rim, five ticks, a red zone at the empty end, a stop pin past it, a picture of what it measures (`icon` "pump": a fuel pump with its hose) and a needle on a brass fastener (`<name>_needle`, turning about its local y). Its face looks at -Y, the origin at the pivot. `level` `[[t, v], ...]` (1 full: the needle `sweep` (55) degrees right of up; 0 empty: as far left, on the pin), eased from key to key on the step grid (`step`, `step_from`, `on`); a fall that reaches 0 knocks the needle back off the pin `bounce` (7) degrees, a third of it on the next step, then still. Put it on a dash with `parent` (a `paper_car`'s `<name>_body`, so it shakes with the car) and turn it to the house with `rot`. Card: `use.look` `gauge`, `use.anchor` `pivot`. Roles: `face`, `rim`, `tick`, `zone`, `picture`, `needle`, `pin`, `brad` |
-| `paper_road` | a road of paper for the paper theatre (`mkmmd/core/paper_road.py`): `lanes` (2) lanes of `lane` (1.7) m along +Y from `start` (-20) to `end` (60) m, a strip of grey card with paper dashes between the lanes, kerbs and verges of grass paper `verge` (3) m wide; at `end` the horizon: a sky flat `width` (40) m wide and `horizon` (9) m high (its top edge at `horizon` - 0.5 m, or higher at `sky_top`: a sky that fills a camera's frame to its top) and two rows of cut-paper hills before it, and between them `<name>_backcloth` (one flat colour, role `backcloth`: a key's ground; hide it with a `[[key]]` on `hide_render` where it is not wanted); a queue of `paper_car` saloons standing nose to tail at `cars` `[[x, y], ...]` (the road's frame; one mesh `<name>_queue`, the bodies painted `car1`..`car4` in turn); trees, telegraph poles and bushes on sticks (`scenery`, the kinds in turn: default `["tree", "pole", "bush"]`) along both verges every `spacing` (3.5) m, `scenery_size` (1) times their size (a tree 2.4 m, a pole 3.4 m), on a runner `<name>_scenery` that `crawl` `[[t, metres], ...]` pulls back toward +Y, a jump on the step held on each t (`step`, `step_from`, `on`), so cars that stand are seen to stand. Origin on the floor at the middle of the road's width, y 0. Card: `use.anchor` `lane<k>` (the lanes' middles at y 0), `use.look` `horizon`. Roles: `road`, `line`, `kerb`, `grass`, `sky`, `hill_back`, `hill_front`, `tree`, `trunk`, `pole`, `bush`, `backcloth` (foam), `stick`, `car1`..`car4`, and a car's own roles for the queue |
-| `paper_sea` | a sea of cut paper worked as a toy theatre's wave machine, standing free of the theatre (`mkmmd/core/paper_sea.py`, the meshes `paper_sea_parts.py`): `rows` (7) strips of card standing across it along X from `front` to `back` (y; -2.3 .. 3.2 m), `low` (0.16 m) in front to `high` (0.62) behind, `width` (14 m) wide and a period and a slide more, each with a scalloped top whose swells lean and hook over (`period` [front, back] crest to crest) and a strip of foam paper glued along its crest; each slides to and fro along X on its own crank (`slide` of a period either way, once in `crank` [shortest, longest] s), the neighbours against each other; `lanes` [[y0, y1], ...] are kept clear (a board floats in one). `level` (keys [[t, z]]: eased, held outside) cranks the rows up or down, row k `stagger` x k s after the front one (a tide; or sunk under the floor for a camera straight above), `water` (keys, default the level's) moves the floor. The water's floor (`floor_size`, [40, 30] m) and the back cloth (`backdrop = {y, z, size}`: 9, -2, [40, 18]) are each one flat colour, roles `floor` and `cloth` (the key blue `#0099CD` by default: give them a flat tone so a `key` burns footage through them). `step`, `step_from` hold the motion on the paper grid; `seed`. Objects `<name>_row<k>`, `<name>_floor`, `<name>_cloth`. Roles: `wave_light`, `wave_dark`, `wave_back`, `crest`, `edge`, `cloth`, `floor` |
-| `paper_great_wave` | a great wave of cut paper in the manner of the old woodcuts, layered flats facing -Y (`mkmmd/core/paper_great_wave.py`, the meshes `paper_great_wave_parts.py`): the body, `width` (11 m) wide, its crest line climbing from the left edge to the peak (`height` 4.6 m, `peak` 0.18 of the width right of the middle) as a line on a chart climbs, straight steps up with a few dips (the card's `wave.chart`), then hooking over into a lip with the hollow under it; bands glued on it echoing the crest line and the hollow, a fringe of foam claws along the crest (`fringe`, 1: as drawn; down to 0.1 thins its band and fingers so the lip's claws are what reads), and the lip's leading edge cut into `claws` (7) separate fingers of foam that reach out and curl over toward its tip, a gap between neighbours and a drop flung off each tip (they read as claws at phone size where a fringe reads as one white slab); and the curl, a second sheet `lip_width` (7 m) by `reach` (8 m) hinged along X just under the peak, its far edge cut into `claws` fingers the same way (spreading from its middle, a drop off each) on both faces, its back the hollow's `inside`. `curl` (keys [[t, degrees]]: -170 folded back out of sight by default, put away (hidden) past -100, 0 standing up out of the crest, positive over toward -Y) turns it; with `reach2` its far edge is straight and a second panel, the tip, `reach2` long and clawed, is hinged on it, folded the same way by `curl2` (keys, 0 by default): a lens in front of the wave is covered only by a ceiling over it and a curtain falling just in front of it, since one flat panel through a lens leaves half the picture open (the project solves the two lengths and last angles from its camera); `rise` (keys [[t, z]]) lifts the whole wave out of the water (its foot reaches 1.5 m under it); `step`, `step_from`; `seed`. Objects `<name>_wave` (an empty) with `<name>_body` and `<name>_lip` (its origin on the hinge), `<name>_tip` under the lip. `lean` (keys [[t, degrees]]) leans the whole wave toward -Y about its foot; `facing` -1 draws it curling toward -X. Roles: `body`, `band`, `band2`, `claw`, `lip` and `inside` (the curl's two faces, each one flat colour: a key colour lets footage burn through what comes over the lens), `edge` |
-| `paper_pointer_fish` | a school of flying fish cut from paper in the outline of a mouse pointer (an arrowhead and its notched stem for a tail), white card on a darker card cut a little larger with an eye, `size` (0.26 m) nose to tail, flying nose first in the x-z plane (`mkmmd/core/paper_pointer_fish.py`): `count` (6) fish wait `under` (0.45 m) the water at their `spots` ([[x, y]], dealt in turn); `leaps` (clip seconds) are dealt to them in turn, and ON its time a fish breaks the water and flies an arc `run` (1.1 m) along X (`dir` 1 or -1) and `height` (0.6) high, nose along its path, under again in `time` (0.55 s). `step`, `step_from`. Objects `<name>_fish<k>`. Roles: `body`, `rim`, `eye` |
-| `paper_scissors` | a child's craft scissors of card on a brass split pin, 0.13 m long at the scale of a figure 1.5 m tall (`mkmmd/core/paper_scissors.py`, the meshes `paper_scissors_parts.py`; modelled on children's safety scissors): two pieces of card, each a grey blade with a round blunt tip and a pencil line along its cutting edge on both faces, and a handle of coloured card glued on the blade's outer face (a round end over the pin, a shank, the front piece's round thumb loop, the back piece's longer finger loop), every edge scissor-cut and rolled as the paper theatre's, and the split pin through all four cards (its domed head on the front, its legs folded along the back piece). Origin on the pin, the blades along +Z (the tips at 0.055), the loops along -Z (down to -0.075), the card in the X-Z plane (faces toward -Y and +Y). Root property `open` (0 shut: the blades lie over each other, the tips together; 1: a V of 60 degrees; `slots = { open }` its unkeyed value), keyed with `[[key]] prop = "open"`: simple-expression drivers turn `<name>_blade_a` (the front piece) by +30 x open about +Y through the pin and `<name>_blade_b` by -30 x open (`<name>_pin` is the back piece's child), clamped to 0 .. 1. Attached to a hand (`attach`) it steps with her `[[stepped]]` window (everything under her root does). Roles in `slots`: `blade_a` ("subtle:surface:0.45"), `blade_b` ("subtle:surface:0.25"), `loop_a` ("love"), `loop_b` ("gold"), `pencil` ("text:surface:0.2"), `brad` ("gold"); materials `<name>_blade_a`, `_blade_b`, `_loop_a`, `_loop_b`, `_pencil_a`, `_pencil_b`, `_brad`: a flat look draws a pencil line crisply inside its blade's piece when the two share a `[[vector.materials]]` group. Card: `length`, `bounds` (at any opening), `use.grip` `hold` (midway between the loops' middles, riding `<name>_hold` as they swing apart; `dir` +Z, `palm` -Y, and the fields of a pinch of both handles across the gap between the loops, its near edge the loops' bottom), `use.look` `pivot`, `tip` (midway between the tips, sliding down the V's middle line as they open) and `cut` (on the middle line 18 mm out, where a thread is cut: the blades close over it below open 0.27), riding the empties `<name>_pivot`, `_tip` and `_cut`; `scissors` (its numbers and objects). The cards are flat on purpose (exempt from the form guard); the pin is measured (form 0.04) |
-| `paper_cafe_chair` | a bentwood café chair of card for the paper theatre's café, round a figure 1.5 m tall (`mkmmd/core/paper_cafe.py`): a round seat 0.44 m up (a disc of card, a pale cane top with its weave pencilled on, a band of card bent round its edge), four legs of bent card strips splaying a little to the floor, a ring of card joining them, the back two strips arching over a smaller loop and leaning back 9 degrees, brass split pins where the legs meet the seat. Its card is `cafe_chair`'s: `use.sit` `seat` (the hips 7.5 cm over the seat, facing -Y), `use.feet` `seat`, `use.rest` `seat_front`, `use.look` `back_top`, and hidden colliders `<name>_col_seat` (a cylinder) and `<name>_col_back` (a box) for the sim. Objects `<name>_body` (the strips), `<name>_seat`, `<name>_brads`. Roles in `slots`: `wood` ("gold:text:0.42"), `cane`, `cane_line`, `brad` |
-| `paper_cafe_table` | a small round café table of card for the paper theatre's café (`mkmmd/core/paper_cafe.py`): a pale top 0.48 m across at 0.62 m with a gilt band round its edge on a pedestal of two card silhouettes slotted across each other (curled feet, a column, a flare under the top), and on it a cup on its saucer with coffee in it and a paper lily pad floating on the coffee. Slots: `rattle` (clip seconds: the cup and the saucer jump and chatter, still within 0.5 s), `step`, `step_from` (held on the theatre's grid), `seed`. Card: `use.anchor` `scissors` (where the scissors lie: on the top on her side, `dir` their blades' way, `normal` up) and `clear` (a clear place on the top, off the cup and the scissors, at (0.09, -0.1) of the table: where a small thing rests, a ball of yarn), `use.look` `cup` (riding the cup), `use.rest` `top`, a hidden collider `<name>_col_top`. Objects `<name>_table`, `<name>_saucer`, `<name>_cup` (under the saucer: it rattles on it). Roles `top`, `rim`, `base`, `cup`, `cup_band`, `saucer`, `coffee`, `pad` |
-| `paper_toy_theatre` | a child's card theatre for a café table (`mkmmd/core/paper_toy.py`, meshes `paper_toy_parts.py`): a box of card `width` (0.42) x 0.20 x 0.34 m, its origin on the table under its middle, front -Y (`scale` it with `[[prop]] scale`: anchors, colliders and the distances of its slots scale with it). A proscenium with a low gable (0.021 over the roof), a gilt medallion and star, a gilt band round the opening and a panel on each pillar where there is room; the opening 0.30 x 0.22 centred 0.16 up a true rectangle (straight edges, square corners: a picture fits it); behind it a scalloped valance (`<name>_valance`, its lowest point within a seventh of the opening's height) and two pleated curtains drawn back to the pillars (`<name>_curtain_L`, `_R`); the inside empty and light; the roof open in a slot 0.18 x 0.12 under the control. `clear` `[w, h]` makes it a booth laid round a clear opening of that size (a picture's own shape: 9:16 for a phone's frame): the curtains' inner edges straight down its sides, the valance's lowest point just over its top and at most a tenth of its height deep, the hole cut round them, nothing hanging into it; a front too small for it is refused. The control: two coffee stirrers crossed and tied, 0.14 across (`<name>_cross`), lying across the slot, a thread knotted under each end running straight down into the box behind the valance (`<name>_thread_<head|back|L|R>`). Slots: `lift`, `tilt`, `rock` (`[[t, value], ...]` eased from stop to stop: metres over the roof; degrees, positive dips its end at the frame's left; degrees it swings from `pivot` m over it, positive to the frame's left), `width`, `clear`, `thread_r`, `step`, `step_from`, `on` (clip seconds the step grid is re-phased at, as `[[stepped]] on`), `seed`. Card: `use.anchor` `opening_tl`, `_tr`, `_bl`, `_br` (the hole on the front's face), `picture_tl`, `_tr`, `_bl`, `_br` (the clear rectangle a picture fills, on the picture's plane behind the valance and curtains; without `clear` the overscanning plane's corners), `roof`, `slot`, `cross_rest`, `cross`, `hand_L`, `hand_R` (fingertips on the hand bar, riding empties under the cross: `ride = "<name>_cross"`) and `wrist_L`, `wrist_R` (where her wrists rest on the roof's back edge, her fingers reaching forward and down to the cross: they stay as it lifts), `use.surface` `opening` and `picture` (that same rectangle), `use.rest` `roof_back` (an edge to hook fingers over), `use.look` `opening`, `cross`; a hidden box collider `<name>_col`. Colour roles `front`, `box`, `trim`, `panel`, `valance`, `fringe`, `curtain`, `inside`, `medal`, `star`, `wood`, `thread` |
-| `paper_speech_balloon` | a blank cut-paper speech balloon on a thread (`mkmmd/core/paper_balloon.py`): pale paper on a card cut a little wider (its outline), a tail toward whoever speaks (`tail` [x, z]), `size` (0.12 m wide, `aspect` 0.68), in its middle a scrawl of ink drawn again `scribble` times a second (8; `variants` 6 drawings, never the same twice running, never a letter), hung from its top on a thread `high` m long. Its origin its middle where it rests, face -Y. Moves, each there ON its time on the step grid (`step`, `step_from`, `on`): `swing` `{on, side = -1, reach = 0.6, dur = 0.42, out, out_dur = 0.45}` (swung in on its thread from that side, arriving still moving and settling; drawn back out, gone ON `out`), or `hoist` `{on, depth = 0.35, dur = 0.35}` (from below); `sag` `[[t, 0..1], ...]` (a notch down, rolled toward its tail, with a bounce ON each); `drop` `{at, land = [dx, dy, dz], fall = 0.45}` (the thread lets go ON `at` and whips up; it flutters away from its tail's side and lies flat, face up, at `land` from its place; the scribble stops); `gone`. Hidden before its swing or hoist. Card: `use.anchor` `top` (riding `<name>_top`), `face`, `use.look` `face`. Objects `<name>_balloon`, `<name>_scribble<k>`, `<name>_thread`. Colour roles `face`, `card`, `ink`, `thread`: give `face` and `ink` one `[[vector.materials]]` `group` |
-| `paper_coffee_cup` | a paper takeaway cup without its lid (`mkmmd/core/paper_cup.py`): a pale cup 9.4 cm tall with a rolled rim, a kraft band, a stripe under the rim, coffee with a curl of cream. Its origin on the table under its middle. `hold` `[[from, to], ...]` (clip seconds it is in her hands, `held` from its place: `[dx, dy, dz]` or keys `[[t, dx, dy, dz], ...]`; ON each `to` it is back on the table; a `to` past the scene's last frame keeps it in her hands through that frame, so a loop's last frame matches its first), `leap` (a clip second: ON it the cup jerks up `jolt` m (0.012) and three paper drops 2.6 cm long, already clear of the rim, are out to her sides (10 and 8.5 cm to her right, 9 cm to her left: beside her face, not over it), 5 - 7.5 cm over the rim at the top, turning on the step grid, and back down into it 0.31 s after the leap (gone by its 24th frame at 60 fps)), `step`, `step_from`, `on`, `seed`. Card: `use.anchor` `hold_L`, `hold_R` (palms on its sides), `wrist_L`, `wrist_R`, `rim`, `use.look` `coffee`, all riding empties under `<name>_cup` (`ride = "<name>_cup"`). Objects `<name>_cup`, `<name>_drop1` .. `3`. Colour roles `cup`, `sleeve`, `stripe`, `coffee`, `cream`, `drop` |
-| `paper_token` | a small flat token of cut paper held up between finger and thumb (`mkmmd/core/paper_token.py`): `shape` (`heart`, the one there is) of `love` paper `size` m across (default 0.034) on a card of `surface` paper cut 2.5 mm wider round it (the pale rim, its shadow on the card), curled `curl` m across (default 0.0015), its face toward -Y. Its origin is the pinch, where finger and thumb hold it; it stands above it, its point 3 mm down in the fingers. `show` `[[from, to], ...]` (clip seconds): seen only inside them (there ON `from`, gone ON `to`; hidden in her closed fist outside); `hold` and `held` as `paper_coffee_cup`'s; `step`, `step_from`, `on` as `paper_theatre`'s. Anchors (riding `<name>_token`): `pinch`, `wrist_L` / `wrist_R` (where that hand's wrist goes, fingers up toward the pinch, its thumb tip at it); look `face`. Object `<name>_token`. Colour roles `paper` (`love`), `rim` (`surface`) |
-| `paper_pointer` | a teacher's pointing stick of the paper office (`mkmmd/core/paper_office.py`): turned wood 0.72 m long (`length`, 0.3 .. 1.5) tapering from a rubber-capped butt to its tip, a band of tape where the hand holds it, and at its tip a paper star (`tip = "star"`) or a small paper hand pointing (`"hand"`), flat to the lens. Its frame: the hand's place at the origin, +Z toward the butt (0.12 m), the tip down -Z. Card: `use.grip` `handle` (a `pen` from the origin to the butt), `use.anchor` and `use.look` `tip` (riding the empty `<name>_tip_point`), `use.look` `butt`. Objects `<name>_stick` (measured by the form guard), `<name>_tip` (flat paper). Colour roles `wood`, `cap`, `tape`, `topper` (the star or hand), `topper_ink` |
-| `paper_stamp` | a rubber stamp of the paper office (`mkmmd/core/paper_office.py`): a round wooden mount 6.8 cm across with a rolled top edge on a red rubber face with a hanamaru in relief (mirrored, as a stamp's is), a turned neck and a ball knob, 9 cm tall. Its origin the middle of its face, +Z up. Card: `use.grip` `knob` (a `pinch` of the ball), `use.anchor` `face` (pointing down: what comes down on a paper), `use.rest` `face`, `use.look` `knob`, and `stamp` (its height, the knob's). Objects `<name>_stamp`, `<name>_relief`. Colour roles `wood`, `rubber`, `relief`, `knob` |
-| `paper_party_hat` | a paper party hat (`mkmmd/core/paper_office.py`): a cone of card 0.13 m across and 0.16 m tall (`size` scales it), two rings of a second card round it, a fringed paper pompom on its tip, an elastic hanging `elastic` m (0.2; 0 none) under its rim. Its origin the middle of its rim, +Z up: `attach` it to a head bone (`attach_rot = [-90, 0, 0]` stands it on a bone whose +Y is up) or put it on any point. `on` (a clip second, with `step`, `step_from`): there ON it, hidden before. Card: `use.anchor` `rim`, `tip`, `use.look` `tip`. Object `<name>_hat`. Colour roles `cone`, `stripe`, `pompom`, `elastic` |
-| `paper_star_sticker` | a gold star sticker of the paper office (`mkmmd/core/paper_office.py`): a five-pointed star of `star` paper cut by hand, `size` m to its points (0.028: 5.6 cm across) on a card of `rim` paper cut 3.5 mm wider round it, just behind it (the sticker's die-cut rim). Its frame: its middle at the origin, its face to -Y, +Z up: `attach` it to a bone (`attach_rot` as a party hat's) or put it anywhere. `on` (a clip second): hidden before, there ON it (on `step` with `step_from`); absent, all along. Card: `use.anchor` `back`, `use.look` `face`. Object `<name>_star` (flat paper). Colour roles `star` (gold), `rim` (surface) |
-| `paper_doll_chain` | a chain of paper dolls (`mkmmd/core/paper_office.py`): `count` (4, 1 .. 12) dolls each side of a middle `middle` m wide left empty (where a live figure stands), each a card `height` m tall (0.75) printed with the project's `picture` (required: a figure front on with its arms out, RGBA, its feet on the bottom edge; its hands are its outermost points, the hinges), cut round the figure with a rim of white card (`card_edge`), the dolls next to the middle mirrored, the next not, and so on, as a folded chain is; the print shows through on the back. Hinged at the hands: `open` (`[[t, n], ...]` dolls a side, linear between keys): the k-th doll is out ON the moment `open` reaches k, swinging out about the hand it hangs on over the 0.2 s before as an accordion opens, in front of the middle toward the lens (drawn from half way, edge on; folded before, over the figure in the middle, it is not drawn), rocking 14 degrees past and settling in 0.6 s; `zigzag` (degrees, 0 .. 60) stands the open strip folded as paper stands: the dolls at -zigzag, +zigzag, -zigzag ... to the chain's line, the first toward the lens (the span shrinks by its cosine). `hop` (clip seconds): ON each the whole chain is in the air (a crouch, off the floor a step before, up `jump` m (0.035; 0.12 reads in a wide shot) and down in 0.3 s, the landing squashing it 5 %); `hats` (a clip second): from it each doll wears a party hat on its crown. All held on `step` (with `step_from`). The chain spans `middle` / 2 plus `count` times a doll's hand-to-hand width (times the zigzag's cosine) each side: with 4 dolls 0.75 m tall of a T-posed figure, x ±2.55 m; inside a theatre 2.8 m wide (its curtains at about ±1.3 m on the floor) 3 dolls 0.91 m tall of a figure with its arms raised (its hands at 0.84 of its height, 0.44 of it apart), `middle` 0.54 and `zigzag` 36 reach ±1.24 m, the dolls' hands at 0.76 m where a standing figure's hands hold them. Card: `use.anchor` `hand_R`, `hand_L` (the end dolls' free hands, riding the empties `<name>_hand_R` / `_L`), `hold_R`, `hold_L` (the first dolls' inner hands, where the figure in the middle holds them, riding `<name>_body`), `use.look` `middle`, `chain` (the widths, the times each doll is out, the objects). Objects `<name>_body` (the hop: location z, scale z), `<name>_R<p>`, `<name>_L<p>` (a doll, its origin the hand it hangs on, turned about z), `<name>_R<p>_hat`. Colour roles `card_edge`, `cone`, `stripe`, `pompom` |
-| `paper_stick_mask` | a face on a stick, a toy theatre's stick puppet worked from below (`mkmmd/core/paper_office.py`): the project's `picture` (required: a face, RGBA; cropped to its alpha with a margin) printed on card `height` m tall (0.3) and cut round with a rim of white card (`card_edge`), the print showing through on the back, on a wooden dowel (`wood`) glued up its back and running `stick` m (0.9) on below it. Its origin the card's middle, its face to -Y, +Z up: key its root (`location`, `rotation_euler`, CONSTANT on the set's steps) to bring it up from under the frame, wobble it and knock it away spinning. Card: `use.anchor` `stick` (the stick's end, where a hand holds it), `use.look` `face`, and `mask` (its numbers and objects). Objects `<name>_card` (flat on purpose), `<name>_stick`. Colour roles `card_edge` (surface), `wood` |
-| `paper_room` | a room box of card whose walls and ceiling come off panel by panel (`mkmmd/core/paper_room.py`, numpy, tested; meshes `props/paper_room_parts.py`): the root the floor's middle, x from -`width`/2 to `width`/2 (2.6 m), y from `front` (-1.2) to `front` + `depth` (3.0), `height` (2.5), the lens on -Y. Walls are named as one sees them standing inside facing the front wall (`left` the +X wall, `right` the -X wall), each a row of card `panels` (`{front = 2, left = 3, back = 5, right = 4}`, whole numbers 1 to 12, numbered left to right as seen from inside facing it; the back an odd number from 3, its middle panel a `window` `{panel 0.68, opening [0.5, 0.75], sill 0.95, blind 0.42}` with a frame, a glazing cross, a sill and a lit blind over the top share; never false), the front's two halves with a small `peep` window `{z 1.15, size [0.5, 0.44], frame 0.015, rings}` on their seam (a thin pale frame, no bar across it; `rings` [inner, outer]: how far two bands of the lamp's light, `halo` then the dimmer `halo2`, reach beyond its frame on the outside, hugging it; false: no window), the ceiling two flaps hinged on the side walls' top edges (`ceiling[0]` on the left). `dress` `{wall: [[item, ...] per panel]}` hangs `poster` (a cut-paper picture: hills, moon, pines, sun; taped), `photo`, `photos` (three, tilted), `hoop` (an embroidery hoop with a stitched flower), `shelf` (books, a pot), `lights` (fairy lights swagged between nails, bulbs lit): pictures only, never a letter, nothing on the window panel, an item that does not fit its panel refused. `off` `{wall: [entry per panel], ceiling: [two]}`: an entry is nothing (it stays), a clip second, or `{t, tear, crack, sweep, across}`: the panel's first pose of motion is the step of the `step` grid that holds `t` (as the paper theatre's `held` snaps: a time written to four decimals counts as its step), tipping outward on its lower edge with its own card's wobble, out of sight 0.5 s after that step; `tear` (true or false, front panels only) rips it about its outer edge, counted in steps: with `crack` (true) it parts by a crack ON its step and is flung at the lens (turned, tipped and lifted toward it) the next, without at the lens ON its step; held there a step, it sweeps on past the lens over `sweep` seconds (1/30) with a pose on every frame (keyed off the step grid), and is gone; `across` (0.12 m) is how far its torn edge comes across the seam at the lens (where the lens stands from the seam); each half carries its half of the peep, its frame and its bands away; a flap swings up and outward from its step and falls away (0.75 s). `glow` `{at, radius 0.95, on}`: a lamp's amber pool glued on the panels round `at` (three rings, clipped to each panel, leaving with it); with `on` (a clip second) the pool on each panel is its own object `<name>_pool_<panel>`, out of sight until the step that holds `on` (the lamp switched on). `glow.tops` `[[x0, y0, x1, y1, z], ...]` (with `on`): level rectangles in the room's frame (a desk's top) the pool also lies on, where its spheres meet that level, `<name>_pool_top<k>`. `sky` `{distance 80, height 70, below 200, front true, night true}`: a backdrop card round each side (`<name>_sky_left|back|right|top`, the flat `key` colour footage replaces; `<name>_sky_front` in `night`) and, with `night`, a plum card `<name>_night_<side>` half a metre before each, hidden from its wall's first panel's step (the ceiling's first flap for `top`): the box stands in the dark until a wall opens. `sky.box` `{at, half 2.4, gone}` (`at` in the room's own frame: a seat's eyes): three more key-coloured faces `<name>_box_left|back|right`, each `half` out from `at` behind its wall, `2 half` wide and `1.5 half` tall about `at`'s height, so each is a 90-degree 4:3 picture seen from `at` and the three meet at the back corners (a game's quarter views keyed in are the right size from the seat and from every camera); each is shown from its wall's first panel's step until `gone` (the night cards go with their wall's first panel as ever, so the far key cards can carry a sky behind the box); a panel whose face is nearer than the panel is tall tips only as far as its face allows (5 cm short) and sinks below the floor instead, gone as soon, and a night card `<name>_skirt` hangs under the floor's front edge, a panel's height deep, so it is never seen sinking under the floor. `house` `{at [-5, 60], height 3.4, window 2.0, open, rings}`: a far cut-paper house facing -Y, `<name>_house`, the light inside its window `<name>_house_window`, a casement of two leaves `<name>_house_leaf_L` / `_R` (on their hinges; `open` [[t, openness 0..1], ...] swings them outward, eased between keys; nothing crosses the opening when open), `rings` the same bands beyond its window, clipped to its walls. `door` (a table or a list of them) `{name "door", wall "left", panel, width 0.8, height 2.0, at 0, hinge "right", open, swing 100}`: an opening notched up out of a panel's lower edge (`panel` default a side wall's front-most, the back's last, never the window's; one door a panel, each its own `name`; `at` its middle's offset along the panel; nothing else hangs on that panel and the lamp's pool leaves it), trimmed inside, and a leaf of card with two paper insets and a knob each side, `<name>_<door name>`, a child of its panel (it falls with it), hinged on the opening's `hinge` side as seen from inside and swung inward by `swing` degrees times `open` ([[t, openness 0..1], ...], linear between keys on the step grid: a bang is two keys a step apart); its roles `leaf` and `knob`. `seat` (an anchor, [0, 0.2, 0.5]), `seed` (1), `step` (12) / `step_from` (0). Objects `<name>_floor` (stays), `<name>_<wall><k>` (origin the middle of its lower edge), `<name>_ceiling<k>` (origin on its hinge). Anchors and look points `seat`, `sill`, `peep`, `wall_<wall>`, `<wall><k>`, `ceiling<k>`, `house_window`, and each door's name (the opening's middle, inside). Roles (`slots`): mkmmd.core.paper_room.ROLES (`card`, `card2`, `outer`, `floor`, `frame`, `pool`..`pool3`, `key`, `night`, `lit`, ...); flat card, tagged `mk_form_exempt` |
-| `paper_street` | a neighbourhood of small cut-paper houses on a dark ground with telephone poles and wires (`mkmmd/core/paper_street.py`, numpy, tested: the options, the wires' spans, the runs and the windows' colours over time; builder `props/paper_street.py`, its cut-paper plates from `paper_room_parts`): the root the ground's middle at z 0. `ground` ([40, 40] m or false: a flat card of the dark `land`), `backdrop` ([y, width, height]: a flat card in the `key` colour facing -Y `y` m back, from 1 m under the ground, `<name>_backdrop`, casting no shadow: key footage into it). `houses` `[{at, yaw, size [2.4, 2.2, 2.0] (width, depth, eave), roof 1.1, window [0, 1.25] (x from the front's middle, z), pane [0.5, 0.55], lit [[t, colour], ...]}]`: each a closed box of card with a gable roof and a window cut in its front (`at` the front's middle, yaw 0 facing -Y) with a dark `pane` behind; from the step that holds each `lit` key its window shows that colour (a slot, a mix or a hex; `""` dark again): one object per colour, `<name>_house<k>_lit<j>`, shown while it holds. `poles` (`[[x, y] or {at, height}]`, `pole_height` 3.2 m, a crossbar across the first wire through each, one object `<name>_poles`). `wires` (`[[stop, ...] or {stops, sag}]`: a stop `"pole:<k>"` (its crossbar), `"house:<k>"` (its front under the eave above its window) or `[x, y, z]`; each span dips `sag` (0.05) of its length at its middle; `wire_radius` 0.012; `<name>_wire<k>`). `runs` (`[{wire, keys [[t, share 0..1 of its length], ...], size}]`: a light, `light_size` 0.22 m, its share linear between keys on the step grid, shown from its first key's step to its last's, `<name>_run<k>`). `step` (12) / `step_from` (0), `seed`. Anchors `house<k>`, `window<k>`, `pole<k>`. Roles mkmmd.core.paper_street.ROLES (`land`, `wall`, `wall2`, `side`, `roof`, `roof2`, `pane`, `frame`, `pole`, `wire`, `light`, `key`); flat card, tagged `mk_form_exempt` |
-| `cassette_multitrack` | a small cassette multitrack recorder (`mkmmd/core/cassette_multitrack.py`, numpy, tested; meshes `props/cassette_multitrack_parts.py`): a flat box 0.32 x 0.24 m, its deck 0.058 m up, origin the middle of its underside, front -Y; on the deck a cassette well whose window shows two spools standing on it (the left with its pack of tape), a needle meter with no marks, four plain knobs and four faders, one record light. No letters, no maker's shape. `spin` (true, false or [[from, to], ...]: the spools turn at `rate` (0.7) turns a second and the needle trembles near the middle; outside, they hold and the needle rests; their angle depends on the clip second alone: `rate` turns for every second inside `spin` since clip second 0, whatever the pre-roll), `rec` (the same windows: the record light lit), `faders` (four levels 0..1), `step` (12) / `step_from` (0). Objects `<name>_body`, `<name>_caps`, `<name>_spool_L` / `_R`, `<name>_needle`, `<name>_light` / `_light_off`. Anchors and look points `light`, `spools`, `meter`. Roles mkmmd.core.cassette_multitrack.ROLES (`light`: the record light, `love`) |
-| `desktop_computer` | a beige desktop computer of about 1994 (`mkmmd/core/desktop_computer.py`, numpy, tested: options, the 101-key layout, the motion, the card; meshes `props/desktop_computer_parts.py`), no letters, no maker's shape, every cap blank. Origin the middle of the case's underside on the desk, front -Y. A flat case 0.42 x 0.40 x 0.14 m (its front at y -0.206: a 3.5-inch drive with its slot, an eject button and a light, a blank 5.25-inch bay, a power button and its light, thin vent slots; at the back a card's telephone socket); on it a 14-inch picture tube monitor on a tilt-and-swivel foot (`tilt`, `swivel` degrees about (0, 0.015, 0.165)): a moulded bezel, the tube's housing tapering back with vents, the glass a patch of a 1.1 m sphere 0.272 x 0.204 m showing, its own object `<name>_screen` in the role `screen` (a key colour, `#20c84a`; UVs over the glass) from `on` (true, false or a clip second), `<name>_glass` (role `glass`, dark) before it; a 101-key keyboard 0.46 x 0.19 m whose middle is `keyboard = [x, y, yaw]` (default [0, -0.36, 0]), its field rising 6 degrees, sculpted caps, on a coiled cable round the case's left side to the back. `press = [[t, key], [t, key, hold], ...]` takes a live key (`up`, `down`, `left`, `right`, `ctrl_l`, `mod_l`, `alt_l`, `space`, `shift_l`; each its own object `<name>_key_<k>`, the other caps `<name>_keys`) 3.5 mm down along its axis ON the step that holds t, for one step or `hold` seconds; `hold = {key = [[from, to], ...]}` holds it (a game's held keys); `power = [t, ...]` pushes `<name>_power` 4 mm in for a step; `drive` (true, false or windows) lights the drive's light; `insert = [from, home]` shows the drive's own disk `<name>_disk` (roles `disk`, `disk_label`, `disk_shutter`, `disk_ink`, `disk_hub`, `disk_media`) ON `from` with its leading edge 38 mm in, slides it in at an even pace and puts its last 8 mm in ON the step that holds `home` (the click), the eject button `<name>_eject` popping 3 mm out then; The power and monitor lights (`<name>_power_light`, `<name>_monitor_light`) are lit while the screen is on, the drive's while `drive` says; each has an `_off` twin. Held on `step` poses a second from `step_from`. Anchors (and look points): `power`, `power_light`, `slot` (the slot's mouth, dir into the drive), `slot_home` (a disk's middle home), `drive_light`, `eject`, `screen` (the glass's crown; `use.surface` `screen` with its size, normal and up), `monitor_light`, `phone` (the telephone socket, dir out), `key_<k>` (the top of each live cap, dir its axis); `use.rest` `desk`. Roles `case`, `panel`, `trim`, `vent`, `slot`, `bezel`, `glass`, `screen`, `keys`, `keys_dark`, `light`, `drive_light`, `light_off`, `cable`, `foot` and the disk's six. The caps take four materials in a checker (`<name>_keys`, `<name>_keys_1` .. `_3`; `<name>_keys_dark`, `_dark_1` .. `_3`; one colour role each) so a line look outlines every cap and a cut-out cuts each; in a pencil sketch from the room's distance give the letter caps and `<name>_case` one `group` and the dark caps another (`materials = [{match = ["<name>_keys", "<name>_keys_1", "<name>_keys_2", "<name>_keys_3", "<name>_case"], tone, group = "kbd"}, {match = ["<name>_keys_dark*"], tone, group = "kbd_dark"}]`): the dark keys' zones are drawn, not every cap |
-| `floppy_disk` | a 3.5-inch floppy disk (`mkmmd/core/floppy_disk.py`, numpy, tested: options, layout, the doodle's strokes, the shutter's motion; meshes `props/floppy_disk_parts.py`), 90 x 94 x 3.3 mm, origin its middle, flat, the label's side up (+Z), the shutter's edge (the edge a drive takes first) toward +Y: the shell with its cut corner and rolled rims, the metal shutter over the leading edge on both faces (`<name>_shutter`; `shutter` true, false or [[from, to], ...]: slid 16.5 mm toward -X, its window over the media, for those steps), the label on the trailing half with a small doodle in pen strokes (`doodle`, true: a grinning little horned monster; no letters, no digits), the hub and two corner windows underneath. Anchors `thumb` (on the label near the trailing edge), `finger` (under it), `lead`, `trail`, `label`; `use.grip` `edge` (a `pinch` of the trailing edge). Objects `<name>_body`, `<name>_shutter`, `<name>_label`. Roles `body` (`iris`), `label`, `metal`, `ink`, `hub`, `media`. In a pencil sketch it keeps its colour through a `key` effect over the page's paper (`mask = "figure"`, `objects = ["<name>_*"]`) whose `plate` is a `plate = true` shot of the same camera in the vector look with `materials` giving the disk's materials their tone and every other (`"*"`) the page's paper flat, `lines = {outline = 0, inner = 0}`: the figure layer is the disk's whole coverage, also behind what stands in front of it, and the plate gives those pixels back as paper under their own pencil lines |
-| `disk_box` | a shoebox of floppy disks (`mkmmd/core/floppy_disk.py`, tested), 0.33 x 0.20 x 0.118 m under a lid 0.338 x 0.208 x 0.036 m (walls bowed a little, as card is), origin the middle of its underside, front -Y. `count` (24, up to 36) disks stand in three columns across it, labels to the front, the shutter's edge on the floor, each leaning back 10 degrees (`<name>_disks`); disk `pick` (9, counted down each column from -X, front to back; false: none) is its own object `<name>_pick` in the disk's colours with its doodle, its materials its own (`<name>_pick_<role>`). `lid = [[t, v], ...]` lifts the lid (`<name>_lid`) off, up and tipped back (v 0 on .. 1 off), `rise = [[t, metres], ...]` draws the named disk up out of its row, `gone = t` hides it from that step (a hand's `floppy_disk` takes over); all read at the step starts of `step` poses a second from `step_from`. Anchors `lid`, `side_l`, `side_r` (two hands carrying it), `front`, `pick` (the named disk's top edge, where finger and thumb take it), `pick_label`; `use.rest` `top`. Roles `box`, `cover` (the lid), `inside`, `disks` (a list of colours cycled over the row), `body` (the named disk's shell), `label`, `metal`, `ink`, `hub`, `media` |
-| `paper_advent_tree` | a tree-shaped advent calendar of cut paper with six doors, one over two over three, a figure behind each (`mkmmd/core/paper_advent_tree.py`, numpy, tested; meshes `props/paper_advent_tree_parts.py`): three card tiers facing -Y (`height` 3.8 m to the tip, `width` 2.4 at the foot), each `depth` (0.72, at least 0.3) further back than the one under it so the figures behind the upper windows stand clear of those in front and the whole tree fits a view where six faces read; bough teeth on their sides, bough peaks and snow scallops along their top edges, a trunk in a snow bank, the bottom tier's card front at y 0. `doors` (six tables: top, middle left, middle right, bottom left, bottom middle, bottom right as seen from the front): `eyes` (how high her eyes are over her feet, 1.33: her shelf goes so they are 3 cm under the window's middle; a window too low for them is refused), `open` (clip second; absent: shut), `ease` (0: it bursts, a step before `open`, nine tenths open ON it, past and back on its hinge; seconds: it eases open over them), `strain` (seconds it rattles in its latch before it starts), `swing` (100 deg), `hinge` (L/R, the outer side), `picture` (bell, holly, heart, star, bauble, flake: a cut-paper picture on the door, never a digit), `at` ([x, z] its middle), `size` ([0.44, 0.46]); each window has a paper frame, a lit back wall `BACK` behind it under a lid of card (a camera above the tier in front sees the lid, not the wall) and a shelf. A garland swags across the tiers in a zigzag with its bulbs where none hangs over a window: `bulbs` [[t, colour], ...] top first (each lit ON its time and stays lit, a paler glow behind it; `flicker` [from, to] puts the glows out on about a third of the steps; `flash` [{t, rows, hold = 0.3333}] lights the bulbs of those garland rows, 0 over the top window .. 3 under the bottom windows, with their glows from the step that holds `t` for `hold` s, then back); fairy lights along the tiers' sides come on at `lights` (a clip second, or [bottom, middle, top]: a tier at a time) in `light_colors`; a gold star `star_size` (0.6) wide is carried down `fall` m over `drop` s onto the socket on the tip ON `star` (a clip second or {t, drop = 0.5, fall = 1.5}; hidden before). Opt-in `night` (true or {width 18, height 13, back 3.6, front 9, stars 90, flakes 36, moon [x, z, r], seed}): a plum backdrop with paper stars (two thirds round the tree, none behind the star's path) and a moon (by default up left of the tip, inside a view of the whole tree), snow drifts, a snow ground at z 0 from y -front to back, and six-pointed paper snowflakes in three sizes hanging on threads round the tree at depths from just in front of it to the backdrop, never over its outline, bobbing and turning. Motion held on `step` (12) poses a second from `step_from`. Roles: `ROLES` (`tree` pine, `snow` surface, `door` (top, middle right, bottom middle and right), `door2` (the left column), `inside` gold:surface, `gilt` gold the star on a `rim` of surface card, `sky` text:iris:0.2 the night, ...). Objects `<name>_tiers` (the card, its snow, the frames, the trunk, the bank, the socket), `_walls` (the windows' lit back walls), `_lids` (their lids), `_shelves`, `_door_<door>` (on its hinge), `_garland` (the cord and every bulb and light unlit), `_bulb<k>`, `_glow<k>`, `_lights0`..`2` (each tier's fairy lights lit), `_star`, `_night`, `_flake<k>`, `_thread_flake<k>`; `feet` ([middle, top], m) cuts the upper tiers' feet higher so that from a camera in front no window shows a tier behind it (a silhouette shot: keep `_tiers`, `_lids`, `_door_*`; accent `_garland`, `_bulb*`, `_lights*`, `_walls` for lit windows; hide the rest); flat card, tagged `mk_form_exempt`. Card: `use.anchor` `stand_<door>` (her feet), `window_<door>` (its middle), `tip`; `use.look` the same and `star`; `tree` (the doors, the bulbs' places, the star) |
-| `paper_maze` | a board of office partitions folded from paper, seen from above (`mkmmd/core/paper_maze.py`, numpy, tested; builder `props/paper_maze.py`): `cells` ([10, 10], each 6 .. 40) of `cell` m (0.5) on a card board, its top at z 0 and its middle at the origin; two closed loops of corridor (`loops`: two rectangles of cells `[x0, y0, x1, y1]`, default two rings round the middle, one inside the other), each with a bay or two pushed out of or into it (`seed`); the rest of the cells grown from them as branches that end in dead ends, a little desk in each (`desks`, a folded card table, a screen, a stool) and one border cell left open as the way out, which no loop reaches. Every straight run of wall is one strip of paper `wall` m tall (0.18), `thick` (0.004) thick, folded accordion-wise two panels a cell `fold` m (0.03) deep, its top band the `rail`'s paper; a dark slot (`track`) runs round each loop through its cells' middles, the corners rounded. `count` pawns (8, 0 .. 24), shared by the loops' lengths and running the second loop the other way at `speed` m/s (1.6), are cards `height` m tall (0.36) printed with the project's `picture` (one to three files of one size: a figure's poses, RGBA, its feet on the bottom edge, shown in turn on successive steps: 1-2-3-2) cut round with white card: turned and leaned back toward `face` (a point, the lens: `lean` 1 faces it, 0 stands upright) or, `flat` (or without `face`), lying on the board as counters, their up away from the face's foot, the picture mirrored whenever the pawn runs the other way as `face` sees it (`heads`: the way the figure in the picture runs, `left`). Held on `step` (12, `step_from`, `on`), still outside `run` ([from, to]; default `turn`'s window). With `control` (a point) each pawn hangs on a thread (`thread_r` 0.0005 m) from it to the top of its head, and `bait = {at, size = 0.22, swing = 3, period = 1.6}` hangs a paper carrot (`carrot`, `leaf`) on its own thread from it, tied at `at`, swinging and turned to `face`. `turn = {from, to, turns = 1, pivot, axis}`: the board and all on it turn about `axis` through `pivot` (the axis from the frame's middle to a shot's lens turns the picture, the lens keeping still and what is not on the board with it), keyed on every frame, slow at both ends and fastest in the middle (twice the mean), square and still ON `to`; the threads follow on every frame. `clear = {at, radius = 0.16}`: a thread is hidden on the frames it would cross that ball as `face` sees it (a face). `jerk = {times, lift = 0.03, pull = 0.08, back = 0.25}`: ON each time (on the steps) the control is jerked up `lift` m (the threads' knots with it) and the bait pulled a further `pull` m up its thread, both sinking back over `back` s; `laps` (rings a second) runs each pawn a share of its own loop's length a second instead of `speed`; `halt = [[from, to], ...]`: the pawns stand still on their track (their last pose held). `shadow = {picture, height = 1.2, steps = [[t, x, y, deg], ...], out, z = 0.002}`: a flat cut-out of the picture's figure in the `shade` paper lying `z` m over the board, ON each step where it lies at rest at (x, y) (its head toward `deg` from +y), held to the next, gone from `out`; while the board turns it is laid where `face` sees that place (a cast shadow crossing the picture, not the board). Every point slot is in the prop's frame. Card: `use.look` `board`, `bait`, `control`, and `maze` (the plan's numbers, the exit, the objects). Objects `<name>_axis`, `<name>_spin` (the turn), `<name>_board` (the slab, `_tiles`, `_walls`, `_desks`, `_track`, the pawns `<name>_pawn<p>` with their cards `<name>_pawn<p>_<pose>` and `..m`, mirrored, one shown at a time: `trails` on `<name>_pawn*` echoes them), `<name>_thread<p>`, `<name>_bait`, `<name>_bait_thread`, `<name>_shadow` (in the board). Colour roles `board`, `tile`, `panel`, `rail`, `desk`, `screen`, `track`, `card_edge`, `thread`, `carrot`, `leaf`, `shade` |
-| `paper_drum_kit` | a small toy drum kit of card and paper for the paper theatre, sized for a seated figure 1.4 to 1.5 m tall with short arms (`mkmmd/core/paper_drum_kit.py`): a stool (a round seat 0.42 m up, a domed paper top, a band of card round it, three bent strips of card and a ring), a kick 0.42 m across lying along y (a band of card rolled into a drum, a paper head glued on each end and a contrasting hoop band round each, brass split pins round the shell, two card spurs) with its batter head toward her and its pedal under her right foot (a card base and posts, a footboard hinged at its heel, a paper strap from its toe over the cam, a rolled paper beater with a felt ball), a shallow snare 0.30 m across on a stand of a rolled paper tube and three card legs in front of her a little to her left, a hi-hat at her left (two discs of gold card with a slight bow and pencil lathe rings, the lower one bell down, its footboard under her left foot) and one cymbal on a stand at her right front tilted 15 degrees toward her, and two sticks of rolled paper 0.30 m long. Origin on the floor under the middle of the footprint (1.03 x 0.81 m), front -Y, she sits at +Y facing -Y, her left +X. Slots: `kick`, `snare`, `hat`, `cymbal` (clip seconds of the hits), `open` (`[[from, to], ...]` clip seconds the hat's top is lifted 3 cm; closed on the lower one outside them), `step`, `step_from`, `seed`: the struck motion is keyed at build on a step grid re-phased at every hit (`stepped.phased`), each part ON its hit: the beater in from 40 degrees back and the footboard down ON a kick, the batter head giving, the beater back up between kicks and lifting 6 degrees further back before the next; the snare head giving ON its hit and the drum shivering; the closed hat tipping 3.5 degrees and settling (struck open, the top alone); the cymbal tipping 10 degrees, its struck edge down, and swinging back, still in about 0.8 s. Card: `use.sit` `seat` (the hips 7.5 cm over the seat, facing -Y), `use.feet` `pedals` (`L` and `R` the ball-of-foot points on the hat's and the kick's footboards), `use.anchor` `kick` (where the beater meets the batter head, `dir` its travel, `normal` the head's), `snare` (a stick tip's strike point, 3.5 cm off the middle toward her), `hat` (4 cm in from the top cymbal's edge on her side), `hat_open` (the same with the top lifted open: where an open hat is struck), `cymbal` (5 cm in, `normal` its face's), `kick_pedal`, `hat_pedal` (each with the `object` it rides), `use.grip` `stick_L` / `stick_R` (type `"hold"`: `center` the grip, 0.075 m from the butt, `axis` toward the tip, `length`, `radius`, `tip`, `object`; at rest the left tip 0.10 m over `snare`, the right tip 0.10 m over `hat`, crossed over the left), `use.look` `snare`, `hat`, `cymbal`, `kick`, and hidden colliders `<name>_col_seat` (a cylinder) and `<name>_col_snare` (a box). Objects `<name>_stool`, `_seat`, `_kick`, `_kick_head` (keyed scale along y), `_pedal`, `_beater` (origin on its axle), `_footboard` (origin on its hinge), `_snare` (origin on its head's middle) with `_snare_head` under it, `_snare_stand`, `_hat_stand`, `_hat_bottom` with `_hat_top` under it, `_hat_pedal`, `_hat_board`, `_cymbal_stand`, `_cymbal` (origin on its pivot), `_stick_L`, `_stick_R` (origin on the grip, under the root: re-parent them to a hand). Roles in `slots`: `kick_shell` ("love"), `snare_shell` ("foam"), `hoop` ("gold"), `head` ("base"), `cymbal_card` ("gold:base:0.3"), `cymbal_line`, `stand`, `leg`, `pedal`, `stool`, `seat`, `stick`, `beater`, `brad` |
+| `dragonfly` | a paper dragonfly on a steel wire, a toy theatre's rod puppet 0.45 m across (modelled on a chaser's top view, then made a toy): a striped paper-straw abdomen with ring grooves, a thorax, two big googly eyes (white domes, big pupils, a glint) over a little smile, folded legs, four long wings of cellophane in a dark paper frame with two veins and the pterostigma; `<name>_body`, `<name>_wing_fore_L` .. `_hind_R` (each with its film variants `_1`, `_2`), the wire `<name>_wire` (a bevelled poly curve) and its far end `<name>_hand`. Fly it with a `[[flight]]` ([Flights](#flights)). Options in `slots`: `size` (the span, 0.45), `whirr` (cycles the wings advance a pose, 0.41: they stand somewhere else on every pose, at 12 a second or 60), `amp` (70), `mid` (10), `lag` (the hindwings behind, 0.5 of a cycle), `droop` (perched, 4), `step` / `step_from` (the set's grid, as the paper theatre's), `wire` (its radius, 0.002 m), `hand` (the wire's far end in its frame until a flight keys it), `film` (0.8: the share of ink in the film at the tips), `clear_wing` (0.42), `smile` (true), `inks` (the film's colours: foam, iris, rose, gold). Roles: `straw`, `stripe` ("love"), `thorax`, `face`, `eye`, `pupil`, `shine`, `legs`, `wing`, `vein` ("text"), `spot`, `wire`. The iridescence: lit, the cellophane is see-through (blended) and its colour turns through the inks with the angle it is seen at, as a thin film's does; a flat look draws its film picture (clear bands of the inks over the cellophane's tint with a pale glint across: a cel tone, `texture = true`, the material's opaque viewport colour), and every wing has three copies with the bands moved on, one shown a pose (hide_render keyed on the step grid), so the colours shift from pose to pose as the wings whirr, on cream day paper and on plum night paper alike; perched, a flight holds them. Root properties `phase` (keyed: whirr a pose), `rest` (0 flying, 1 perched), `amp`, `mid`, `lag`, `droop`. Card: `use.look` head, body, tail; `use.anchor` belly (where the wire goes in), perch (under the feet) and hand (riding `<name>_hand`: a cut-out hand's anchor); `wire`, `dragonfly` |
+| `paper_planet` | a paper planet on a skewer, 0.8 m across: twelve paper gores in two close tones puffed between seams that stand as creases, as a crafter's globe, the top pole flattened under a calotte into a landing spot (0.14 m across the flat at 0.8 m), cut-paper craters glued on in two layers (a light rim, a dark floor), a wooden skewer up from below, and a toothpick through the shoulder carrying a striped paper cocktail flag (no lettering). Origin the ball's middle in place, front -Y. Options in `slots`: `size` (0.8), `up` (the clip second it is in place: it comes up from `depth` 1.6 m below over `rise` 0.7 s and is there ON `up`, a small overshoot after; absent: in place all along), `turn` (0.03 turns a second about the skewer, from `up`), `land` (a clip second or a list: something lands on it; it sinks `sink` 0.08 m on its skewer from that frame, bobs, tips and settles `settle` 0.018 m lower, the flag whipping by `whip` 1.5), `step` / `step_from` (as the paper theatre's), `seed` and `craters` (3, 7), `stripes` (the flag's, top first: foam, paper, iris). Roles `gore`, `gore2`, `cap`, `crater`, `crater_in`, `skewer`, `pick`. Keyed at build: `<name>_lift` (the rise, bob and tip) carries `<name>_ball` (turning) with its craters, skewer and pick, the pick its `<name>_flag` (shape key `whip`, -1.5 .. 1.5, turning about the pick); `<name>_top` rides the bob on the landing spot. Card: `use.anchor` / `use.look` `top` and `flag` (riding `<name>_top` and `<name>_flag_tip`), `use.rest` and `use.feet` `top`, `planet` (its times; `paper_planet.top(options, t)` is where the spot is, for keying what stands on it) |
+| `paper_plane` | a big folded paper dart of construction paper, 1.5 m long, that a figure 1.5 m tall rides side-saddle: one sheet folded as a child folds the classic dart (the corners to the middle twice, in half, each wing down along a line from the nose), its facets slabs of paper 6 mm thick whose ends meet on the plane that bisects each crease, their edges rolled and the folds' outsides rounded off (a `form` of 0.03), so the keel's two walls (a V) fuse into the bottom crease and everything runs to a point at the nose; each wing is two plies where the flap lies on it (its front, the classic diagonal across its top) and its leading edge is the sheet turned right back over itself, a bead two plies thick; cut-paper stars on the wings' tops and undersides and on the keel, a cut-paper stripe along each leading edge, pen speed lines (no lettering). Origin on the spine at half the length in the plane of the wings' undersides (the wings level), front -Y, +X its left. Options in `slots`: `size` (the sheet's length, 1.5: the plane is as long), `sheet` (its width over its length, 0.773), `keel` (the keel's depth at the tail over the length, 0.11), `seat` (a share of the length from the nose; default where the leading edge is 0.24 m ahead of her hips), `side` (`"L"`: her legs over its left wing, her right side toward the nose; `"R"`), `bank` (degrees, + its left wing down) and `pitch` (degrees, + its nose up), each a number or keys `[[t, degrees], ...]` (a monotone curve through them, held outside them), `flutter` (degrees each wing flexes about its root crease, 2, or keys; 0 still), `land` (a clip second or a list: from that frame it dips 0.6 x `sink` 0.05 m and comes back, the wings kicking), `step` / `step_from` (as the paper theatre's), `seed`, `doodles` (true). Roles `sheet` (the paper's outside: the undersides and the flaps on top), `inner` (its inside: the tops behind the flaps), `keel` (the keel's outside, a little darker: a piece of its own in a cut-out), `edge` (every edge of the sheet, the folded leading edges too), `star`, `stripe`, `ink`. The bank, the pitch and a landing's dip are keyed on the root (rotation mode YXZ: the bank about its own long axis, then the pitch, then the heading of `yaw`; the dip on its `delta_location` z), so a figure seated on it rides them, and `at` and `[[key]]`s on `location` and `rotation_euler` index 2 still fly it (a `[[key]]` on index 1, the bank, or 0, minus the pitch, replaces those slots); the pose stage seats her on the scene's first frame, so keep it level there. `<name>_wing_L` / `_R` turn about their root creases (local Y) for the flutter and carry `<name>_tip_L` / `_R`; `<name>_body` is the keel. Card: `use.sit` and `use.feet` `seat` (on the spine, her knees past the leading edge, her shins hanging below the wing), `use.anchor` and `use.look` `tip_L`, `tip_R` (riding the tips' empties: a trail or a target follows the bank and the flutter), `use.anchor` `nose`, `use.look` `plane`, and `colliders` for her sim (taken by default, `[sim.<cast>] props`): hidden boxes whose tops lie on the paper's top, 0.1 m deep (a skirt pressed under her as she sits is pushed back up, not out through a thin box's bottom), `<name>_col_wing_L` / `_R` (a band 0.2 of the length wide along each leading edge, riding its wing: her hair lies on the wing behind her and falls off at the real edge) and `<name>_col_spine` (0.16 of the length wide along the spine under her seat, riding the root), covering the paper within 0.35 m of her hips and 0.6 m behind her, never past its edges. A seated skirt also needs `[sim.<cast>.params.skirt] bend_max = 90`: at the default 30 its back cannot fold onto the paper and stands 4 cm down into it. `paper_plane.tips(options, t)` is where the tips are |
+| `paper_surfboard` | a longboard cut from card, 2.1 x 0.54 m and 0.04 m thick at the scale of a figure 1.5 m tall : a round pointed nose, the widest a little ahead of the middle, a squash tail cut straight across with rounded corners, a stripe of another card glued down the middle of the deck, a card fin under the tail (`fin`, true); `stripe_to` (metres from the nose tip, default near the tail: its full length) ends the stripe sooner, so a board stood up behind a figure shows it above her head only. It lies flat in its own frame: bottom z = 0, deck z = 0.04, nose -Y, tail +Y, the origin under the deck's middle. Card: `use.feet` `deck` (standing on it, the front foot to the nose), `use.rest` `deck` with `use.anchor` `head` and `hips` (lying along it, head to the nose), `use.grip` `carry` and `use.anchor` `carry` (the balance point on the right rail: under an arm), `use.anchor` `tail` (pointing out of the tail: stood upright on it, +Y down) with `use.grip` `upright` (one hand on the rail about 1.2 m up from the tail), `use.anchor` `nose`, `use.surface` `deck`; a hidden collider box under the deck's middle (`<name>_col_deck`) her hair lies on. Roles in `slots`: `deck`, `rail`, `bottom`, `stripe`, `fin`. A figure lying on it is turned by `[[key]]`s on her root (`rotation_euler` (-90, 0, yaw - 90) lays her on her back) keyed with the board's own |
+| `paper_car` | a toy car cut from card for the paper theatre, 2.6 x 1.3 m, sized round a small seated figure (1.2 to 1.5 m, short arms) : its side profile cut from card and extruded across it (bonnet, rear deck, side panels with a stripe), bumpers, a grille, two round headlamps on the bonnet, an upright exhaust stack at the tail's left corner, card-disc wheels with hubs and brass fasteners stuck on its sides. `kind` "open" (default: a cockpit with two seats, a dash and a steering wheel on a column, the driver on +X) or "saloon" (a cabin with windows, nobody inside: the cars of a queue). Faces -Y, origin on the floor under its middle; it never rolls. What moves is paper moved by hand on the step grid (`step` 12, `step_from`, `on` as [[stepped]] `on`): `idle` `[[from, to], ...]` the body shivers `shiver` (0.004) m on alternate steps while the engine runs; `cough` `[t, ...]` the body jumps up and pitches on the step held on each and a puff of paper smoke (`<name>_puff<k>`) leaves the exhaust, grows, drifts back and up and shrinks away; `cough_kick` (false) makes each cough a jump up ON its step that settles the next and is still by the third, the same each time (two coughs a quarter second apart read as two jumps), its puff popping out ON the step and rising clear of the exhaust within a quarter second; `honk` `[t, ...]` a jagged paper blast (`<name>_honk`) pops off the bonnet (or at `honk_at`, [x, y, z] in the car's frame; `honk_size` (1) times 0.4 m across), trembles and is gone after 0.5 s; `steer` `[[t, deg], ...]` (+ to the right) turns the steering wheel `<name>_wheel` (a hand riding it with `ride = "<name>_wheel"` goes with it). The open cockpit: `cowl` (0.7) the dash's top edge (m), `cowl_depth` (0) how far the dash reaches back from the firewall over the footwell (its face hangs 0.22 m from its top, the feet and shins under it; a dashboard of `dash` card lies on its top), `door` (0.62) the doors' tops, `bonnet_lines` (false) a centre crease down the bonnet's slope and two vent slits either side of it just in front of the firewall, strips of `dash` card on its top (other cars' bonnets stay plain), `wheel` ([0.16, 0.66]) the steering wheel's centre [y, z] behind the dash's face, `wheel_r` (0.11) its radius, `rake` (40) its axis' rise in degrees: a cowl as high as a seated figure's waist hides her lap from a camera above her hips; a wider wheel then holds her hands higher and further apart, over the dash and clear of her face (a wrist thread runs up past it). Objects `<name>_body` (an empty: what shakes; the shell, the column, the blast under it: parent a dash prop to it), `_shell`, `_wheels` (on the root), `_column`, `_wheel`, `_honk`, `_puff<k>`. Card: `use.sit` `driver` / `passenger`, `use.feet`, `use.grip` `wheel` (a ring), `use.anchor` `exhaust`, `honk`, `dash`, `dash_top_L`, `use.look` `road`, `dash`. Roles in `slots`: `body`, `stripe`, `inside`, `seat`, `dash`, `steering`, `tyre`, `hub`, `trim`, `lamp`, `glass`, `brad`, `blast`, `blast_core`, `smoke` |
+| `paper_gauge` | a dial gauge of card with no letters or digits: a round face `size` (0.16) m across with a rim, five ticks, a red zone at the empty end, a stop pin past it, a picture of what it measures (`icon` "pump": a fuel pump with its hose) and a needle on a brass fastener (`<name>_needle`, turning about its local y). Its face looks at -Y, the origin at the pivot. `level` `[[t, v], ...]` (1 full: the needle `sweep` (55) degrees right of up; 0 empty: as far left, on the pin), eased from key to key on the step grid (`step`, `step_from`, `on`); a fall that reaches 0 knocks the needle back off the pin `bounce` (7) degrees, a third of it on the next step, then still. Put it on a dash with `parent` (a `paper_car`'s `<name>_body`, so it shakes with the car) and turn it to the house with `rot`. Card: `use.look` `gauge`, `use.anchor` `pivot`. Roles: `face`, `rim`, `tick`, `zone`, `picture`, `needle`, `pin`, `brad` |
+| `paper_road` | a road of paper for the paper theatre: `lanes` (2) lanes of `lane` (1.7) m along +Y from `start` (-20) to `end` (60) m, a strip of grey card with paper dashes between the lanes, kerbs and verges of grass paper `verge` (3) m wide; at `end` the horizon: a sky flat `width` (40) m wide and `horizon` (9) m high (its top edge at `horizon` - 0.5 m, or higher at `sky_top`: a sky that fills a camera's frame to its top) and two rows of cut-paper hills before it, and between them `<name>_backcloth` (one flat colour, role `backcloth`: a key's ground; hide it with a `[[key]]` on `hide_render` where it is not wanted); a queue of `paper_car` saloons standing nose to tail at `cars` `[[x, y], ...]` (the road's frame; one mesh `<name>_queue`, the bodies painted `car1`..`car4` in turn); trees, telegraph poles and bushes on sticks (`scenery`, the kinds in turn: default `["tree", "pole", "bush"]`) along both verges every `spacing` (3.5) m, `scenery_size` (1) times their size (a tree 2.4 m, a pole 3.4 m), on a runner `<name>_scenery` that `crawl` `[[t, metres], ...]` pulls back toward +Y, a jump on the step held on each t (`step`, `step_from`, `on`), so cars that stand are seen to stand. Origin on the floor at the middle of the road's width, y 0. Card: `use.anchor` `lane<k>` (the lanes' middles at y 0), `use.look` `horizon`. Roles: `road`, `line`, `kerb`, `grass`, `sky`, `hill_back`, `hill_front`, `tree`, `trunk`, `pole`, `bush`, `backcloth` (foam), `stick`, `car1`..`car4`, and a car's own roles for the queue |
+| `paper_sea` | a sea of cut paper worked as a toy theatre's wave machine, standing free of the theatre : `rows` (7) strips of card standing across it along X from `front` to `back` (y; -2.3 .. 3.2 m), `low` (0.16 m) in front to `high` (0.62) behind, `width` (14 m) wide and a period and a slide more, each with a scalloped top whose swells lean and hook over (`period` [front, back] crest to crest) and a strip of foam paper glued along its crest; each slides to and fro along X on its own crank (`slide` of a period either way, once in `crank` [shortest, longest] s), the neighbours against each other; `lanes` [[y0, y1], ...] are kept clear (a board floats in one). `level` (keys [[t, z]]: eased, held outside) cranks the rows up or down, row k `stagger` x k s after the front one (a tide; or sunk under the floor for a camera straight above), `water` (keys, default the level's) moves the floor. The water's floor (`floor_size`, [40, 30] m) and the back cloth (`backdrop = {y, z, size}`: 9, -2, [40, 18]) are each one flat colour, roles `floor` and `cloth` (the key blue `#0099CD` by default: give them a flat tone so a `key` burns footage through them). `step`, `step_from` hold the motion on the paper grid; `seed`. Objects `<name>_row<k>`, `<name>_floor`, `<name>_cloth`. Roles: `wave_light`, `wave_dark`, `wave_back`, `crest`, `edge`, `cloth`, `floor` |
+| `paper_great_wave` | a great wave of cut paper in the manner of the old woodcuts, layered flats facing -Y : the body, `width` (11 m) wide, its crest line climbing from the left edge to the peak (`height` 4.6 m, `peak` 0.18 of the width right of the middle) as a line on a chart climbs, straight steps up with a few dips (the card's `wave.chart`), then hooking over into a lip with the hollow under it; bands glued on it echoing the crest line and the hollow, a fringe of foam claws along the crest (`fringe`, 1: as drawn; down to 0.1 thins its band and fingers so the lip's claws are what reads), and the lip's leading edge cut into `claws` (7) separate fingers of foam that reach out and curl over toward its tip, a gap between neighbours and a drop flung off each tip (they read as claws at phone size where a fringe reads as one white slab); and the curl, a second sheet `lip_width` (7 m) by `reach` (8 m) hinged along X just under the peak, its far edge cut into `claws` fingers the same way (spreading from its middle, a drop off each) on both faces, its back the hollow's `inside`. `curl` (keys [[t, degrees]]: -170 folded back out of sight by default, put away (hidden) past -100, 0 standing up out of the crest, positive over toward -Y) turns it; with `reach2` its far edge is straight and a second panel, the tip, `reach2` long and clawed, is hinged on it, folded the same way by `curl2` (keys, 0 by default): a lens in front of the wave is covered only by a ceiling over it and a curtain falling just in front of it, since one flat panel through a lens leaves half the picture open (the project solves the two lengths and last angles from its camera); `rise` (keys [[t, z]]) lifts the whole wave out of the water (its foot reaches 1.5 m under it); `step`, `step_from`; `seed`. Objects `<name>_wave` (an empty) with `<name>_body` and `<name>_lip` (its origin on the hinge), `<name>_tip` under the lip. `lean` (keys [[t, degrees]]) leans the whole wave toward -Y about its foot; `facing` -1 draws it curling toward -X. Roles: `body`, `band`, `band2`, `claw`, `lip` and `inside` (the curl's two faces, each one flat colour: a key colour lets footage burn through what comes over the lens), `edge` |
+| `paper_pointer_fish` | a school of flying fish cut from paper in the outline of a mouse pointer (an arrowhead and its notched stem for a tail), white card on a darker card cut a little larger with an eye, `size` (0.26 m) nose to tail, flying nose first in the x-z plane: `count` (6) fish wait `under` (0.45 m) the water at their `spots` ([[x, y]], dealt in turn); `leaps` (clip seconds) are dealt to them in turn, and ON its time a fish breaks the water and flies an arc `run` (1.1 m) along X (`dir` 1 or -1) and `height` (0.6) high, nose along its path, under again in `time` (0.55 s). `step`, `step_from`. Objects `<name>_fish<k>`. Roles: `body`, `rim`, `eye` |
+| `paper_scissors` | a child's craft scissors of card on a brass split pin, 0.13 m long at the scale of a figure 1.5 m tall (modelled on children's safety scissors): two pieces of card, each a grey blade with a round blunt tip and a pencil line along its cutting edge on both faces, and a handle of coloured card glued on the blade's outer face (a round end over the pin, a shank, the front piece's round thumb loop, the back piece's longer finger loop), every edge scissor-cut and rolled as the paper theatre's, and the split pin through all four cards (its domed head on the front, its legs folded along the back piece). Origin on the pin, the blades along +Z (the tips at 0.055), the loops along -Z (down to -0.075), the card in the X-Z plane (faces toward -Y and +Y). Root property `open` (0 shut: the blades lie over each other, the tips together; 1: a V of 60 degrees; `slots = { open }` its unkeyed value), keyed with `[[key]] prop = "open"`: simple-expression drivers turn `<name>_blade_a` (the front piece) by +30 x open about +Y through the pin and `<name>_blade_b` by -30 x open (`<name>_pin` is the back piece's child), clamped to 0 .. 1. Attached to a hand (`attach`) it steps with her `[[stepped]]` window (everything under her root does). Roles in `slots`: `blade_a` ("subtle:surface:0.45"), `blade_b` ("subtle:surface:0.25"), `loop_a` ("love"), `loop_b` ("gold"), `pencil` ("text:surface:0.2"), `brad` ("gold"); materials `<name>_blade_a`, `_blade_b`, `_loop_a`, `_loop_b`, `_pencil_a`, `_pencil_b`, `_brad`: a flat look draws a pencil line crisply inside its blade's piece when the two share a `[[vector.materials]]` group. Card: `length`, `bounds` (at any opening), `use.grip` `hold` (midway between the loops' middles, riding `<name>_hold` as they swing apart; `dir` +Z, `palm` -Y, and the fields of a pinch of both handles across the gap between the loops, its near edge the loops' bottom), `use.look` `pivot`, `tip` (midway between the tips, sliding down the V's middle line as they open) and `cut` (on the middle line 18 mm out, where a thread is cut: the blades close over it below open 0.27), riding the empties `<name>_pivot`, `_tip` and `_cut`; `scissors` (its numbers and objects). The cards are flat on purpose (exempt from the form guard); the pin is measured (form 0.04) |
+| `paper_cafe_chair` | a bentwood café chair of card for the paper theatre's café, round a figure 1.5 m tall: a round seat 0.44 m up (a disc of card, a pale cane top with its weave pencilled on, a band of card bent round its edge), four legs of bent card strips splaying a little to the floor, a ring of card joining them, the back two strips arching over a smaller loop and leaning back 9 degrees, brass split pins where the legs meet the seat. Its card is `cafe_chair`'s: `use.sit` `seat` (the hips 7.5 cm over the seat, facing -Y), `use.feet` `seat`, `use.rest` `seat_front`, `use.look` `back_top`, and hidden colliders `<name>_col_seat` (a cylinder) and `<name>_col_back` (a box) for the sim. Objects `<name>_body` (the strips), `<name>_seat`, `<name>_brads`. Roles in `slots`: `wood` ("gold:text:0.42"), `cane`, `cane_line`, `brad` |
+| `paper_cafe_table` | a small round café table of card for the paper theatre's café: a pale top 0.48 m across at 0.62 m with a gilt band round its edge on a pedestal of two card silhouettes slotted across each other (curled feet, a column, a flare under the top), and on it a cup on its saucer with coffee in it and a paper lily pad floating on the coffee. Slots: `rattle` (clip seconds: the cup and the saucer jump and chatter, still within 0.5 s), `step`, `step_from` (held on the theatre's grid), `seed`. Card: `use.anchor` `scissors` (where the scissors lie: on the top on her side, `dir` their blades' way, `normal` up) and `clear` (a clear place on the top, off the cup and the scissors, at (0.09, -0.1) of the table: where a small thing rests, a ball of yarn), `use.look` `cup` (riding the cup), `use.rest` `top`, a hidden collider `<name>_col_top`. Objects `<name>_table`, `<name>_saucer`, `<name>_cup` (under the saucer: it rattles on it). Roles `top`, `rim`, `base`, `cup`, `cup_band`, `saucer`, `coffee`, `pad` |
+| `paper_toy_theatre` | a child's card theatre for a café table : a box of card `width` (0.42) x 0.20 x 0.34 m, its origin on the table under its middle, front -Y (`scale` it with `[[prop]] scale`: anchors, colliders and the distances of its slots scale with it). A proscenium with a low gable (0.021 over the roof), a gilt medallion and star, a gilt band round the opening and a panel on each pillar where there is room; the opening 0.30 x 0.22 centred 0.16 up a true rectangle (straight edges, square corners: a picture fits it); behind it a scalloped valance (`<name>_valance`, its lowest point within a seventh of the opening's height) and two pleated curtains drawn back to the pillars (`<name>_curtain_L`, `_R`); the inside empty and light; the roof open in a slot 0.18 x 0.12 under the control. `clear` `[w, h]` makes it a booth laid round a clear opening of that size (a picture's own shape: 9:16 for a phone's frame): the curtains' inner edges straight down its sides, the valance's lowest point just over its top and at most a tenth of its height deep, the hole cut round them, nothing hanging into it; a front too small for it is refused. The control: two coffee stirrers crossed and tied, 0.14 across (`<name>_cross`), lying across the slot, a thread knotted under each end running straight down into the box behind the valance (`<name>_thread_<head|back|L|R>`). Slots: `lift`, `tilt`, `rock` (`[[t, value], ...]` eased from stop to stop: metres over the roof; degrees, positive dips its end at the frame's left; degrees it swings from `pivot` m over it, positive to the frame's left), `width`, `clear`, `thread_r`, `step`, `step_from`, `on` (clip seconds the step grid is re-phased at, as `[[stepped]] on`), `seed`. Card: `use.anchor` `opening_tl`, `_tr`, `_bl`, `_br` (the hole on the front's face), `picture_tl`, `_tr`, `_bl`, `_br` (the clear rectangle a picture fills, on the picture's plane behind the valance and curtains; without `clear` the overscanning plane's corners), `roof`, `slot`, `cross_rest`, `cross`, `hand_L`, `hand_R` (fingertips on the hand bar, riding empties under the cross: `ride = "<name>_cross"`) and `wrist_L`, `wrist_R` (where her wrists rest on the roof's back edge, her fingers reaching forward and down to the cross: they stay as it lifts), `use.surface` `opening` and `picture` (that same rectangle), `use.rest` `roof_back` (an edge to hook fingers over), `use.look` `opening`, `cross`; a hidden box collider `<name>_col`. Colour roles `front`, `box`, `trim`, `panel`, `valance`, `fringe`, `curtain`, `inside`, `medal`, `star`, `wood`, `thread` |
+| `paper_speech_balloon` | a blank cut-paper speech balloon on a thread: pale paper on a card cut a little wider (its outline), a tail toward whoever speaks (`tail` [x, z]), `size` (0.12 m wide, `aspect` 0.68), in its middle a scrawl of ink drawn again `scribble` times a second (8; `variants` 6 drawings, never the same twice running, never a letter), hung from its top on a thread `high` m long. Its origin its middle where it rests, face -Y. Moves, each there ON its time on the step grid (`step`, `step_from`, `on`): `swing` `{on, side = -1, reach = 0.6, dur = 0.42, out, out_dur = 0.45}` (swung in on its thread from that side, arriving still moving and settling; drawn back out, gone ON `out`), or `hoist` `{on, depth = 0.35, dur = 0.35}` (from below); `sag` `[[t, 0..1], ...]` (a notch down, rolled toward its tail, with a bounce ON each); `drop` `{at, land = [dx, dy, dz], fall = 0.45}` (the thread lets go ON `at` and whips up; it flutters away from its tail's side and lies flat, face up, at `land` from its place; the scribble stops); `gone`. Hidden before its swing or hoist. Card: `use.anchor` `top` (riding `<name>_top`), `face`, `use.look` `face`. Objects `<name>_balloon`, `<name>_scribble<k>`, `<name>_thread`. Colour roles `face`, `card`, `ink`, `thread`: give `face` and `ink` one `[[vector.materials]]` `group` |
+| `paper_coffee_cup` | a paper takeaway cup without its lid: a pale cup 9.4 cm tall with a rolled rim, a kraft band, a stripe under the rim, coffee with a curl of cream. Its origin on the table under its middle. `hold` `[[from, to], ...]` (clip seconds it is in her hands, `held` from its place: `[dx, dy, dz]` or keys `[[t, dx, dy, dz], ...]`; ON each `to` it is back on the table; a `to` past the scene's last frame keeps it in her hands through that frame, so a loop's last frame matches its first), `leap` (a clip second: ON it the cup jerks up `jolt` m (0.012) and three paper drops 2.6 cm long, already clear of the rim, are out to her sides (10 and 8.5 cm to her right, 9 cm to her left: beside her face, not over it), 5 - 7.5 cm over the rim at the top, turning on the step grid, and back down into it 0.31 s after the leap (gone by its 24th frame at 60 fps)), `step`, `step_from`, `on`, `seed`. Card: `use.anchor` `hold_L`, `hold_R` (palms on its sides), `wrist_L`, `wrist_R`, `rim`, `use.look` `coffee`, all riding empties under `<name>_cup` (`ride = "<name>_cup"`). Objects `<name>_cup`, `<name>_drop1` .. `3`. Colour roles `cup`, `sleeve`, `stripe`, `coffee`, `cream`, `drop` |
+| `paper_token` | a small flat token of cut paper held up between finger and thumb: `shape` (`heart`, the one there is) of `love` paper `size` m across (default 0.034) on a card of `surface` paper cut 2.5 mm wider round it (the pale rim, its shadow on the card), curled `curl` m across (default 0.0015), its face toward -Y. Its origin is the pinch, where finger and thumb hold it; it stands above it, its point 3 mm down in the fingers. `show` `[[from, to], ...]` (clip seconds): seen only inside them (there ON `from`, gone ON `to`; hidden in her closed fist outside); `hold` and `held` as `paper_coffee_cup`'s; `step`, `step_from`, `on` as `paper_theatre`'s. Anchors (riding `<name>_token`): `pinch`, `wrist_L` / `wrist_R` (where that hand's wrist goes, fingers up toward the pinch, its thumb tip at it); look `face`. Object `<name>_token`. Colour roles `paper` (`love`), `rim` (`surface`) |
+| `paper_pointer` | a teacher's pointing stick of the paper office: turned wood 0.72 m long (`length`, 0.3 .. 1.5) tapering from a rubber-capped butt to its tip, a band of tape where the hand holds it, and at its tip a paper star (`tip = "star"`) or a small paper hand pointing (`"hand"`), flat to the lens. Its frame: the hand's place at the origin, +Z toward the butt (0.12 m), the tip down -Z. Card: `use.grip` `handle` (a `pen` from the origin to the butt), `use.anchor` and `use.look` `tip` (riding the empty `<name>_tip_point`), `use.look` `butt`. Objects `<name>_stick` (measured by the form guard), `<name>_tip` (flat paper). Colour roles `wood`, `cap`, `tape`, `topper` (the star or hand), `topper_ink` |
+| `paper_stamp` | a rubber stamp of the paper office: a round wooden mount 6.8 cm across with a rolled top edge on a red rubber face with a hanamaru in relief (mirrored, as a stamp's is), a turned neck and a ball knob, 9 cm tall. Its origin the middle of its face, +Z up. Card: `use.grip` `knob` (a `pinch` of the ball), `use.anchor` `face` (pointing down: what comes down on a paper), `use.rest` `face`, `use.look` `knob`, and `stamp` (its height, the knob's). Objects `<name>_stamp`, `<name>_relief`. Colour roles `wood`, `rubber`, `relief`, `knob` |
+| `paper_party_hat` | a paper party hat: a cone of card 0.13 m across and 0.16 m tall (`size` scales it), two rings of a second card round it, a fringed paper pompom on its tip, an elastic hanging `elastic` m (0.2; 0 none) under its rim. Its origin the middle of its rim, +Z up: `attach` it to a head bone (`attach_rot = [-90, 0, 0]` stands it on a bone whose +Y is up) or put it on any point. `on` (a clip second, with `step`, `step_from`): there ON it, hidden before. Card: `use.anchor` `rim`, `tip`, `use.look` `tip`. Object `<name>_hat`. Colour roles `cone`, `stripe`, `pompom`, `elastic` |
+| `paper_star_sticker` | a gold star sticker of the paper office: a five-pointed star of `star` paper cut by hand, `size` m to its points (0.028: 5.6 cm across) on a card of `rim` paper cut 3.5 mm wider round it, just behind it (the sticker's die-cut rim). Its frame: its middle at the origin, its face to -Y, +Z up: `attach` it to a bone (`attach_rot` as a party hat's) or put it anywhere. `on` (a clip second): hidden before, there ON it (on `step` with `step_from`); absent, all along. Card: `use.anchor` `back`, `use.look` `face`. Object `<name>_star` (flat paper). Colour roles `star` (gold), `rim` (surface) |
+| `paper_doll_chain` | a chain of paper dolls: `count` (4, 1 .. 12) dolls each side of a middle `middle` m wide left empty (where a live figure stands), each a card `height` m tall (0.75) printed with the project's `picture` (required: a figure front on with its arms out, RGBA, its feet on the bottom edge; its hands are its outermost points, the hinges), cut round the figure with a rim of white card (`card_edge`), the dolls next to the middle mirrored, the next not, and so on, as a folded chain is; the print shows through on the back. Hinged at the hands: `open` (`[[t, n], ...]` dolls a side, linear between keys): the k-th doll is out ON the moment `open` reaches k, swinging out about the hand it hangs on over the 0.2 s before as an accordion opens, in front of the middle toward the lens (drawn from half way, edge on; folded before, over the figure in the middle, it is not drawn), rocking 14 degrees past and settling in 0.6 s; `zigzag` (degrees, 0 .. 60) stands the open strip folded as paper stands: the dolls at -zigzag, +zigzag, -zigzag ... to the chain's line, the first toward the lens (the span shrinks by its cosine). `hop` (clip seconds): ON each the whole chain is in the air (a crouch, off the floor a step before, up `jump` m (0.035; 0.12 reads in a wide shot) and down in 0.3 s, the landing squashing it 5 %); `hats` (a clip second): from it each doll wears a party hat on its crown. All held on `step` (with `step_from`). The chain spans `middle` / 2 plus `count` times a doll's hand-to-hand width (times the zigzag's cosine) each side: with 4 dolls 0.75 m tall of a T-posed figure, x ±2.55 m; inside a theatre 2.8 m wide (its curtains at about ±1.3 m on the floor) 3 dolls 0.91 m tall of a figure with its arms raised (its hands at 0.84 of its height, 0.44 of it apart), `middle` 0.54 and `zigzag` 36 reach ±1.24 m, the dolls' hands at 0.76 m where a standing figure's hands hold them. Card: `use.anchor` `hand_R`, `hand_L` (the end dolls' free hands, riding the empties `<name>_hand_R` / `_L`), `hold_R`, `hold_L` (the first dolls' inner hands, where the figure in the middle holds them, riding `<name>_body`), `use.look` `middle`, `chain` (the widths, the times each doll is out, the objects). Objects `<name>_body` (the hop: location z, scale z), `<name>_R<p>`, `<name>_L<p>` (a doll, its origin the hand it hangs on, turned about z), `<name>_R<p>_hat`. Colour roles `card_edge`, `cone`, `stripe`, `pompom` |
+| `paper_stick_mask` | a face on a stick, a toy theatre's stick puppet worked from below: the project's `picture` (required: a face, RGBA; cropped to its alpha with a margin) printed on card `height` m tall (0.3) and cut round with a rim of white card (`card_edge`), the print showing through on the back, on a wooden dowel (`wood`) glued up its back and running `stick` m (0.9) on below it. Its origin the card's middle, its face to -Y, +Z up: key its root (`location`, `rotation_euler`, CONSTANT on the set's steps) to bring it up from under the frame, wobble it and knock it away spinning. Card: `use.anchor` `stick` (the stick's end, where a hand holds it), `use.look` `face`, and `mask` (its numbers and objects). Objects `<name>_card` (flat on purpose), `<name>_stick`. Colour roles `card_edge` (surface), `wood` |
+| `paper_room` | a room box of card whose walls and ceiling come off panel by panel: the root the floor's middle, x from -`width`/2 to `width`/2 (2.6 m), y from `front` (-1.2) to `front` + `depth` (3.0), `height` (2.5), the lens on -Y. Walls are named as one sees them standing inside facing the front wall (`left` the +X wall, `right` the -X wall), each a row of card `panels` (`{front = 2, left = 3, back = 5, right = 4}`, whole numbers 1 to 12, numbered left to right as seen from inside facing it; the back an odd number from 3, its middle panel a `window` `{panel 0.68, opening [0.5, 0.75], sill 0.95, blind 0.42}` with a frame, a glazing cross, a sill and a lit blind over the top share; never false), the front's two halves with a small `peep` window `{z 1.15, size [0.5, 0.44], frame 0.015, rings}` on their seam (a thin pale frame, no bar across it; `rings` [inner, outer]: how far two bands of the lamp's light, `halo` then the dimmer `halo2`, reach beyond its frame on the outside, hugging it; false: no window), the ceiling two flaps hinged on the side walls' top edges (`ceiling[0]` on the left). `dress` `{wall: [[item, ...] per panel]}` hangs `poster` (a cut-paper picture: hills, moon, pines, sun; taped), `photo`, `photos` (three, tilted), `hoop` (an embroidery hoop with a stitched flower), `shelf` (books, a pot), `lights` (fairy lights swagged between nails, bulbs lit): pictures only, never a letter, nothing on the window panel, an item that does not fit its panel refused. `off` `{wall: [entry per panel], ceiling: [two]}`: an entry is nothing (it stays), a clip second, or `{t, tear, crack, sweep, across}`: the panel's first pose of motion is the step of the `step` grid that holds `t` (as the paper theatre's `held` snaps: a time written to four decimals counts as its step), tipping outward on its lower edge with its own card's wobble, out of sight 0.5 s after that step; `tear` (true or false, front panels only) rips it about its outer edge, counted in steps: with `crack` (true) it parts by a crack ON its step and is flung at the lens (turned, tipped and lifted toward it) the next, without at the lens ON its step; held there a step, it sweeps on past the lens over `sweep` seconds (1/30) with a pose on every frame (keyed off the step grid), and is gone; `across` (0.12 m) is how far its torn edge comes across the seam at the lens (where the lens stands from the seam); each half carries its half of the peep, its frame and its bands away; a flap swings up and outward from its step and falls away (0.75 s). `glow` `{at, radius 0.95, on}`: a lamp's amber pool glued on the panels round `at` (three rings, clipped to each panel, leaving with it); with `on` (a clip second) the pool on each panel is its own object `<name>_pool_<panel>`, out of sight until the step that holds `on` (the lamp switched on). `glow.tops` `[[x0, y0, x1, y1, z], ...]` (with `on`): level rectangles in the room's frame (a desk's top) the pool also lies on, where its spheres meet that level, `<name>_pool_top<k>`. `sky` `{distance 80, height 70, below 200, front true, night true}`: a backdrop card round each side (`<name>_sky_left|back|right|top`, the flat `key` colour footage replaces; `<name>_sky_front` in `night`) and, with `night`, a plum card `<name>_night_<side>` half a metre before each, hidden from its wall's first panel's step (the ceiling's first flap for `top`): the box stands in the dark until a wall opens. `sky.box` `{at, half 2.4, gone}` (`at` in the room's own frame: a seat's eyes): three more key-coloured faces `<name>_box_left|back|right`, each `half` out from `at` behind its wall, `2 half` wide and `1.5 half` tall about `at`'s height, so each is a 90-degree 4:3 picture seen from `at` and the three meet at the back corners (a game's quarter views keyed in are the right size from the seat and from every camera); each is shown from its wall's first panel's step until `gone` (the night cards go with their wall's first panel as ever, so the far key cards can carry a sky behind the box); a panel whose face is nearer than the panel is tall tips only as far as its face allows (5 cm short) and sinks below the floor instead, gone as soon, and a night card `<name>_skirt` hangs under the floor's front edge, a panel's height deep, so it is never seen sinking under the floor. `house` `{at [-5, 60], height 3.4, window 2.0, open, rings}`: a far cut-paper house facing -Y, `<name>_house`, the light inside its window `<name>_house_window`, a casement of two leaves `<name>_house_leaf_L` / `_R` (on their hinges; `open` [[t, openness 0..1], ...] swings them outward, eased between keys; nothing crosses the opening when open), `rings` the same bands beyond its window, clipped to its walls. `door` (a table or a list of them) `{name "door", wall "left", panel, width 0.8, height 2.0, at 0, hinge "right", open, swing 100}`: an opening notched up out of a panel's lower edge (`panel` default a side wall's front-most, the back's last, never the window's; one door a panel, each its own `name`; `at` its middle's offset along the panel; nothing else hangs on that panel and the lamp's pool leaves it), trimmed inside, and a leaf of card with two paper insets and a knob each side, `<name>_<door name>`, a child of its panel (it falls with it), hinged on the opening's `hinge` side as seen from inside and swung inward by `swing` degrees times `open` ([[t, openness 0..1], ...], linear between keys on the step grid: a bang is two keys a step apart); its roles `leaf` and `knob`. `seat` (an anchor, [0, 0.2, 0.5]), `seed` (1), `step` (12) / `step_from` (0). Objects `<name>_floor` (stays), `<name>_<wall><k>` (origin the middle of its lower edge), `<name>_ceiling<k>` (origin on its hinge). Anchors and look points `seat`, `sill`, `peep`, `wall_<wall>`, `<wall><k>`, `ceiling<k>`, `house_window`, and each door's name (the opening's middle, inside). Roles (`slots`): paper_room.ROLES (`card`, `card2`, `outer`, `floor`, `frame`, `pool`..`pool3`, `key`, `night`, `lit`, ...); flat card, tagged `mk_form_exempt` |
+| `paper_street` | a neighbourhood of small cut-paper houses on a dark ground with telephone poles and wires : the root the ground's middle at z 0. `ground` ([40, 40] m or false: a flat card of the dark `land`), `backdrop` ([y, width, height]: a flat card in the `key` colour facing -Y `y` m back, from 1 m under the ground, `<name>_backdrop`, casting no shadow: key footage into it). `houses` `[{at, yaw, size [2.4, 2.2, 2.0] (width, depth, eave), roof 1.1, window [0, 1.25] (x from the front's middle, z), pane [0.5, 0.55], lit [[t, colour], ...]}]`: each a closed box of card with a gable roof and a window cut in its front (`at` the front's middle, yaw 0 facing -Y) with a dark `pane` behind; from the step that holds each `lit` key its window shows that colour (a slot, a mix or a hex; `""` dark again): one object per colour, `<name>_house<k>_lit<j>`, shown while it holds. `poles` (`[[x, y] or {at, height}]`, `pole_height` 3.2 m, a crossbar across the first wire through each, one object `<name>_poles`). `wires` (`[[stop, ...] or {stops, sag}]`: a stop `"pole:<k>"` (its crossbar), `"house:<k>"` (its front under the eave above its window) or `[x, y, z]`; each span dips `sag` (0.05) of its length at its middle; `wire_radius` 0.012; `<name>_wire<k>`). `runs` (`[{wire, keys [[t, share 0..1 of its length], ...], size}]`: a light, `light_size` 0.22 m, its share linear between keys on the step grid, shown from its first key's step to its last's, `<name>_run<k>`). `step` (12) / `step_from` (0), `seed`. Anchors `house<k>`, `window<k>`, `pole<k>`. Roles paper_street.ROLES (`land`, `wall`, `wall2`, `side`, `roof`, `roof2`, `pane`, `frame`, `pole`, `wire`, `light`, `key`); flat card, tagged `mk_form_exempt` |
+| `cassette_multitrack` | a small cassette multitrack recorder: a flat box 0.32 x 0.24 m, its deck 0.058 m up, origin the middle of its underside, front -Y; on the deck a cassette well whose window shows two spools standing on it (the left with its pack of tape), a needle meter with no marks, four plain knobs and four faders, one record light. No letters, no maker's shape. `spin` (true, false or [[from, to], ...]: the spools turn at `rate` (0.7) turns a second and the needle trembles near the middle; outside, they hold and the needle rests; their angle depends on the clip second alone: `rate` turns for every second inside `spin` since clip second 0, whatever the pre-roll), `rec` (the same windows: the record light lit), `faders` (four levels 0..1), `step` (12) / `step_from` (0). Objects `<name>_body`, `<name>_caps`, `<name>_spool_L` / `_R`, `<name>_needle`, `<name>_light` / `_light_off`. Anchors and look points `light`, `spools`, `meter`. Roles cassette_multitrack.ROLES (`light`: the record light, `love`) |
+| `desktop_computer` | a beige desktop computer of about 1994 , no letters, no maker's shape, every cap blank. Origin the middle of the case's underside on the desk, front -Y. A flat case 0.42 x 0.40 x 0.14 m (its front at y -0.206: a 3.5-inch drive with its slot, an eject button and a light, a blank 5.25-inch bay, a power button and its light, thin vent slots; at the back a card's telephone socket); on it a 14-inch picture tube monitor on a tilt-and-swivel foot (`tilt`, `swivel` degrees about (0, 0.015, 0.165)): a moulded bezel, the tube's housing tapering back with vents, the glass a patch of a 1.1 m sphere 0.272 x 0.204 m showing, its own object `<name>_screen` in the role `screen` (a key colour, `#20c84a`; UVs over the glass) from `on` (true, false or a clip second), `<name>_glass` (role `glass`, dark) before it; a 101-key keyboard 0.46 x 0.19 m whose middle is `keyboard = [x, y, yaw]` (default [0, -0.36, 0]), its field rising 6 degrees, sculpted caps, on a coiled cable round the case's left side to the back. `press = [[t, key], [t, key, hold], ...]` takes a live key (`up`, `down`, `left`, `right`, `ctrl_l`, `mod_l`, `alt_l`, `space`, `shift_l`; each its own object `<name>_key_<k>`, the other caps `<name>_keys`) 3.5 mm down along its axis ON the step that holds t, for one step or `hold` seconds; `hold = {key = [[from, to], ...]}` holds it (a game's held keys); `power = [t, ...]` pushes `<name>_power` 4 mm in for a step; `drive` (true, false or windows) lights the drive's light; `insert = [from, home]` shows the drive's own disk `<name>_disk` (roles `disk`, `disk_label`, `disk_shutter`, `disk_ink`, `disk_hub`, `disk_media`) ON `from` with its leading edge 38 mm in, slides it in at an even pace and puts its last 8 mm in ON the step that holds `home` (the click), the eject button `<name>_eject` popping 3 mm out then; The power and monitor lights (`<name>_power_light`, `<name>_monitor_light`) are lit while the screen is on, the drive's while `drive` says; each has an `_off` twin. Held on `step` poses a second from `step_from`. Anchors (and look points): `power`, `power_light`, `slot` (the slot's mouth, dir into the drive), `slot_home` (a disk's middle home), `drive_light`, `eject`, `screen` (the glass's crown; `use.surface` `screen` with its size, normal and up), `monitor_light`, `phone` (the telephone socket, dir out), `key_<k>` (the top of each live cap, dir its axis); `use.rest` `desk`. Roles `case`, `panel`, `trim`, `vent`, `slot`, `bezel`, `glass`, `screen`, `keys`, `keys_dark`, `light`, `drive_light`, `light_off`, `cable`, `foot` and the disk's six. The caps take four materials in a checker (`<name>_keys`, `<name>_keys_1` .. `_3`; `<name>_keys_dark`, `_dark_1` .. `_3`; one colour role each) so a line look outlines every cap and a cut-out cuts each; in a pencil sketch from the room's distance give the letter caps and `<name>_case` one `group` and the dark caps another (`materials = [{match = ["<name>_keys", "<name>_keys_1", "<name>_keys_2", "<name>_keys_3", "<name>_case"], tone, group = "kbd"}, {match = ["<name>_keys_dark*"], tone, group = "kbd_dark"}]`): the dark keys' zones are drawn, not every cap |
+| `floppy_disk` | a 3.5-inch floppy disk , 90 x 94 x 3.3 mm, origin its middle, flat, the label's side up (+Z), the shutter's edge (the edge a drive takes first) toward +Y: the shell with its cut corner and rolled rims, the metal shutter over the leading edge on both faces (`<name>_shutter`; `shutter` true, false or [[from, to], ...]: slid 16.5 mm toward -X, its window over the media, for those steps), the label on the trailing half with a small doodle in pen strokes (`doodle`, true: a grinning little horned monster; no letters, no digits), the hub and two corner windows underneath. Anchors `thumb` (on the label near the trailing edge), `finger` (under it), `lead`, `trail`, `label`; `use.grip` `edge` (a `pinch` of the trailing edge). Objects `<name>_body`, `<name>_shutter`, `<name>_label`. Roles `body` (`iris`), `label`, `metal`, `ink`, `hub`, `media`. In a pencil sketch it keeps its colour through a `key` effect over the page's paper (`mask = "figure"`, `objects = ["<name>_*"]`) whose `plate` is a `plate = true` shot of the same camera in the vector look with `materials` giving the disk's materials their tone and every other (`"*"`) the page's paper flat, `lines = {outline = 0, inner = 0}`: the figure layer is the disk's whole coverage, also behind what stands in front of it, and the plate gives those pixels back as paper under their own pencil lines |
+| `disk_box` | a shoebox of floppy disks, 0.33 x 0.20 x 0.118 m under a lid 0.338 x 0.208 x 0.036 m (walls bowed a little, as card is), origin the middle of its underside, front -Y. `count` (24, up to 36) disks stand in three columns across it, labels to the front, the shutter's edge on the floor, each leaning back 10 degrees (`<name>_disks`); disk `pick` (9, counted down each column from -X, front to back; false: none) is its own object `<name>_pick` in the disk's colours with its doodle, its materials its own (`<name>_pick_<role>`). `lid = [[t, v], ...]` lifts the lid (`<name>_lid`) off, up and tipped back (v 0 on .. 1 off), `rise = [[t, metres], ...]` draws the named disk up out of its row, `gone = t` hides it from that step (a hand's `floppy_disk` takes over); all read at the step starts of `step` poses a second from `step_from`. Anchors `lid`, `side_l`, `side_r` (two hands carrying it), `front`, `pick` (the named disk's top edge, where finger and thumb take it), `pick_label`; `use.rest` `top`. Roles `box`, `cover` (the lid), `inside`, `disks` (a list of colours cycled over the row), `body` (the named disk's shell), `label`, `metal`, `ink`, `hub`, `media` |
+| `paper_advent_tree` | a tree-shaped advent calendar of cut paper with six doors, one over two over three, a figure behind each: three card tiers facing -Y (`height` 3.8 m to the tip, `width` 2.4 at the foot), each `depth` (0.72, at least 0.3) further back than the one under it so the figures behind the upper windows stand clear of those in front and the whole tree fits a view where six faces read; bough teeth on their sides, bough peaks and snow scallops along their top edges, a trunk in a snow bank, the bottom tier's card front at y 0. `doors` (six tables: top, middle left, middle right, bottom left, bottom middle, bottom right as seen from the front): `eyes` (how high her eyes are over her feet, 1.33: her shelf goes so they are 3 cm under the window's middle; a window too low for them is refused), `open` (clip second; absent: shut), `ease` (0: it bursts, a step before `open`, nine tenths open ON it, past and back on its hinge; seconds: it eases open over them), `strain` (seconds it rattles in its latch before it starts), `swing` (100 deg), `hinge` (L/R, the outer side), `picture` (bell, holly, heart, star, bauble, flake: a cut-paper picture on the door, never a digit), `at` ([x, z] its middle), `size` ([0.44, 0.46]); each window has a paper frame, a lit back wall `BACK` behind it under a lid of card (a camera above the tier in front sees the lid, not the wall) and a shelf. A garland swags across the tiers in a zigzag with its bulbs where none hangs over a window: `bulbs` [[t, colour], ...] top first (each lit ON its time and stays lit, a paler glow behind it; `flicker` [from, to] puts the glows out on about a third of the steps; `flash` [{t, rows, hold = 0.3333}] lights the bulbs of those garland rows, 0 over the top window .. 3 under the bottom windows, with their glows from the step that holds `t` for `hold` s, then back); fairy lights along the tiers' sides come on at `lights` (a clip second, or [bottom, middle, top]: a tier at a time) in `light_colors`; a gold star `star_size` (0.6) wide is carried down `fall` m over `drop` s onto the socket on the tip ON `star` (a clip second or {t, drop = 0.5, fall = 1.5}; hidden before). Opt-in `night` (true or {width 18, height 13, back 3.6, front 9, stars 90, flakes 36, moon [x, z, r], seed}): a plum backdrop with paper stars (two thirds round the tree, none behind the star's path) and a moon (by default up left of the tip, inside a view of the whole tree), snow drifts, a snow ground at z 0 from y -front to back, and six-pointed paper snowflakes in three sizes hanging on threads round the tree at depths from just in front of it to the backdrop, never over its outline, bobbing and turning. Motion held on `step` (12) poses a second from `step_from`. Roles: `ROLES` (`tree` pine, `snow` surface, `door` (top, middle right, bottom middle and right), `door2` (the left column), `inside` gold:surface, `gilt` gold the star on a `rim` of surface card, `sky` text:iris:0.2 the night, ...). Objects `<name>_tiers` (the card, its snow, the frames, the trunk, the bank, the socket), `_walls` (the windows' lit back walls), `_lids` (their lids), `_shelves`, `_door_<door>` (on its hinge), `_garland` (the cord and every bulb and light unlit), `_bulb<k>`, `_glow<k>`, `_lights0`..`2` (each tier's fairy lights lit), `_star`, `_night`, `_flake<k>`, `_thread_flake<k>`; `feet` ([middle, top], m) cuts the upper tiers' feet higher so that from a camera in front no window shows a tier behind it (a silhouette shot: keep `_tiers`, `_lids`, `_door_*`; accent `_garland`, `_bulb*`, `_lights*`, `_walls` for lit windows; hide the rest); flat card, tagged `mk_form_exempt`. Card: `use.anchor` `stand_<door>` (her feet), `window_<door>` (its middle), `tip`; `use.look` the same and `star`; `tree` (the doors, the bulbs' places, the star) |
+| `paper_maze` | a board of office partitions folded from paper, seen from above: `cells` ([10, 10], each 6 .. 40) of `cell` m (0.5) on a card board, its top at z 0 and its middle at the origin; two closed loops of corridor (`loops`: two rectangles of cells `[x0, y0, x1, y1]`, default two rings round the middle, one inside the other), each with a bay or two pushed out of or into it (`seed`); the rest of the cells grown from them as branches that end in dead ends, a little desk in each (`desks`, a folded card table, a screen, a stool) and one border cell left open as the way out, which no loop reaches. Every straight run of wall is one strip of paper `wall` m tall (0.18), `thick` (0.004) thick, folded accordion-wise two panels a cell `fold` m (0.03) deep, its top band the `rail`'s paper; a dark slot (`track`) runs round each loop through its cells' middles, the corners rounded. `count` pawns (8, 0 .. 24), shared by the loops' lengths and running the second loop the other way at `speed` m/s (1.6), are cards `height` m tall (0.36) printed with the project's `picture` (one to three files of one size: a figure's poses, RGBA, its feet on the bottom edge, shown in turn on successive steps: 1-2-3-2) cut round with white card: turned and leaned back toward `face` (a point, the lens: `lean` 1 faces it, 0 stands upright) or, `flat` (or without `face`), lying on the board as counters, their up away from the face's foot, the picture mirrored whenever the pawn runs the other way as `face` sees it (`heads`: the way the figure in the picture runs, `left`). Held on `step` (12, `step_from`, `on`), still outside `run` ([from, to]; default `turn`'s window). With `control` (a point) each pawn hangs on a thread (`thread_r` 0.0005 m) from it to the top of its head, and `bait = {at, size = 0.22, swing = 3, period = 1.6}` hangs a paper carrot (`carrot`, `leaf`) on its own thread from it, tied at `at`, swinging and turned to `face`. `turn = {from, to, turns = 1, pivot, axis}`: the board and all on it turn about `axis` through `pivot` (the axis from the frame's middle to a shot's lens turns the picture, the lens keeping still and what is not on the board with it), keyed on every frame, slow at both ends and fastest in the middle (twice the mean), square and still ON `to`; the threads follow on every frame. `clear = {at, radius = 0.16}`: a thread is hidden on the frames it would cross that ball as `face` sees it (a face). `jerk = {times, lift = 0.03, pull = 0.08, back = 0.25}`: ON each time (on the steps) the control is jerked up `lift` m (the threads' knots with it) and the bait pulled a further `pull` m up its thread, both sinking back over `back` s; `laps` (rings a second) runs each pawn a share of its own loop's length a second instead of `speed`; `halt = [[from, to], ...]`: the pawns stand still on their track (their last pose held). `shadow = {picture, height = 1.2, steps = [[t, x, y, deg], ...], out, z = 0.002}`: a flat cut-out of the picture's figure in the `shade` paper lying `z` m over the board, ON each step where it lies at rest at (x, y) (its head toward `deg` from +y), held to the next, gone from `out`; while the board turns it is laid where `face` sees that place (a cast shadow crossing the picture, not the board). Every point slot is in the prop's frame. Card: `use.look` `board`, `bait`, `control`, and `maze` (the plan's numbers, the exit, the objects). Objects `<name>_axis`, `<name>_spin` (the turn), `<name>_board` (the slab, `_tiles`, `_walls`, `_desks`, `_track`, the pawns `<name>_pawn<p>` with their cards `<name>_pawn<p>_<pose>` and `..m`, mirrored, one shown at a time: `trails` on `<name>_pawn*` echoes them), `<name>_thread<p>`, `<name>_bait`, `<name>_bait_thread`, `<name>_shadow` (in the board). Colour roles `board`, `tile`, `panel`, `rail`, `desk`, `screen`, `track`, `card_edge`, `thread`, `carrot`, `leaf`, `shade` |
+| `paper_drum_kit` | a small toy drum kit of card and paper for the paper theatre, sized for a seated figure 1.4 to 1.5 m tall with short arms: a stool (a round seat 0.42 m up, a domed paper top, a band of card round it, three bent strips of card and a ring), a kick 0.42 m across lying along y (a band of card rolled into a drum, a paper head glued on each end and a contrasting hoop band round each, brass split pins round the shell, two card spurs) with its batter head toward her and its pedal under her right foot (a card base and posts, a footboard hinged at its heel, a paper strap from its toe over the cam, a rolled paper beater with a felt ball), a shallow snare 0.30 m across on a stand of a rolled paper tube and three card legs in front of her a little to her left, a hi-hat at her left (two discs of gold card with a slight bow and pencil lathe rings, the lower one bell down, its footboard under her left foot) and one cymbal on a stand at her right front tilted 15 degrees toward her, and two sticks of rolled paper 0.30 m long. Origin on the floor under the middle of the footprint (1.03 x 0.81 m), front -Y, she sits at +Y facing -Y, her left +X. Slots: `kick`, `snare`, `hat`, `cymbal` (clip seconds of the hits), `open` (`[[from, to], ...]` clip seconds the hat's top is lifted 3 cm; closed on the lower one outside them), `step`, `step_from`, `seed`: the struck motion is keyed at build on a step grid re-phased at every hit (`stepped.phased`), each part ON its hit: the beater in from 40 degrees back and the footboard down ON a kick, the batter head giving, the beater back up between kicks and lifting 6 degrees further back before the next; the snare head giving ON its hit and the drum shivering; the closed hat tipping 3.5 degrees and settling (struck open, the top alone); the cymbal tipping 10 degrees, its struck edge down, and swinging back, still in about 0.8 s. Card: `use.sit` `seat` (the hips 7.5 cm over the seat, facing -Y), `use.feet` `pedals` (`L` and `R` the ball-of-foot points on the hat's and the kick's footboards), `use.anchor` `kick` (where the beater meets the batter head, `dir` its travel, `normal` the head's), `snare` (a stick tip's strike point, 3.5 cm off the middle toward her), `hat` (4 cm in from the top cymbal's edge on her side), `hat_open` (the same with the top lifted open: where an open hat is struck), `cymbal` (5 cm in, `normal` its face's), `kick_pedal`, `hat_pedal` (each with the `object` it rides), `use.grip` `stick_L` / `stick_R` (type `"hold"`: `center` the grip, 0.075 m from the butt, `axis` toward the tip, `length`, `radius`, `tip`, `object`; at rest the left tip 0.10 m over `snare`, the right tip 0.10 m over `hat`, crossed over the left), `use.look` `snare`, `hat`, `cymbal`, `kick`, and hidden colliders `<name>_col_seat` (a cylinder) and `<name>_col_snare` (a box). Objects `<name>_stool`, `_seat`, `_kick`, `_kick_head` (keyed scale along y), `_pedal`, `_beater` (origin on its axle), `_footboard` (origin on its hinge), `_snare` (origin on its head's middle) with `_snare_head` under it, `_snare_stand`, `_hat_stand`, `_hat_bottom` with `_hat_top` under it, `_hat_pedal`, `_hat_board`, `_cymbal_stand`, `_cymbal` (origin on its pivot), `_stick_L`, `_stick_R` (origin on the grip, under the root: re-parent them to a hand). Roles in `slots`: `kick_shell` ("love"), `snare_shell` ("foam"), `hoop` ("gold"), `head` ("base"), `cymbal_card` ("gold:base:0.3"), `cymbal_line`, `stand`, `leg`, `pedal`, `stool`, `seat`, `stick`, `beater`, `brad` |
 | `traffic_car` | an 80s car or truck for night traffic: `body` "sedan", "wagon" or "semi" (a cab-over tractor and a box trailer whose sides are `use.surface` `left` / `right`), colours `paint`, `trailer`, `glass`, `lamp`, `tail`, `marker`, emissions `lamps` (30), `tails` (9), `markers` (3.5), `beams` (real headlight spots: `beam_power` 900 W, `beam_angle` 55, `beam_tilt` 5). Faces -Y, origin under the middle; the card lists the wheels and beams, so a `[[vehicle]]` drives it |
-| `semi_truck` | an American long-nose conventional tractor and a 53 ft dry van on its fifth wheel, built for close shots (`semi_truck_layout.py`: proportions of a long-hood tractor's body-builder drawing, generic and unbadged): hood with crowned fenders and a tall grille, cab and 63 in mid-roof sleeper, a steer axle and two drive axles with duals and the van's tandem (11R22.5 tyres on polished ten-stud wheels, every wheel on its hub, axle and suspension), the van's landing gear, doors, lamps and tape, and a cab inside (seats, a 20 in wheel, a dash with lit gauges, a CB radio and its mic, a shifter, a dome light). Faces -Y, origin on the ground midway between the drive axles, the driver on +X; the bumper at y -7.14, the van's rear at +14.94. Roles in `slots`: `body`, `accent`, `trim`, `chassis`, `rubber`, `glass`, `headlamp`, `marker`, `taillamp`, `van`, `van_trim`, `tape`, `interior`, `dash`, `gauges`, `glow`, `display`, `wood`, `curtain`, `hose_red`, `hose_blue` (slots, '#hex', `slot:w,slot:w` blends whose parts may be `a:b:t` mixes). Options `trailer` (true; false: the tractor alone), `beams` (true: headlamp spots driven by `lamps`, `beam_power` 1100 W, `beam_angle` 50, `beam_tilt` 4), `mural` (an image file, project-relative / absolute / `~`, or a registry slug whose path is an image, painted on both van sides; `mural_left`, `mural_right`, `mural_back` per panel; `mural_fit` "cover" (default) / "fill" / "contain"; the image's alpha shows the van's colour, the joint strips stay on top). Root properties for `[[key]]` (also starting values in `slots`): `lamps` (1), `markers` (1), `brake` (0), `dash_on` (1), `dome` (0). Card: `wheels` (ten wheel ends, a dual pair one object) and `steering` (`<name>_wheel`, `ratio` 20, `wheelbase` 6.35), so a `[[vehicle]]` drives it; `lights` (the beams, `<name>_dome`, `<name>_dash_glow`); `use.sit` `driver` / `passenger`, `feet`, `grip` `wheel` (a ring riding `<name>_wheel`), `rest` `sill_L` / `sill_R`, `look`, `surface` (`left`, `right`, `back`: the van's panels; `door_L` / `_R`, `sleeper_L` / `_R`), `anchor`; box colliders and a ring; `trailer` {`object`: `<name>_trailer`, the empty every van part rides, `pivot`: the kingpin}. `semi_truck_card.py` builds the card (tested without Blender) |
+| `semi_truck` | an American long-nose conventional tractor and a 53 ft dry van on its fifth wheel, built for close shots (proportions of a long-hood tractor's body-builder drawing, generic and unbadged): hood with crowned fenders and a tall grille, cab and 63 in mid-roof sleeper, a steer axle and two drive axles with duals and the van's tandem (11R22.5 tyres on polished ten-stud wheels, every wheel on its hub, axle and suspension), the van's landing gear, doors, lamps and tape, and a cab inside (seats, a 20 in wheel, a dash with lit gauges, a CB radio and its mic, a shifter, a dome light). Faces -Y, origin on the ground midway between the drive axles, the driver on +X; the bumper at y -7.14, the van's rear at +14.94. Roles in `slots`: `body`, `accent`, `trim`, `chassis`, `rubber`, `glass`, `headlamp`, `marker`, `taillamp`, `van`, `van_trim`, `tape`, `interior`, `dash`, `gauges`, `glow`, `display`, `wood`, `curtain`, `hose_red`, `hose_blue` (slots, '#hex', `slot:w,slot:w` blends whose parts may be `a:b:t` mixes). Options `trailer` (true; false: the tractor alone), `beams` (true: headlamp spots driven by `lamps`, `beam_power` 1100 W, `beam_angle` 50, `beam_tilt` 4), `mural` (an image file, project-relative / absolute / `~`, or a registry slug whose path is an image, painted on both van sides; `mural_left`, `mural_right`, `mural_back` per panel; `mural_fit` "cover" (default) / "fill" / "contain"; the image's alpha shows the van's colour, the joint strips stay on top). Root properties for `[[key]]` (also starting values in `slots`): `lamps` (1), `markers` (1), `brake` (0), `dash_on` (1), `dome` (0). Card: `wheels` (ten wheel ends, a dual pair one object) and `steering` (`<name>_wheel`, `ratio` 20, `wheelbase` 6.35), so a `[[vehicle]]` drives it; `lights` (the beams, `<name>_dome`, `<name>_dash_glow`); `use.sit` `driver` / `passenger`, `feet`, `grip` `wheel` (a ring riding `<name>_wheel`), `rest` `sill_L` / `sill_R`, `look`, `surface` (`left`, `right`, `back`: the van's panels; `door_L` / `_R`, `sleeper_L` / `_R`), `anchor`; box colliders and a ring; `trailer` {`object`: `<name>_trailer`, the empty every van part rides, `pivot`: the kingpin}. |
 | `rail_track` | an 1860s standard-gauge railroad track (1435 mm) that lays itself as `laid` moves (see below): hewn ties 8.5 ft long every 2 ft (six variants with wane and adze marks), 56 lb/yd iron T rails in 30 ft lengths joined by fish plates and bolts, cut spikes hooked over the rail foot, optional tie plates (`plates`), on a ballast bed with sloped shoulders; from the root along +X, straight or round a gentle curve. Options `length` (30 m, rounded to whole tie spacings), `radius` (0: straight; m, > 0 bends left toward +Y, < 0 right, at least 50), `plates` (false), `seed` (1: the ties' variety), `laid` (its starting value; default the card's `track.done`: all of it). Roles in `slots`: `ballast` ("subtle:gold:0.25") and `ballast_dark` ("muted:ink:0.45") the stones, `tie` ("gold:muted:0.6") and `grain` ("gold:ink:0.7") the wood, `rail` ("muted:ink:0.35"), `railhead` ("subtle:paper:0.35": the running surface), `rust` ("love:gold:0.45"), `spike` ("ink:muted:0.35"), `plate` ("muted:ink:0.5": fish plates, bolts, tie plates). Card: `use.anchor` `front` (the empty `<name>_front`, on the centre line where `laid` is, at the rails' top: a camera target that rides the laying) and `last_tie` (the last tie's top: stand a spike in it), `use.look` `start`, `end`, `front`; `params` {laid}; `track` {length, radius, gauge, spacing, rail, done, ties, rails, plates, tie_top, rail_top, objects} |
-| `mile_post` | a mile post, its number in numerals built in code (`mkmmd/core/numerals.py`: a monoline skeleton per digit 0-9 in the proportions of the FHWA highway alphabets, Series E, made into meshes; no font file), standing on the floor at its origin (floor_center), its number facing -Y. `style` "railroad" (default): a 19th-century railroad mile post, a 6 x 6 in timber 1.30 m to its shoulder under a hipped top 55 mm high, its arrises chamfered 1 1/8 in and a season check down each face, painted white and weathered (rain stains from a greyed top, flaking paint, grime, a tarred foot), and on its front face 35 mm under the shoulder a cast-iron plate with a raised bead, four domed bolts and the numerals cast in relief (a condensed gothic 115 mm tall). `style` "interstate": a US reference location sign (MUTCD D10, freeway size, without the word MILE), a 12 in panel with 1.5 in corners and a white border, 10 in Series E numerals stacked one per row, bolted to a galvanised 3 lb/ft U-channel post with its punched holes, the panel's bottom 4 ft up; the sheeting glows a little (retroreflective), its border and numerals are flat graphic layers. Options `number` (a whole number 0 .. 999 or a string of 1 to 3 digits, "007" kept; "" (default) leaves the plate blank), `digits` (1 .. 3: the numerals the plate is sized for; default the number's count, 2 when blank: the railroad plate is 0.11 / 0.20 / 0.29 m wide, the panel 17 / 30 / 43 in tall); a bad style, number or digits is refused saying what to give. Roles in `slots`: railroad `post` ("paper"), `plate` ("ink"), `numerals` ("paper"), `wood` ("muted:gold:0.25": the bare timber where the paint is gone), `grime` ("ink:gold:0.3": dirt, rust specks), `foot` ("ink"); interstate `post` ("muted:paper:0.35": the galvanised post, the panel's back, the bolts), `plate` ("pine": the green signs' slot, as the `highway` set's), `numerals` ("paper"), `border` ("paper"). Objects `<name>_post`, `<name>_plate` (railroad) or `<name>_panel` and `<name>_border` (interstate), `<name>_numerals` (none on a blank plate). Card: `use.surface` `plate` (the numeral area on the plate's face: `[[text]] on = "<name>:plate"` writes on a blank plate; an interstate column is `text = "1\n0"` with `leading = 1.3`; give the text a colour that reads on the plate in your palette), `use.look` `plate` and `top`. Static |
+| `mile_post` | a mile post, its number in numerals built in code (a monoline skeleton per digit 0-9 in the proportions of the FHWA highway alphabets, Series E, made into meshes; no font file), standing on the floor at its origin (floor_center), its number facing -Y. `style` "railroad" (default): a 19th-century railroad mile post, a 6 x 6 in timber 1.30 m to its shoulder under a hipped top 55 mm high, its arrises chamfered 1 1/8 in and a season check down each face, painted white and weathered (rain stains from a greyed top, flaking paint, grime, a tarred foot), and on its front face 35 mm under the shoulder a cast-iron plate with a raised bead, four domed bolts and the numerals cast in relief (a condensed gothic 115 mm tall). `style` "interstate": a US reference location sign (MUTCD D10, freeway size, without the word MILE), a 12 in panel with 1.5 in corners and a white border, 10 in Series E numerals stacked one per row, bolted to a galvanised 3 lb/ft U-channel post with its punched holes, the panel's bottom 4 ft up; the sheeting glows a little (retroreflective), its border and numerals are flat graphic layers. Options `number` (a whole number 0 .. 999 or a string of 1 to 3 digits, "007" kept; "" (default) leaves the plate blank), `digits` (1 .. 3: the numerals the plate is sized for; default the number's count, 2 when blank: the railroad plate is 0.11 / 0.20 / 0.29 m wide, the panel 17 / 30 / 43 in tall); a bad style, number or digits is refused saying what to give. Roles in `slots`: railroad `post` ("paper"), `plate` ("ink"), `numerals` ("paper"), `wood` ("muted:gold:0.25": the bare timber where the paint is gone), `grime` ("ink:gold:0.3": dirt, rust specks), `foot` ("ink"); interstate `post` ("muted:paper:0.35": the galvanised post, the panel's back, the bolts), `plate` ("pine": the green signs' slot, as the `highway` set's), `numerals` ("paper"), `border` ("paper"). Objects `<name>_post`, `<name>_plate` (railroad) or `<name>_panel` and `<name>_border` (interstate), `<name>_numerals` (none on a blank plate). Card: `use.surface` `plate` (the numeral area on the plate's face: `[[text]] on = "<name>:plate"` writes on a blank plate; an interstate column is `text = "1\n0"` with `leading = 1.3`; give the text a colour that reads on the plate in your palette), `use.look` `plate` and `top`. Static |
 | `neon_sign` | a roadside motel / diner sign: a tall pole, a rounded board ringed by a neon tube and a smaller board under it, both `use.surface` (`face`, `sub`) for glowing [[text]]; options `width` (3.2), `tall` (1.5), `height` (6.5), `sub` ([2.0, 0.55], [] none), colours `board`, `neon`, `sub_neon`, `pole`, `glow` (7) |
 | `meteor`, `airplane` | sky events at clip seconds, seen from the root: a shooting star (`t`, `dur`, `from` / `to` [azimuth, elevation] of its head, `length`, `color`, `strength`, `distance` 2500) and an airliner's lights crossing (`t0`, `t1`, `from`, `to`, `lights`, colours `red`, `green`, `white` (a strobe), `strength`, `distance` 3000). Keyed at build from `mk_frame0` |
-| `line` | the space kit's line (`mkmmd/core/space.py`): a thin glowing line along +X from the root, `length` (40 m) long, `radius` (0.012), made of `seg` (0.25 m) segments `<name>_seg<k>`, with tick marks `<name>_tick<j>` every `ticks` m (0: none) across it, every `bar`-th (4) long (`tick` [short, long] 0.05, 0.12 m). Root property `extent` (0..1, key it): how much of the line there is from its `anchor` end (`"end"`, its +X end, or `"start"`): it retracts into that end, each segment shrinking toward its anchor-side end and each tick vanishing as the line passes it (drivers). `ripples = [[t, x, amp], ...]`: at clip second t a pulse runs out both ways from x metres along the line, a Ricker wavelet `amp` m high (negative: a dip with a lift either side), `ripple = {speed = 7, decay = 0.3, width = 0.5, life = 1.0}`; each segment is tilted to meet its neighbours (keyed). Colour `color` ("text") |
-| `hole` | a black hole's shadow: a sphere of `radius` (1.5 m) in `color` (black, no highlight) as `<name>_shadow` (tagged `mk_hole` = its radius: the [lens effect](#effects) bends the light round it). Root property `breathe` scales it (key it on the kicks). `use.look` `centre` |
+| `line` | the space kit's line: a thin glowing line along +X from the root, `length` (40 m) long, `radius` (0.012), made of `seg` (0.25 m) segments `<name>_seg<k>`, with tick marks `<name>_tick<j>` every `ticks` m (0: none) across it, every `bar`-th (4) long (`tick` [short, long] 0.05, 0.12 m). Root property `extent` (0..1, key it): how much of the line there is from its `anchor` end (`"end"`, its +X end, or `"start"`): it retracts into that end, each segment shrinking toward its anchor-side end and each tick vanishing as the line passes it (drivers). `ripples = [[t, x, amp], ...]`: at clip second t a pulse runs out both ways from x metres along the line, a Ricker wavelet `amp` m high (negative: a dip with a lift either side), `ripple = {speed = 7, decay = 0.3, width = 0.5, life = 1.0}`; each segment is tilted to meet its neighbours (keyed). Colour `color` ("text") |
+| `hole` | a black hole's shadow: a sphere of `radius` (1.5 m) in `color` (black, no highlight) as `<name>_shadow` (tagged `mk_hole` = its radius: the [lens effect](#frame-effects) bends the light round it). Root property `breathe` scales it (key it on the kicks). `use.look` `centre` |
 | `round_board` | a round chessboard round the origin (Byzantine chess is 4 rings of 16): `rings` (6) rings `<name>_r<i>` of `sectors` (16, even) cells from `inner` (2.2 m) out, each `width` (0.8) deep and `thick` (0.05), `gap` (0.03) between cells, light (`light`, "text") and dark (`dark`, black) alternating round a ring and from ring to ring. Root property `phase` (key it): ring i turns `omega_i * phase` radians about the centre, `omega_i = omega * (r_i / r_0) ** kepler` (`omega` 1, `kepler` -1.5: inner rings orbit faster and the board winds into a spiral). Every cell has an overlay `<name>_hot_r<i>s<j>` in `hot` ("love"), hidden: a `[[key]]` on its `hide_render` lights an attacked square. A prop `parent = "<name>_r<i>"` rides a ring. `use.rest` `top` (a plane), `use.look` `centre` |
 | `chess` | a chess piece standing on its origin, `height` (1 m) tall: `piece` `pawn`, `rook`, `bishop`, `queen` or `king` turned on a lathe (Staunton-like), or `knight` (a lathed base under a horse's head, a thick plate domed on both faces, facing +X), glossy (`rough` 0.12, `metal` 0, a clear coat) in `color` ("text"); `<name>_piece` |
 | `stars` | flat stars in the picture's plane, facing -Y: `points = [[x, z, size, t], ...]` (metres in the root's x-z plane, a size factor, and optionally the clip second it flashes: up to `gain` (1.8) times its size and back over `flash` (0.35) s), `kind` points (4), `inner` radius (0.3 of the outer), `size` (0.12 m), `depth` (0.004), glowing `color` ("text"); with `lines` (true) each star is joined to the next by a rod `<name>_line<i>` (`line_width` 0.01) that draws itself over `draw` (0.12) s as the next star flashes: a constellation, a melody as a piano roll |
-| `floor` | a floor to the horizon at z = 0 under the root, `size` (400 m) each way from it (`<name>_floor`): `kind` `mirror` (default: dark glass that shows what stands on it; the floor switches on EEVEE's screen-space ray tracing, which mirrors what the camera sees), `chess` (light and dark squares `cell` (2 m) across), `grid` (glowing lines every `cell` m, `line` (0.04 m) wide, at `glow` (3) in `color`) or `asphalt` (a street: angular stones of the aggregate, coarse and fine, standing out of the binder with polished tops, mottled by wear and patches; `cracks` (0.3: the share of a net of thin tar-sealed cracks round cells about 1.8 m across that shows, 0 none), `wet` (0 dry, 1 rain-wet: darker and as rough as 0.3), `puddles` (0: the share of the floor under standing water, flat pools as rough as 0.03 with a damp rim) about `puddle_size` (1.5 m) across, `seed` (1: other puddles, cracks and stones)). Colours `color` (the light squares, the lines, the asphalt's lightest stone; "text", asphalt "#a3a19c") and `dark` (black, asphalt's binder "#4a4946": a sun-bleached grey street); `rough` (mirror 0.03, chess 0.12, grid 0.08, asphalt 0.8 where dry), `metal` (0). The pattern blends its edges over a few pixels' footprint at the camera's distance, so far away a checker becomes its own grey and a grid dims instead of shimmering (`mkmmd/core/space.py` `checker`, `grid_lines`; the asphalt's stones fade to their mean tone, measured, once a pixel is wider than a stone), and it fades into `dark` between the two `fade` distances from the camera (`[40, 220]` m), or with `fade_to = "clear"` into nothing (any kind: a mix with transparency, dithered in EEVEE, so the world shows beyond: a [photo_world](#sets)'s own street). `use.rest` `top`. Floors that change with the song are three floors with `hide_render` keys on their `<name>_floor` objects |
+| `floor` | a floor to the horizon at z = 0 under the root, `size` (400 m) each way from it (`<name>_floor`): `kind` `mirror` (default: dark glass that shows what stands on it; the floor switches on screen-space ray tracing, which mirrors what the camera sees), `chess` (light and dark squares `cell` (2 m) across), `grid` (glowing lines every `cell` m, `line` (0.04 m) wide, at `glow` (3) in `color`) or `asphalt` (a street: angular stones of the aggregate, coarse and fine, standing out of the binder with polished tops, mottled by wear and patches; `cracks` (0.3: the share of a net of thin tar-sealed cracks round cells about 1.8 m across that shows, 0 none), `wet` (0 dry, 1 rain-wet: darker and as rough as 0.3), `puddles` (0: the share of the floor under standing water, flat pools as rough as 0.03 with a damp rim) about `puddle_size` (1.5 m) across, `seed` (1: other puddles, cracks and stones)). Colours `color` (the light squares, the lines, the asphalt's lightest stone; "text", asphalt "#a3a19c") and `dark` (black, asphalt's binder "#4a4946": a sun-bleached grey street); `rough` (mirror 0.03, chess 0.12, grid 0.08, asphalt 0.8 where dry), `metal` (0). The pattern blends its edges over a few pixels' footprint at the camera's distance, so far away a checker becomes its own grey and a grid dims instead of shimmering (`space` `checker`, `grid_lines`; the asphalt's stones fade to their mean tone, measured, once a pixel is wider than a stone), and it fades into `dark` between the two `fade` distances from the camera (`[40, 220]` m), or with `fade_to = "clear"` into nothing (any kind: a mix with transparency, dithered, so the world shows beyond: a [photo_world](#sets)'s own street). `use.rest` `top`. Floors that change with the song are three floors with `hide_render` keys on their `<name>_floor` objects |
 | `starfield` | stars streaming past the root along -X at `speed` (12 m/s), plus `surge = [[t, metres], ...]` of extra way (eased between the keys: a jump to light speed). `count` (900) stars per tile, `size` (0.035 m) across and `streak` (0) m long along X, in `color` ("text") glowing at `glow` (12), spread over `length` (160 m) along X, `width` (90) across and `height` (`[-1, 45]`), none within `clear` (5 m) of the X axis, where a character walks; `seed` (1). Two tiles `<name>_tile0` / `<name>_tile1` of the same stars leapfrog round the root (their X keyed per frame from the clock), so the field never runs out: together they always cover `-length` .. `length` |
 | `disc` | an accretion disc round a black hole: a flat ring `<name>_disc` from `inner` (2 m) to `outer` (7) about the root, white-hot (`hot`) inside going to `color` ("love") outward and dimming, at `glow` (5), its streaks (a noise stretched along the orbit: `streaks` (3) round it, `rings` (22) across) orbiting `spin` (0.3) turns a second at the inner rim, faster inside (angular speed as `(r / inner) ** kepler`, `kepler` -1.5): a driver on the frame runs the clock. Additive (it lights what is behind it and hides nothing); tilt it with `rot`. `use.look` `centre` |
 | `bedroom_desk` | an 80s writing desk, 1.20 x 0.60 x 0.74 m, three drawers; options `edge` (slot of the band round the top, "pine"), `drawers` (three slots, "foam,love,gold"); `use.rest` `top` and `front` |
@@ -1627,14 +1404,14 @@ prop. Library props (`library:<key>`); colour options are palette slots, the non
 | `penlight` | an idol fan penlight, 265 mm: a 31 mm handle with a soft ribbed grip, a pill button on its front (-Y) above the fist, a strap ring at its end, a clear collar and a frosted 24 mm tube with a domed tip that glows; it stands on the end of its handle along +Z (`<name>_body`, `<name>_tube`). The light is one of `colors` (palette slots, hex or `a:b:t`; default love, gold, foam, iris, rose, pine, text): root property `color` is an index into them (rounded, wrapping round the list), keyed CONSTANT to switch on a hit (or a lane's `values`, see [Keys](#keys)), `glow` (0..1) its level (0: frosted plastic, the tube tinted by the light as it glows); option `strength` (2: the emission at glow 1). Roles in `slots`: `handle` ("base"), `grip` ("overlay"), `button` ("text"), `collar` ("hl_high"), `ring` ("subtle"). Card: `use.grip` `hold` (type "hold": the 75 mm of handle a fist closes on, `axis` +Z toward the tube, `radius` 0.0155), `use.anchor` `tip` (`dir` +Z: where a light trail starts) and `light` (the tube's middle), `use.look` `tube` and `grip`. A move's fist holds it by its `hold`, or `attach` puts it in a hand |
 | `idol_stage` | a pastel idol stage: a riser on a rounded plan (`size` [6.0, 3.6], a superellipse) with a padded skirt bulging between a rolled foot and a rolled bullnose deck edge (gold piping round it), the flat deck at `height` (0.6 m); soft cushion steps (`steps` "front" (default, centred), "sides" (a flight on each side by the front corners, climbing toward the middle) or "none"; rise = height / n, n = ceil(height / 0.18)); LED panels at the back of the deck, each a rounded housing (rolled rim, piping bead) on slim posts with an LED dot-matrix face lit by a chase (default: a 2.2 m heart in the middle, a 1.3 m star either side, a 0.9 m heart outside each; `panels` = `[{shape = "heart" or "star", at = [x, z], size, pattern, color, alt}, ...]` replaces them, bigger panels standing further back); pixel bars on the front fascia under the bullnose, chased by the same field (see below). Root properties for `[[key]]`, also starting values in `slots`: `speed` (0.5 cycles a second: a card `rates` entry the keys stage integrates into `chase`; unkeyed `chase` runs at the starting speed from clip second 0), `chase` (the phase in cycles, keyable directly), `on` (1: the panels' level), `bars` (1: the light bars'). Options `pitch` (0.05 m: the dot pitch), `wave` (0.47 m: the bands' spacing), `glow` (2). Roles in `slots`: `deck` ("rose"), `skirt` ("iris"), `trim` ("gold"), `treads` ("rose:paper:0.4": the steps), `housing` ("overlay"), `heart` ("love"), `star` ("gold"), `heart_small` ("rose") (the default panels' lit dots), `alt` ("foam": the dim dots and pixels), `pixels` ("love": the bars' lit pixels), `metal` ("subtle": posts), `ground` ("ink": the LED faces). Origin floor_center, front -Y; form 0.00. Card: `use.rest` `deck` (a plane on the flat top in front of the panels' posts), `use.feet` `centre`, `left`, `right` (marks on the deck, her left at +X, `floor_z` = height: stand the cast at `[x, y, height]` with `feet = "<name>:centre"`), `use.surface` `heart` (the biggest heart's face, for [[text]]), `use.look` `centre` and `heart`, `rates`, `params`, `idol_stage` (the resolved panels, the flight, the bars). Objects `<name>_riser`, `_trim`, `_steps`, `_bars`, `_panel<i>`, all at identity under the root; materials `<name>_led<i>` and `<name>_pixels` carry the driven Value nodes `mk_chase`, `mk_on` / `mk_bars` |
 | `fuse` | a cartoon fuse: a rope (`<name>_cord`, 14 mm thick) that leaves a socket at the root, up and over in a curl, with a spiky spark (`<name>_spark`) that is lit at its tip and burns it down. Root properties for `[[key]]`, 0..1: `grow` (how much of the rope has sprouted, along its length; default 1), `burn` (how much has burned down from the tip; 0), `lit` (the spark's size, flickering; 0). Leave `grow` at 1 in the slots and key it from 0: the props stage measures the form as built. Options `points` (`[[x, y, z], ...]` from the root, the first `[0, 0, 0]`), `radius`; colour roles `cord` (text), `spark` (gold), `cap` (base); `use.look` `base` and `tip`. The spark has no parent (it rides the rope's end on a Follow Path constraint and copies the root's world scale), so `scale` and `parent` carry it too |
-| `burst` | a blast of pieces flung out from the root at a clip second: puffy hearts, five-point stars, cloud puffs, shards of glass, sherds and drops (pillows facing -Y; thin flat slivers with sharp edges, mirror-bright metal tinted their colour with a glow of their own; thick bits of a pot's wall curved round it, glazed, their outside to -Y; rounded drops of a liquid: `<name>_heart<i>`, `<name>_star<i>`, `<name>_puff<i>`, `<name>_shard<i>`, `<name>_sherd<i>`, `<name>_drop<i>`, the hearts tagged `mk_heart`), each easing out to its own reach while it pops in and spins in the picture's plane, then shrinking away; the directions are flattened toward the picture (x-z), so pieces fly across it more than at the lens. Drivers on the frame (the maths: `mkmmd/core/burst.py`), so a [freeze](#freezes) holds them mid-air. Options `count` (24), `seed` (1), `mix` (`{heart = 0.45, star = 0.35, puff = 0.2}`; `{shard = 1}` for broken glass, `{sherd = 0.8, drop = 0.2}` for a cup of tea smashed), colours `heart` ("love"), `star` ("gold"), `puff` ("text"), `shard` ("text"), `sherd` ("rose"), `drop` ("gold"), `glow` (0.3); how they fly: `aim` (`[x, y, z]` in the prop's frame: the pieces go out evenly over a cone of half-angle `cone` (60 degrees) about it instead, all round it, not flattened: `[0, 0, 1]` and 75 for a pot breaking on the floor), `tumble` (degrees a piece turns end over end over its life, its spin slowing with its flight, instead of a wobble that keeps its face to the lens) and `fade` (0.7: the share of its life after which a piece shrinks away; 1 keeps it where it comes to rest); root properties for `[[key]]`: `start` (the clip second it goes off; 0), `reach` (how far the farthest piece flies; 1.2 m), `life` (1.4 s), `spin` (360 degrees over a life), `size` (the largest piece; 0.16 m), `amount` (1; 0 hides every piece), `gravity` (0 m/s2: a piece falls down the prop's -Z by gravity times its age squared over two as it flies; a film's slow motion is a smaller one) and `ground` (-100 m: the height in the prop's frame no piece goes under; one coming down to it lies on it). A `[[key]]` on `start` with a `lane` sets it off again on every kick; one on the root's place carries the whole burst (a spill falling with its cup) |
-| `confetti` | paper confetti and streamers fired from the root in volleys on the hits: gently curled squares, hearts and five-point stars (flat paper die-cuts: `<name>_square<i>`, `<name>_heart<i>`, `<name>_star<i>`) and curly streamers (a paper strip curled into a helix, `<name>_ribbon<i>`, shot out along its flight and unrolling as it goes), matte two-sided paper in the `colors` with a small `glow` (tiny glints, never a flash), all tagged form-exempt (paper is flat by nature). Each piece flies out in a cone of half-angle `cone` about `aim`, slowed by linear air drag, tumbling and fluttering as it rains down, and shrinks away at the end of its `life` or as it comes down to `floor` (no part of it ever passes it). Drivers on the frame (the maths: `mkmmd/core/confetti.py`), so a [freeze](#freezes) holds them mid-air. Options `count` (60 per volley, up to 200), `volleys` (3, 1 .. 4), `seed` (1), `mix` (`{square = 0.55, ribbon = 0.15, heart = 0.15, star = 0.15}`), `colors` (`["love", "gold", "foam", "iris", "rose", "pine", "text"]`: palette slots, `#hex` or `a:b:t` mixes, shared out evenly over each volley), `aim` (`[0, -0.25, 1]`: up, a little toward the camera), `cone` (24 degrees), `ribbon` (0.5 m: a streamer's length), `glow` (0.25); root properties for `[[key]]`, also starting values in `slots`: `start` (0: the clip second it goes off), `reach` (3.8 m: how far the push carries the fastest piece, gravity aside), `drag` (0.5 s: how soon the air slows it), `fall` (0.7 m/s), `flutter` (0.14 m: the sway as it falls), `sway` (0.8 Hz), `spin` (1.2 rev/s: the tumble), `size` (0.05 m: the largest piece), `life` (6.5 s), `floor` (its height in the prop's frame; -1e4: none), `amount` (1; 0 hides every piece). With the defaults a volley shot from 1 m off the floor rises 2 to 3 m and rains down over about 5 s. Volley k reads `start<k>`: a `[[key]]` on `start` with a `lane` (`lane = "accent"`) is dealt round the volleys by the [keys stage](#keys) (the card's `deals`), so each volley falls its whole life while the next goes off (keep `life` under the time `volleys` hits take, or a volley that goes off again leaves the air at once); unkeyed, `start0` is `start` and the others never go off. Keep the prop upright: its pieces fall along its -Z. Card: `size`, `bounds` (the whole flight), origin `center`, front `-Y`, `blocks` false, `params`, `deals`, `confetti` {objects, volleys, count, fps} |
+| `burst` | a blast of pieces flung out from the root at a clip second: puffy hearts, five-point stars, cloud puffs, shards of glass, sherds and drops (pillows facing -Y; thin flat slivers with sharp edges, mirror-bright metal tinted their colour with a glow of their own; thick bits of a pot's wall curved round it, glazed, their outside to -Y; rounded drops of a liquid: `<name>_heart<i>`, `<name>_star<i>`, `<name>_puff<i>`, `<name>_shard<i>`, `<name>_sherd<i>`, `<name>_drop<i>`, the hearts tagged `mk_heart`), each easing out to its own reach while it pops in and spins in the picture's plane, then shrinking away; the directions are flattened toward the picture (x-z), so pieces fly across it more than at the lens. Drivers on the frame, so a [freeze](#freezes) holds them mid-air. Options `count` (24), `seed` (1), `mix` (`{heart = 0.45, star = 0.35, puff = 0.2}`; `{shard = 1}` for broken glass, `{sherd = 0.8, drop = 0.2}` for a cup of tea smashed), colours `heart` ("love"), `star` ("gold"), `puff` ("text"), `shard` ("text"), `sherd` ("rose"), `drop` ("gold"), `glow` (0.3); how they fly: `aim` (`[x, y, z]` in the prop's frame: the pieces go out evenly over a cone of half-angle `cone` (60 degrees) about it instead, all round it, not flattened: `[0, 0, 1]` and 75 for a pot breaking on the floor), `tumble` (degrees a piece turns end over end over its life, its spin slowing with its flight, instead of a wobble that keeps its face to the lens) and `fade` (0.7: the share of its life after which a piece shrinks away; 1 keeps it where it comes to rest); root properties for `[[key]]`: `start` (the clip second it goes off; 0), `reach` (how far the farthest piece flies; 1.2 m), `life` (1.4 s), `spin` (360 degrees over a life), `size` (the largest piece; 0.16 m), `amount` (1; 0 hides every piece), `gravity` (0 m/s2: a piece falls down the prop's -Z by gravity times its age squared over two as it flies; a film's slow motion is a smaller one) and `ground` (-100 m: the height in the prop's frame no piece goes under; one coming down to it lies on it). A `[[key]]` on `start` with a `lane` sets it off again on every kick; one on the root's place carries the whole burst (a spill falling with its cup) |
+| `confetti` | paper confetti and streamers fired from the root in volleys on the hits: gently curled squares, hearts and five-point stars (flat paper die-cuts: `<name>_square<i>`, `<name>_heart<i>`, `<name>_star<i>`) and curly streamers (a paper strip curled into a helix, `<name>_ribbon<i>`, shot out along its flight and unrolling as it goes), matte two-sided paper in the `colors` with a small `glow` (tiny glints, never a flash), all tagged form-exempt (paper is flat by nature). Each piece flies out in a cone of half-angle `cone` about `aim`, slowed by linear air drag, tumbling and fluttering as it rains down, and shrinks away at the end of its `life` or as it comes down to `floor` (no part of it ever passes it). Drivers on the frame, so a [freeze](#freezes) holds them mid-air. Options `count` (60 per volley, up to 200), `volleys` (3, 1 .. 4), `seed` (1), `mix` (`{square = 0.55, ribbon = 0.15, heart = 0.15, star = 0.15}`), `colors` (`["love", "gold", "foam", "iris", "rose", "pine", "text"]`: palette slots, `#hex` or `a:b:t` mixes, shared out evenly over each volley), `aim` (`[0, -0.25, 1]`: up, a little toward the camera), `cone` (24 degrees), `ribbon` (0.5 m: a streamer's length), `glow` (0.25); root properties for `[[key]]`, also starting values in `slots`: `start` (0: the clip second it goes off), `reach` (3.8 m: how far the push carries the fastest piece, gravity aside), `drag` (0.5 s: how soon the air slows it), `fall` (0.7 m/s), `flutter` (0.14 m: the sway as it falls), `sway` (0.8 Hz), `spin` (1.2 rev/s: the tumble), `size` (0.05 m: the largest piece), `life` (6.5 s), `floor` (its height in the prop's frame; -1e4: none), `amount` (1; 0 hides every piece). With the defaults a volley shot from 1 m off the floor rises 2 to 3 m and rains down over about 5 s. Volley k reads `start<k>`: a `[[key]]` on `start` with a `lane` (`lane = "accent"`) is dealt round the volleys by the [keys stage](#keys) (the card's `deals`), so each volley falls its whole life while the next goes off (keep `life` under the time `volleys` hits take, or a volley that goes off again leaves the air at once); unkeyed, `start0` is `start` and the others never go off. Keep the prop upright: its pieces fall along its -Z. Card: `size`, `bounds` (the whole flight), origin `center`, front `-Y`, `blocks` false, `params`, `deals`, `confetti` {objects, volleys, count, fps} |
 | `squeaky_hammer` | a squeaky toy hammer, 320 mm long: a pleated bellows head (180 mm, its axis along X) with a cap at each end, on a handle standing along +Z from its end at the origin; colour roles `head` ("love"), `caps` ("gold"), `handle` ("gold"); `use.look` `head` and `grip`. Root property `squash` (0..1) for `[[key]]`: the head 40 % shorter and 18 % rounder about its middle (key it up on each hit and back down). Put it in a fist with `attach`, `offset` and `attach_rot`, and play `bonk` with that hand (see [Moves](#moves)) |
-| `spike_mallet` | a giant wooden mallet, 1.24 m, that reads both as the moon rabbit's mochi pestle (a yokogine) and as a spike maul: a turned barrel head 0.46 m long and 0.24 m across (fuller at its middle, the faces crowned and their rims rolled, end grain on the faces) with an iron hoop near each face, its axis along X and its middle at z 1.12, the +X end the striking face, on a straight turned handle standing along +Z from its end at the origin (a swell at the end the lower fist rests on, a flare into the head, the tenon's end grain and wedge on the head's top); front -Y. Colour roles `wood` ("gold:ink:0.45"), `grain` ("gold:ink:0.6": the end grain), `band` ("ink": the hoops), `handle` ("gold:ink:0.3"). Static. Card: `use.grip` `hold` (type "hold": `center` [0, 0, 0.4], `axis` [0, 0, 1] toward the head, `length` 0.64, `radius` 0.0208, `profile` [[s, r], ...] from the head end), `use.anchor` `face` (the middle of the striking face [0.23, 0, 1.12], `dir` [1, 0, 0]), `use.look` `face`, `head` and `grip`. Swing it with `pound` (see [Moves](#moves)) (spike_mallet_layout.py) |
-| `golden_spike` | the ceremonial last spike of 1869 at its real size, 5 5/8 in (0.1429 m), standing on its TIP at the origin along +Z (so `at` a tie's top less how deep it is driven stands it in the tie), front -Y: a cut spike's square shank (17/32 in, rounded arrises, tapering a little) with a chisel point whose edge runs across X, a flared neck and a 25 x 19.5 mm head with rolled edges and a crowned top; round the shank's middle an engraved band between two raised beads (interlaced waves and dots cut in by the material: no lettering). Option `length` (m, 0.1429; 0.09 .. 0.40: the shank stretches, the head, point and section keep their size); `[[prop]] scale` scales it all. Colour roles `metal` ("gold"), `engraving` ("gold:ink:0.5"). Static. Card: `use.grip` `hold` (type "hold": the shank from the point to the neck, `axis` [0, 0, 1] toward the head, `radius` the section's, as long round), `use.anchor` `tip` ([0, 0, 0], `dir` [0, 0, -1]), `use.look` `head` (the crown) and `band` (golden_spike_layout.py) |
-| `toothbrush` | a giant manual toothbrush, 0.74 m (about 3.9 times a 190 mm brush, the handle kept fist-thick: 45 x 32 mm), standing on the end of its handle along +Z, the bristles facing -Y: ONE cage of superellipse rings (handle, neck angled forward, head) and 36 lathed tufts; colour roles `handle` ("iris"), `grip` ("rose": the soft panels), `bristles` ("surface"), `tufts` ("foam": the middle columns). Card: `use.grip` `hold` (type "hold": `center`, `axis` toward the head, `length` of the handle a fist may hold, `radius`), `use.anchor` `brush` (the middle of the bristles' tips, `dir` -Y), `use.look` `head` and `grip` (toothbrush_layout.py) |
-| `toothpaste_tube` | a giant toothpaste tube, 0.60 m (a 100 ml tube at about 3.4 times), standing on its crimp along +Z, the open threaded nozzle at the top: ONE cage from the ridged crimp up the body (each ring an ellipse keeping the tube's perimeter as it flattens toward the seal), over the shoulder, the helical thread and the lip, down the bore; colour roles `body` ("surface"), `shoulder` ("love"), `paste` ("foam", in the mouth), five body bands `stripes` ("love,gold,foam,iris,rose"), `cap` ("gold", with `capped = true`: a ribbed screw cap). Root property `squeeze` (0..1, a card param; a [[ribbon]] `from` its nozzle keys it) drives the shape key "squeeze": the body pressed flat round the hold. Card: `use.anchor` `nozzle` (the mouth, `dir` +Z, `radius` of the paste it lets out, 0.02), `use.grip` `hold`, `use.look` `nozzle` and `body` (toothpaste_tube_layout.py) |
-| `kaleidoscope` | a cardboard kaleidoscope toy, 230 mm long and 49 mm across, lying on its side on its two turned rims (the axis along +Y, 26.8 mm up, the eyepiece toward -Y; origin on the floor under its middle, so `at` on a table top or `place` lays it there). Printed paper with a coated sheen, the step of its seam underneath and wear where the rims rub: `pattern` ("roses": rose and clover motifs, "memphis" or "marbled"), `seed` (1), `wear` (0.6: how far the print is rubbed through there), `print` (`{role = slot}`: the print's own colour roles, `mkmmd/core/kaleidoscope_print.py`). The eyepiece: a turned cap with a painted dish, a brass eyelet round a 7 mm eyehole and a domed lens (its glint), the mirrors' dark tunnel and the view glowing at its end (`glow`, 1.2). The far end: a frosted window with beads and glass bits settled behind it (`beads`: their slots, "love,gold,rose,pine,foam,iris"). Colour roles `rim` ("love"), `face` ("gold"), `ferrule` ("gold"), `frost` ("surface"), `inside` ("text"). Root property `turn` (degrees, for `[[key]]`): the chamber and the view turn about the axis. Card: `use.look` `eyepiece` (the eyehole's centre: aim a camera there), `chamber`, `grip`; `use.anchor` `eyehole` (`radius` 3.6 mm, `object` `<name>_eyehole`: an empty there, so an insert's `anchor` is `'obj("<name>_eyehole").loc'`); `use.rest` `side` (an edge along the top of the tube: a hand rests on it with `grip = "rest"`); `use.grip` `tube` (a cylinder wrap round the paper, as the mug's `body`; to hold it up, `attach` it to a hand as the mic). The maths and the card: `mkmmd/core/kaleidoscope.py` |
+| `spike_mallet` | a giant wooden mallet, 1.24 m, that reads both as the moon rabbit's mochi pestle (a yokogine) and as a spike maul: a turned barrel head 0.46 m long and 0.24 m across (fuller at its middle, the faces crowned and their rims rolled, end grain on the faces) with an iron hoop near each face, its axis along X and its middle at z 1.12, the +X end the striking face, on a straight turned handle standing along +Z from its end at the origin (a swell at the end the lower fist rests on, a flare into the head, the tenon's end grain and wedge on the head's top); front -Y. Colour roles `wood` ("gold:ink:0.45"), `grain` ("gold:ink:0.6": the end grain), `band` ("ink": the hoops), `handle` ("gold:ink:0.3"). Static. Card: `use.grip` `hold` (type "hold": `center` [0, 0, 0.4], `axis` [0, 0, 1] toward the head, `length` 0.64, `radius` 0.0208, `profile` [[s, r], ...] from the head end), `use.anchor` `face` (the middle of the striking face [0.23, 0, 1.12], `dir` [1, 0, 0]), `use.look` `face`, `head` and `grip`. Swing it with `pound` (see [Moves](#moves)) |
+| `golden_spike` | the ceremonial last spike of 1869 at its real size, 5 5/8 in (0.1429 m), standing on its TIP at the origin along +Z (so `at` a tie's top less how deep it is driven stands it in the tie), front -Y: a cut spike's square shank (17/32 in, rounded arrises, tapering a little) with a chisel point whose edge runs across X, a flared neck and a 25 x 19.5 mm head with rolled edges and a crowned top; round the shank's middle an engraved band between two raised beads (interlaced waves and dots cut in by the material: no lettering). Option `length` (m, 0.1429; 0.09 .. 0.40: the shank stretches, the head, point and section keep their size); `[[prop]] scale` scales it all. Colour roles `metal` ("gold"), `engraving` ("gold:ink:0.5"). Static. Card: `use.grip` `hold` (type "hold": the shank from the point to the neck, `axis` [0, 0, 1] toward the head, `radius` the section's, as long round), `use.anchor` `tip` ([0, 0, 0], `dir` [0, 0, -1]), `use.look` `head` (the crown) and `band` |
+| `toothbrush` | a giant manual toothbrush, 0.74 m (about 3.9 times a 190 mm brush, the handle kept fist-thick: 45 x 32 mm), standing on the end of its handle along +Z, the bristles facing -Y: ONE cage of superellipse rings (handle, neck angled forward, head) and 36 lathed tufts; colour roles `handle` ("iris"), `grip` ("rose": the soft panels), `bristles` ("surface"), `tufts` ("foam": the middle columns). Card: `use.grip` `hold` (type "hold": `center`, `axis` toward the head, `length` of the handle a fist may hold, `radius`), `use.anchor` `brush` (the middle of the bristles' tips, `dir` -Y), `use.look` `head` and `grip` |
+| `toothpaste_tube` | a giant toothpaste tube, 0.60 m (a 100 ml tube at about 3.4 times), standing on its crimp along +Z, the open threaded nozzle at the top: ONE cage from the ridged crimp up the body (each ring an ellipse keeping the tube's perimeter as it flattens toward the seal), over the shoulder, the helical thread and the lip, down the bore; colour roles `body` ("surface"), `shoulder` ("love"), `paste` ("foam", in the mouth), five body bands `stripes` ("love,gold,foam,iris,rose"), `cap` ("gold", with `capped = true`: a ribbed screw cap). Root property `squeeze` (0..1, a card param; a [[ribbon]] `from` its nozzle keys it) drives the shape key "squeeze": the body pressed flat round the hold. Card: `use.anchor` `nozzle` (the mouth, `dir` +Z, `radius` of the paste it lets out, 0.02), `use.grip` `hold`, `use.look` `nozzle` and `body` |
+| `kaleidoscope` | a cardboard kaleidoscope toy, 230 mm long and 49 mm across, lying on its side on its two turned rims (the axis along +Y, 26.8 mm up, the eyepiece toward -Y; origin on the floor under its middle, so `at` on a table top or `place` lays it there). Printed paper with a coated sheen, the step of its seam underneath and wear where the rims rub: `pattern` ("roses": rose and clover motifs, "memphis" or "marbled"), `seed` (1), `wear` (0.6: how far the print is rubbed through there), `print` (`{role = slot}`: the print's own colour roles, `kaleidoscope_print`). The eyepiece: a turned cap with a painted dish, a brass eyelet round a 7 mm eyehole and a domed lens (its glint), the mirrors' dark tunnel and the view glowing at its end (`glow`, 1.2). The far end: a frosted window with beads and glass bits settled behind it (`beads`: their slots, "love,gold,rose,pine,foam,iris"). Colour roles `rim` ("love"), `face` ("gold"), `ferrule` ("gold"), `frost` ("surface"), `inside` ("text"). Root property `turn` (degrees, for `[[key]]`): the chamber and the view turn about the axis. Card: `use.look` `eyepiece` (the eyehole's centre: aim a camera there), `chamber`, `grip`; `use.anchor` `eyehole` (`radius` 3.6 mm, `object` `<name>_eyehole`: an empty there, so an insert's `anchor` is `'obj("<name>_eyehole").loc'`); `use.rest` `side` (an edge along the top of the tube: a hand rests on it with `grip = "rest"`); `use.grip` `tube` (a cylinder wrap round the paper, as the mug's `body`; to hold it up, `attach` it to a hand as the mic). The maths and the card: `kaleidoscope` |
 | `pillow_cloud` | a plump pillow (0.56 x 0.17 x 0.38 m: two stuffed panels sewn round a piped seam, the sides pulled in, folds at the ears, a polka-dot cotton case) that puffs into a cartoon cumulus (about 1.27 x 0.61 x 0.53 m, a flat soft underside): `<name>_pillow` and the cord in its seam `<name>_piping`, each with the shape key `cloud` (the same points on the cloud: `pillow_cloud_layout`). Held upright: broad faces +-Y, front -Y, origin at its centre. Root property `puff` for `[[key]]` (0 the pillow, 1 the cloud, up to 1.25 overshoots; its starting value in `slots`): the shape and the materials follow it (the print fades into a softly glowing white fluff, its underside shaded) and the cord sinks into the cloud. Roles in `slots`: `case` ("foam"), `dots` ("surface"), `piping` ("rose"), `cloud`, `shade`. Card: `use.anchor` `hug` (the middle of its back, `dir` [0, -1, 0]: the way its front faces), `use.rest` `hold_L` / `hold_R` (planes on its +X / -X ends, normals out), `use.look` `centre`, `cloud` {size, bounds} |
 | `giant_carrot` | a giant carrot, 0.60 m tip to shoulder (0.10 across it), standing on its TIP at the origin along +Z, a green-tinged domed crown and seven leafy fronds to ~0.33 m above the shoulder, faint rings and root-hair dimples; front -Y. Root properties `bite1` .. `bite4`: the clip second of each bite (default 1e4 = never; key CONSTANT, in order); bite k eats the end up to a scalloped, tooth-notched face centred 0.06 k above the tip (non-additive shape keys `bite<k>` on `<name>_body`, carved in over 0.05 s; the face shows the paler core rings) and throws its own chunks `<name>_chunk<k>_<j>` that fly, tumble and shrink away within 0.6 s, falling toward the world's floor however the carrot is held. `f0`, `fps` set at build. Roles in `slots`: `skin`, `flesh`, `core`, `crown`, `stem`, `leaf` (true colours). Card: `use.grip` `hold` (type "hold": `center`, `axis` [0, 0, -1] toward the tip, `length` of the grippable shaft, `radius` at its shoulder end, `radius_tip`, `profile` [[s, r], ...]), `use.look` `grip`, `tip`, `use.bite` `bite1` .. `bite4` (`point`, `dir` [0, 0, -1], `prop`) |
 | `carrot_plush` | a soft toy carrot, 0.34 m tip to top plus three stuffed felt leaves ~0.12 m above it, five minky gores with seam valleys, an embroidered face on its front (eyes with highlights, a smile, cheeks: graphic layers); origin at the body's middle, +Z tip to leaves, face -Y. Roles in `slots`: `body`, `leaf` (true colours), `face` ("text"), `shine` ("surface"), `cheek` ("love"), `stitch` ("base"). Card: `use.anchor` `hold` (the middle of its back, `dir` [0, -1, 0]: the way its face looks), `use.look` `face` |
@@ -1643,13 +1420,13 @@ prop. Library props (`library:<key>`); colour options are palette slots, the non
 | `sandbox_piano` | a children's wooden sandbox (2.2 x 2.4 m, stacked boards 0.30 m tall with rounded edges, triangular corner seats, bumpy sand at 0.22 m) holding a toy grand piano (two octaves of chunky keys between cheek blocks, a rim on a grand's plan with a gold plate and strings inside, the lid propped open 38 degrees on a slanting stick, a music desk, three turned legs and the pedal lyre going into the sand) and its padded bench. Keys 0.70 m and seat 0.45 m above the sand. Origin floor_center, front -Y; the pianist sits facing -Y with the bass at her left (+X), the lid opening to her right. Roles in `slots`: `wood`, `seats`, `sand`, `piano` ("love"), `lid` (= piano), `inside`, `plate` ("gold"), `trim`, `keys_white`, `keys_black`, `bench` ("iris"), `bench_wood`. Card: `use.sit` `bench` and `use.feet` `bench` (as the café chair's: `sit = "<name>:bench"`), `use.rest` `keys` (an edge on the white keys) and `sand` (a plane), `use.look` `keys`. Static |
 | `chalkboard` | a school chalkboard on an A-frame easel (about 1.67 m tall): rounded wooden legs, the back leg hinged at the top under a turned knob, a crossbar, the ledge with a chalk tray (white and pink sticks, a stub, a felt eraser), and a green-black slate (0.90 x 0.65 m) in a rounded wooden frame leaning back 12 degrees, with faint chalk dust. Origin floor_center, front -Y. Option `drawing` ("none"; "noughts": a game of noughts and crosses in chalk, a graphic layer). Roles in `slots`: `slate` ("#26332d"), `wood`, `chalk` ("paper"), `chalk_pink`, `felt`, `eraser` ("pine"). Card: `use.surface` `board` (the slate's face: `[[text]] on = "<name>:board"` writes on it), `use.rest` `tray` (an edge on the tray's lip), `use.look` `board`. Static |
 | `parent_cutout` | a giant picture-book parent cut out of construction paper, standing on its foot line (origin floor_center, faces -Y, +X the figure's left): `figure` "father" (default: narrow-lapel suit, slim tie, side-parted hair, his left forearm raised with the scolding index finger up, 3.29 m) or "mother" (A-line shift, Peter Pan collar, hem band, bouffant with a flip and a bow, hands on hips, 3.16 m); scissor-cut paper with layered details on a thick white die-cut card with rolled edges and a slight bow, a soft drop shadow (`<name>_shadow`, a graphic layer about 6 mm behind: it shows against a backdrop), brass paper-fastener brads. Roles in `slots`: `paper` (pine / rose), `shade`, `hair`, `detail`, `trim`, `accent`, `rim`, `shadow`, `brad`. Father: `<name>_hand` turns in the card's plane about the elbow's brad by angle = wag + wagging sin(2 pi wag_hz t) (drivers); root properties `wag` (degrees, counter-clockwise seen from the front; key it), `wagging` (0), `wag_hz` (2.5). Card: `use.hand` `wag` {object, pivot, axis [0, -1, 0], tip (the index fingertip at angle 0), prop "wag"} (father), `use.look` `head` |
-| `marionette` | a string puppet's control and threads (`mkmmd/core/marionette.py`): a wooden aeroplane control, `<name>_cross` (a main bar along her facing with the head bar across it, the head thread's eye over her head and the back thread's at its rear end) with `<name>_handbar` (a dowel hung under its front end: the wrists' eyes), and `<name>_legbar` (held apart in the other hand, 1.15 m in front of her and 0.5 m lower, so the knee threads clear a worn guitar), screw eyes where the threads are tied; or, `control = "stirrers"`, two coffee stirrers crossed and tied with thread (the main one, 1.0 m, with the head thread at its middle and the back thread at its rear; the one across it 0.3 m ahead of the head thread is the hand bar, the wrists' threads at its ends) and a third as long for the knees: flat birch sticks with round ends, 32 x 8 mm (a stirrer's 178 x 5.5 x 1.5 mm at the theatre's scale), each thread knotted round its stick in two turns; the threads `<name>_thread_<part>` and the piece a cut leaves on her `<name>_cut_<part>` (bevelled poly curves the `marionette` stage keys), the anchors `<name>_at_<part>`, the ends `<name>_end_<part>` (bone-parented to her by perform), `<name>_snip_<part>` (on each thread at its cut point: effects follow it), `<name>_rest` (a flat box 1.6 x 2.6 m, never rendered: the surface she lies on in the world, keyed under her, for the sim's colliders) and `<name>_grab` (where a `yank` holds her head thread), parts `head`, `back`, `wrist_L`, `wrist_R`, `knee_L`, `knee_R`. It takes its cast member through `[perform.<cast>] marionette` ([Marionette](#marionette)); `at` does not matter. Options in `slots`: `control` ("aeroplane", "stirrers"); roles `wood` ("gold:base:0.45"; the stirrers' "gold:base:0.66", birch), `eye` ("text:base:0.45"), `thread` ("text": the threads, the stirrers' knots and lashing); `radius` (0.0015: 3 mm thick threads, readable at 1080 in a medium shot; the marionette's `width` keys it over time). Card: `use.look` `cross`, `legbar` and `grab` (they ride the bars and the grab point: a gaze up at the cross, a hand on the yank) |
-| `colorbar_card` | a rounded 4:3 TV-screen card printed with colour bars (`mkmmd.core.colorbars`: the face `texture` at 1024 x 768 as an sRGB byte image, the back `back()`), edges rolled, its cut edge cream paper (role `edge`); origin center, the bars face -Y; options `size` ([0.60, 0.45]), `thick` (0.012), `style` ("both", "dawn", "true"); the bars take the palette's slots (rose-pine-dawn without one). No drivers: key the root (the `cards` frame effect tumbles its own). Card: `use.surface` `face` (the printed rectangle), `use.look` `centre` |
+| `marionette` | a string puppet's control and threads: a wooden aeroplane control, `<name>_cross` (a main bar along her facing with the head bar across it, the head thread's eye over her head and the back thread's at its rear end) with `<name>_handbar` (a dowel hung under its front end: the wrists' eyes), and `<name>_legbar` (held apart in the other hand, 1.15 m in front of her and 0.5 m lower, so the knee threads clear a worn guitar), screw eyes where the threads are tied; or, `control = "stirrers"`, two coffee stirrers crossed and tied with thread (the main one, 1.0 m, with the head thread at its middle and the back thread at its rear; the one across it 0.3 m ahead of the head thread is the hand bar, the wrists' threads at its ends) and a third as long for the knees: flat birch sticks with round ends, 32 x 8 mm (a stirrer's 178 x 5.5 x 1.5 mm at the theatre's scale), each thread knotted round its stick in two turns; the threads `<name>_thread_<part>` and the piece a cut leaves on her `<name>_cut_<part>` (bevelled poly curves the `marionette` stage keys), the anchors `<name>_at_<part>`, the ends `<name>_end_<part>` (bone-parented to her by perform), `<name>_snip_<part>` (on each thread at its cut point: effects follow it), `<name>_rest` (a flat box 1.6 x 2.6 m, never rendered: the surface she lies on in the world, keyed under her, for the sim's colliders) and `<name>_grab` (where a `yank` holds her head thread), parts `head`, `back`, `wrist_L`, `wrist_R`, `knee_L`, `knee_R`. It takes its cast member through `[perform.<cast>] marionette` ([Marionette](#marionette)); `at` does not matter. Options in `slots`: `control` ("aeroplane", "stirrers"); roles `wood` ("gold:base:0.45"; the stirrers' "gold:base:0.66", birch), `eye` ("text:base:0.45"), `thread` ("text": the threads, the stirrers' knots and lashing); `radius` (0.0015: 3 mm thick threads, readable at 1080 in a medium shot; the marionette's `width` keys it over time). Card: `use.look` `cross`, `legbar` and `grab` (they ride the bars and the grab point: a gaze up at the cross, a hand on the yank) |
+| `colorbar_card` | a rounded 4:3 TV-screen card printed with colour bars (the face `texture` at 1024 x 768 as an sRGB byte image, the back `back()`), edges rolled, its cut edge cream paper (role `edge`); origin center, the bars face -Y; options `size` ([0.60, 0.45]), `thick` (0.012), `style` ("both", "dawn", "true"); the bars take the palette's slots (rose-pine-dawn without one). No drivers: key the root (the `cards` frame effect tumbles its own). Card: `use.surface` `face` (the printed rectangle), `use.look` `centre` |
 | `practice_amp` | a 10-15 W guitar practice combo of the Frontman 15G / Crush 12 kind, unbranded, 330 x 300 x 180 mm on four rubber feet (origin floor_center, front -Y; 0.33 m to the handle's arch): ONE tolex cabinet shell (pebbled grain, rolled edges, a 19 mm frame round a front field recessed 14 mm), the grille cloth (a basket weave that fades to its mean colour past about 2 m) framed by a piping welt, a control panel across the field's top with an input jack, `knob_count` skirted knurled knobs over printed scales, a rocker switch and a faceted jewel lamp, a strap handle between chrome end caps, and eight corner protectors. Options `knob_count` (4: 3 .. 5), `glow` (0.8: the lamp's light, 0 off). Roles in `slots`: `tolex` ("rose"), `grille` ("text"), `piping` and `panel` ("surface"), `print`, `knobs`, `handle`, `rubber` ("text"), `corners` ("text"; false: no protectors), `metal` ("hl_high"), `lamp` ("love"). Card: `use.anchor` `jack` (the jack's mouth, `dir` -Y), `use.look` `front` and `panel`, a box collider `<name>_col`, `form_max` 0.7 (a box by nature: its cabinet) |
 | `paper_bunting` | craft-paper bunting on a wall (origin wall_center: the root on the wall midway between its ends, the room at -Y): a twine cord pinned (or taped) at both ends hangs in a catenary `sag` (0.14 m) under the line between them, its loose ends hanging past the pins, and paper pennants (`size` [0.14, 0.18] m) are folded over it, each hanging in the cord's frame a little off the wall with a swing, twist and curl of its own; colours cycle through `colors` (love, gold, rose, pine, foam, iris) with a little `tone` (0.07) between flags. Options `span` (1.6 m between ends at (±span / 2, 0)) or `ends` ([[x, z], [x, z]] in the prop's frame), `sag`, `shape` ("triangle", "swallowtail", "round"), `spacing` (the width + 0.035) or `count`, `seed`, `colors`, `tone`, `mount` ("pins" or "tape"). Roles `cord` ("gold:subtle:0.35"), `pin` ("love"), `tape` ("overlay:gold:0.25"). Objects `<name>_flags` (form-exempt), `_cord`, `_mounts`. Card: `use.anchor` `end_L` / `end_R`, `use.look` `middle` (the cord's low point) and `flags` |
 | `taped_papers` | a loose cluster of flat paper things taped to a wall (origin wall_center, the room at -Y): `pieces = [{kind, at = [x, z], size, rot, color, ...}]` in the wall's plane, each a hair in front of the one before, held by `tape` (1 or 2) strips of see-through masking tape at a jaunty angle, one `corner` curling `curl` m off the wall: `poster` (300 x 400 mm; `design` "sun", "heart", "stars" or "rainbow": flat shapes printed in the palette, `colors` its roles), `polaroid` (an 88 x 107 mm instant photo: `color` its picture's field, `ink` the shape of its `photo`: "heart", "sun", "moon", "star"), `moon` (a paper crescent), `star` (a five-point paper star), `card` (A6, or `shape` "heart"). The default layout spreads seven pieces over about 1.4 x 0.8 m round an empty gap near the origin (put the gap behind a face). Options `pieces`, `seed`, `tone`; roles `tape`, `paper` (the instant photos' frames, a poster's ground), `line` (the posters' frame line). Objects `<name>_<kind><i>` and `<name>_tape`, all form-exempt. Card: `use.look` `gap` (the middle of the biggest empty circle among the pieces, with its `radius`) and `centre`, `use.surface` `poster<i>`, `pieces` |
 | `bed_single` | a single bed with a Memphis quilt and pillows, head end at +Y (push it against a wall); options `pattern` ("memphis", "zigzag", "triangles", "plain"), `seed` (7), `quilt_colors`, `quilt_ground`, `pillowcase`, `frame` ("wood" or "tube"), `frame_color`, `headboard` ("slats" or "padded"), `headboard_color` |
-| `paper_cowboy_hat` | a cowboy hat folded of card (`mkmmd/core/everyday_props.py`, numpy, tested; every everyday prop below takes `on`, `off` (clip seconds: shown in [on, off)), `step`, `step_from` (poses a second, as the paper theatre's) and `size`): a child's: a crown 0.09 m high pinched in front with a crease along its top, a narrow brim 0.32 x 0.36 m across rolled up hard at the sides (from the front a shallow bowl) (`curl`, `dip`, `brim` [sides, front/back], `seat` [half width, half depth] of the head it sits on), a band, and `holes` `[[x, y, rx, ry], ...]` cut in the crown's top for a wearer's ears, each ringed by a rolled lip. `cuts` `[[x, y, rx, ry, z0, z1], ...]` (an angle in degrees may follow, turning rx's axis from +X): upright elliptic cylinders in the hat's frame cut out of every paper they meet (top, wall, band, brim) from height z0 to z1, each cut's edge rolled into a lip: an ear's way where it really passes the hat as worn (over the crown's rim, down its wall, through the brim); a hat with cuts is drawn finer. `crown = <colour>`: the crown's wall and top a paper of their own (role `crown`, `<name>_crown`), so a look tones it apart from the brim (a flat tone keeps one tone through a turn). Origin the middle of its seat, +Z up: `attach` it to a head bone (`attach_rot = [-90, 0, 0]` stands it; -100 pushes it back) or stand it on a post by `use.anchor` `post` (inside the crown's top). Anchors `seat`, `crown`, `post`, `ear_<i>`, `brim_front`. Object `<name>_hat`. Colour roles `card`, `band`, `lip` |
+| `paper_cowboy_hat` | a cowboy hat folded of card (every everyday prop below takes `on`, `off` (clip seconds: shown in [on, off)), `step`, `step_from` (poses a second, as the paper theatre's) and `size`): a child's: a crown 0.09 m high pinched in front with a crease along its top, a narrow brim 0.32 x 0.36 m across rolled up hard at the sides (from the front a shallow bowl) (`curl`, `dip`, `brim` [sides, front/back], `seat` [half width, half depth] of the head it sits on), a band, and `holes` `[[x, y, rx, ry], ...]` cut in the crown's top for a wearer's ears, each ringed by a rolled lip. `cuts` `[[x, y, rx, ry, z0, z1], ...]` (an angle in degrees may follow, turning rx's axis from +X): upright elliptic cylinders in the hat's frame cut out of every paper they meet (top, wall, band, brim) from height z0 to z1, each cut's edge rolled into a lip: an ear's way where it really passes the hat as worn (over the crown's rim, down its wall, through the brim); a hat with cuts is drawn finer. `crown = <colour>`: the crown's wall and top a paper of their own (role `crown`, `<name>_crown`), so a look tones it apart from the brim (a flat tone keeps one tone through a turn). Origin the middle of its seat, +Z up: `attach` it to a head bone (`attach_rot = [-90, 0, 0]` stands it; -100 pushes it back) or stand it on a post by `use.anchor` `post` (inside the crown's top). Anchors `seat`, `crown`, `post`, `ear_<i>`, `brim_front`. Object `<name>_hat`. Colour roles `card`, `band`, `lip` |
 | `backpack` | a plain school backpack 0.30 x 0.13 x 0.40 m: a soft body, a front pocket, a grab loop (`use.grip` `handle`, a pinch) and two straps; origin the middle of its back panel, which faces -Y (wear it with `attach` on the upper body). `fit = {width, spread, shoulder, over}` lays the straps over a wearer's shoulders (the shoulder's top over the origin, the chest's front ahead of the panel); `straps = "loose"` lays them flat down its back. `drop = [t, h]`: it leaves a hand `h` m up (the card's `bag.leaves_hand`), falls, lands standing ON `t` and tips onto its back (the empty `<name>_body` keyed). Anchors `handle`, `strap_L`, `strap_R`, `bottom`. Object `<name>_bag`. Roles `body`, `pocket`, `strap`, `loop` `strap_path = [[x, y, z, nx, ny, nz], ...]` fits the straps to one wearer instead of `fit`: the +X strap's centre line laid on her (the bag's frame, metres, not scaled by `size`) with her surface's outward normal at each point, mirrored for -X; each strap a flat band `fit.width` wide and 4 mm thick lying on that surface, in its own object `<name>_straps` (so `<name>_bag` is the bag alone, a hair collider's or a check's shape). Measure the path on the wearer's mesh at rest: over the shoulder between the neck and the shoulder's point, round under the arm into the bag's side, never where an arm lies against the body. |
 | `school_desk` | an American one-piece school desk: a moulded seat and back, a laminate top in front of it (-Y, 0.71 m high, 0.60 x 0.45) on a bent-tube frame, the top's arm on the sitter's right (-X), a book tray under the top. `use.sit` and `use.feet` `seat` (the sitter faces -Y), `use.rest` and `use.surface` `top`, anchors `notebook` (where a notebook lies, its bottom edge toward the sitter: yaw it 180) and `seat`. Object `<name>_desk`. Roles `top`, `seat`, `frame`, `tray` |
 | `spiral_notebook` | an open spiral notebook lying flat: two ruled pages 0.205 x 0.27 m (blue rules 7.1 mm apart, a red margin) on a cover, a wire coil down the middle; origin the middle of the coil at the pages' bottom edge (the reader's side, -Y). `keyed = true`: the right page is a flat card of its own, `<name>_page_key`, in role `key` (`#20c84a`), for a picture keyed into it by its colour or its coverage. `use.surface` and anchors `page_L`, `page_R`. Objects `<name>_book`, `<name>_page_key`. Roles `paper`, `rule`, `margin`, `cover`, `coil`, `key` |
@@ -1671,7 +1448,7 @@ prop. Library props (`library:<key>`); colour options are palette slots, the non
 **`hearts`**: `card = "library:hearts"`, `at` the middle of the column the hearts climb (the field faces -Y like a character). Build options (the
 `slots` of the `[[prop]]`; colours are palette slots): `heart` ("love"), `glow` (0.3; 0 = lit by the scene), `count` (16), `seed` (1),
 `size` (`[smallest, largest]` width in m), `puff` (0.42: the pillow's thickness as a share of the width) and any live parameter below as its
-starting value. The live parameters are custom properties of the prop root that drivers read every frame (no handler, no Python at render time);
+starting value. The live parameters are custom properties of the prop root that drivers read every frame;
 `[[key]]` keys them (`target = "hearts", prop = "amount", keys = [[t, v], ...]` swells the field in or out; `spread`, `sway` and `spin` are safe to
 key too; `rise` and `height` are a clock rate, so changing them mid-clip moves the hearts):
 
@@ -1695,8 +1472,8 @@ custom property `mk_heart`, so a silhouette shot makes them its accents: `keep =
 rise in two plumes, one each side of the axis, born at even intervals and climbing at one speed, so neighbours keep their distance and a flat
 silhouette never merges two of them. A heart is born at the bottom with the pop, climbs, sways and turns, shrinks away at the top and is reborn at scale 0,
 so nothing jumps but the pop; no part of it enters the column \|x\| < `clear` below `clear_top`, through any sway, turn or pop, so in a front view no heart crosses
-a figure standing in it. The position, turn and scale of every heart are drivers; each is a Blender simple expression of at most 255 characters (checked at
-build; see [AGENTS.md](AGENTS.md#pitfalls)). The maths and the parameter table are `mkmmd/core/hearts.py`.
+a figure standing in it. The position, turn and scale of every heart are drivers; each is an expression of at most 255 characters (checked at
+build; see [AGENTS.md](AGENTS.md#pitfalls)). The maths and the parameter table are `hearts`.
 
 **`butterflies`**: `card = "library:butterflies"`, `at` the mandala's centre (it faces -Y like a character); with `attach = "<cast>:head"`, `offset`
 and `level = true` a swarm rides her head and stays level while she nods. Build options (the `slots` of the `[[prop]]`; the colour roles of
@@ -1737,10 +1514,9 @@ clip second 0; keyed, the keys stage writes their integrals, so a speed change n
 clock itself (slow sines, 0.06 .. 0.25 Hz). A butterfly's wing-beat phase is `beats * k_i + phase + offset_i + hit beat + burst_flaps * s`.
 
 One object `<name>_swarm` is a mesh of one point per butterfly holding its seeded constants (and an `id`, so motion blur matches every
-instance from frame to frame) under the geometry-nodes modifier "Swarm": the swarm's maths (`mkmmd/core/butterflies.py`, written once
-against an ops interface: numpy there, one node per op here) runs once per frame on the points, and every butterfly's body and wings are
+instance from frame to frame) under the geometry-nodes modifier "Swarm": the swarm's maths runs once per frame on the points, and every butterfly's body and wings are
 instances of hidden sources `<name>_<style><way>_body`, `_wing_L`, `_wing_R`, picked by its style and colourway; drivers carry the root's
-properties onto the modifier's inputs and the scene frame onto its clip second (no Python at render time; a freeze holds them mid-beat). A
+properties onto the modifier's inputs and the scene frame onto its clip second (a freeze holds them mid-beat). A
 frame of 100 butterflies evaluates in about 5 ms. Card: `size` and `bounds` (the rings, orbits and drift; a burst flies out of them),
 origin `center`, front `-Y`, `blocks` false, `rates`, `params`, `use.look` `centre`, `butterflies` {count, rings, styles, combos, objects,
 sources, level, inputs}.
@@ -1771,8 +1547,7 @@ keys = [[12.0, 0.0], [15.0, 1.0]]
 ```
 
 **`rail_track`**: the live root property `laid` (metres along the centre line from the start, keyable) is how far the crews
-have come, and nothing exists past it. As it passes (`mkmmd/core/rail_track.py`, numpy, tested; the meshes and the card in
-`rail_track_layout.py`):
+have come, and nothing exists past it. As it passes:
 
 - a bed piece (one tie spacing long, `<name>_bed<k>`) grows from its start, the toe of its front ramp at `laid`;
 - a tie (`<name>_tie<i>`) appears when `laid` reaches its near edge, 0.45 m over its seat and tipped a few degrees, and
@@ -1789,8 +1564,7 @@ lifted, sliding), so key `laid` in steps of a tie spacing (the card's `track.spa
 (`track.rail`, 9.144: a rail per hit) from 0, each step gliding over part of the time between hits: a counting key does it
 (`step`, [Keys](#keys)). The track is whole from `track.done` (its length plus two spacings) on, the default starting value:
 leave it so in `slots` (the props stage measures the form as built) and give the counting key `start = 0`. Every part is
-moved by drivers on `laid` alone (Blender simple expressions; no Python at render time, so a [freeze](#freezes) holds the
-laying mid-drop); the meshes are shared (six ties, one set of spikes, a bed piece, a mesh per rail length). The empty
+moved by drivers on `laid` alone (so a [freeze](#freezes) holds the laying mid-drop); the meshes are shared (six ties, one set of spikes, a bed piece, a mesh per rail length). The empty
 `<name>_front` rides the front at the rails' top (target `"track:front"`). Keep `length` to what the camera sees: every
 tie spacing is three objects.
 
@@ -1810,9 +1584,7 @@ pulse = [[0.0, 0.0], [0.3, 1.0]]
 interp = "BEZIER"
 ```
 
-**`idol_stage`**: the panels' faces and the bars' lens are LED dot matrices drawn by their materials. `idol_stage_layout.py`
-writes the field once against an ops interface: numpy is the tested reference, each material the same maths as one shader
-node per op. The dots sit on a grid of `pitch` in the stage's x-z plane, round on the dark `ground` (every object stands at
+**`idol_stage`**: the panels' faces and the bars' lens are LED dot matrices drawn by their materials. The dots sit on a grid of `pitch` in the stage's x-z plane, round on the dark `ground` (every object stands at
 identity under the root, so a material's Object coordinates are the stage's frame: mkr draws no Texture Coordinate node
 with an object set). Each dot cell has a coordinate u by its panel's `pattern`: `sweep` x / `wave` (left to right in the
 stage's frame, so one sweep runs on across panels and bars), `rise` (bands up the panel, each holding the same share of
@@ -1917,7 +1689,7 @@ the targets `cast:<name>` and `{cast = "<name>", point}`, and a check's `cast = 
 | `at` | `[x, y, z]` metres of the model root (default the origin; in the frame of `parent` when there is one) |
 | `yaw` | degrees about Z; 0 faces -Y, positive turns toward +X (default 0) |
 | `parent` | name of an object the model rides on; `at` and `yaw` are then in its frame |
-| `physics` | `"mk"` (default): import without Bullet, so the chains move only where a `[sim.<name>]` table solves them. `"none"`: the same import, and the member is left out of `[sim]` even when it has a table (no secondary motion; the sim report says `skipped`). `"bullet"`: keep the author's rigid bodies and joints (Blender's rigid-body simulation then moves them; give the member no `[sim.<name>]`). Any other word is an error |
+| `physics` | `"mk"` (default): import without Bullet, so the chains move only where a `[sim.<name>]` table solves them. `"none"`: the same import, and the member is left out of `[sim]` even when it has a table (no secondary motion; the sim report says `skipped`). Any other word is an error |
 | `materials` | `{<PMX material> = {color \| tint \| hide}}`: changes the model's own materials in the scene (the file stays as it is). `color` (a palette slot or `#hex`) makes the material that flat colour: its texture off, its toon and sphere kept, the diffuse the colour and the ambient 0.4 of it (MMD lights it as ambient + 0.6 x diffuse); `tint` multiplies its diffuse and ambient colours (the texture's detail stays); `hide = true` draws it no more (alpha 0). A name the model lacks, an unknown key or both `color` and `tint` is an error that lists what there is; the cast report says per member what was done |
 | `shows` | `[[from, to], ...]` clip seconds the member is drawn in (a shot's way: from the frame of `from` up to the frame of `to`; default every frame). Outside them she is hidden from render on every frame, and so is what rides on her: what is parented under her root or armature (worn props, held ones), what her objects deform or carry (an armature or hook modifier, a surface deform) or hold by a Child Of constraint, and so on from those. It ends in the same CONSTANT `hide_render` keys a `[[key]]` would make (the keys stage, after the glitches; a hide already there stays), so her motion and sims run as before and the bake's `shown` rows leave her out of those frames, camera and shadows alike. Two scenes of one clip give each scene's members their scene's span ([Rendering](#rendering): a change to her draws her own frames only). A pair that is not two numbers with `from` before `to` is an error |
 
@@ -1941,9 +1713,7 @@ bone), a blush a material morph. When the model has group, bone, material or UV 
 model as imported) the stage binds mmd_tools' morph sliders: every morph becomes a shape key of a hidden `.placeholder` under the
 root, whose drivers sum each morph into the meshes' shape keys, the bone morphs' constraints and the material morphs' nodes. The
 perform stage's expressions and lip sync, a motion's facial keys and `mk q`'s `morph()` all use the placeholder then, so a group
-morph is keyed like any other and two morphs sharing a shape add up. Every mk Blender job opens the scene before it enables
-mmd_tools, and drivers that read `mmd_root` fail while the file loads; the job recompiles the drivers Blender marked invalid as
-soon as mmd_tools is on (`mkmmd.blender.runtime.revalidate_drivers`).
+morph is keyed like any other and two morphs sharing a shape add up.
 
 The per-member tables of the later stages are checked before their stage runs: `[pose.<name>]`, `[perform.<name>]` and `[sim.<name>]`
 must be named after a cast member, and a key the stage does not read is an error that lists the cast or the known keys
@@ -1959,13 +1729,12 @@ holds. It eases in from the rest pose over `[scene] settle_frames` (24) at the s
 `start + settle_frames`, Bezier; the arm IKs' influence goes from 0 to 1) and then holds: the base pose that `[[motion]]` plays
 under, `[perform]` moves and `[sim]` reacts to. The stage reads the scene at frame `start`, so props that
 [vehicles](#vehicles) moved are read where they stand there. A member without a `[pose.<cast>]` table, or with an empty one (a WARNING
-in the log), is not posed, but a prop that `wear` puts on it is still worn; `[perform]` and `[sim]` still work on it. The stage needs the cast and the props its keys name; grips need the CLI's
-Python with scipy (the solver runs there).
+in the log), is not posed, but a prop that `wear` puts on it is still worn; `[perform]` and `[sim]` still work on it. The stage needs the cast and the props its keys name.
 
 Rotations are composed in the armature's axes (the model faces -Y: x its left, y behind it, z up), so characters riding a
 vehicle keep correct keys: a bone's posed rotation relative to rest is `D_bone = D_parent . q`, the bone-local key is
 `R^-1 q R` with `R` the bone's armature-space rest rotation, and a chain such as `upper_body` → `upper_body2` → `neck` → `head` is
-keyed from the wanted deltas with `q_child = D_parent^-1 D_want` (`mkmmd/blender/keys.py`). Angles are degrees: positive `lean`
+keyed from the wanted deltas with `q_child = D_parent^-1 D_want`. Angles are degrees: positive `lean`
 bends forward, positive `turn`, `hips.yaw` and `head.yaw` turn toward the character's left, positive `head.pitch` looks down
 and positive `head.roll` tips the head toward its left shoulder.
 
@@ -1990,7 +1759,7 @@ thumb tucked); or a table `{index = [8, 10, 0], middle = [10, 12], thumb = [0, 8
 first three joints (`thumb0`, `thumb1`, `thumb2` for the thumb; a number alone is the first joint; a finger or joint left out
 stays straight; `thumb = "tuck"`, `"ring"` or `"cross"` solves it, below). The presets bend (fingers / thumb, degrees per joint)
 `relaxed` 14, 22, 14 / 8, 10, 8; `curled` 35, 50, 35 / 14, 18, 14; `fist` 80, 95, 65 / 25, 35, 40, and `point` its three curled
-fingers as `fist` (`mkmmd/core/fingers.py`). The rotations turn about each finger's own flexion axis (`joints`). Curled that way
+fingers as `fist`. The rotations turn about each finger's own flexion axis (`joints`). Curled that way
 a thumb only swings out of the palm's plane: it can neither cross the palm nor turn its pad to a fingertip, so a thumb that
 must touch something is solved per hand from its rest bones and skin:
 
@@ -2015,7 +1784,7 @@ at the wrist's head) bends the elbow toward the pole empty `<cast>_elbow.<L|R>`,
 down the forearm, so a sleeve turns with the hand instead of the hand turning inside the cuff), and the twist bones are held in
 range whatever drives the arm, the IK, a motion strip while the hand is let go, or both at a hand-off (a clamp, so the turn
 levels off rather than jumps): the forearm's within -75 to +85 degrees of MMD's rest roll (`mk_forearm_limit`: the range of
-`mkmmd.core.armtwist.FOREARM`, -90 to +100, + supination, less the 15 degrees the wrist may turn the hand on past it,
+`armtwist.FOREARM`, -90 to +100, + supination, less the 15 degrees the wrist may turn the hand on past it,
 `mk_wrist_roll`), the upper arm's within 85 either way (`mk_arm_twist_range`), and within 75 while the IK holds the arm
 (`mk_arm_twist_limit`; the twist bone is left out of the IK). A goal that asks more leaves the hand short of its roll instead of
 wringing the sleeve into a flat pillar, and the moves library turns the elbow so that none does ([Moves](#moves)); a dance's
@@ -2024,7 +1793,7 @@ The wrist's head is held on the forearm's end (`mk_wrist_on_arm`: rigs put it a 
 axis). The IK's pole angle is solved per arm from its rest pose, with the forearm pre-folded 20 degrees toward the front (the
 solver starts from that fold), so the elbow points at the pole on either side of any rig. That fold makes the IK's elbow a
 hinge whose crease faces forward at rest: MMD's rest roll (palms down, thumbs forward) is the forearm's mid-prone neutral, and
-`mkmmd.core.armtwist.twists` predicts both twists of an IK-posed arm from its joints and hand within about a degree (the same
+`armtwist.twists` predicts both twists of an IK-posed arm from its joints and hand within about a degree (the same
 definitions `joint_limits` measures). These empties are the names checks and `[[key]]` address. A hand needs one of
 `at`, `rest`, `grip` or `keys`. The goals of a seated character ride with its seat prop; a standing character's stay in the world
 unless `ride` says otherwise. The wrist goal is keyed at the end of the settle (and at the keys' times), the influence eases
@@ -2044,7 +1813,7 @@ in over the settle.
 | `ride` | the goal follows something. `"<object>"` (a steering wheel, `"car_wheel"`): the goal is parented to it. `"cast:<name>.<bone>"` (this character's own name; the chest is `cast:rin.upper_body2`): goal and pole are bone-parented to that bone, their keys computed from the world goal with the bone as it stands in the settled pose, so clasped hands follow every `lean`, `turn`, `tilt` and sway and never part; a bone of an arm is refused. Targets and `keys` are read as world points of the first frame (object) or of the settled pose (bone). A hand on a guitar's `neck` or `strum` point rides the prop's root by default |
 | `ik` | `[[t, share], ...]`: clip seconds and shares 0..1 of the arm IK (with the hand's copied rotation and the forearm's pre-bend) after the settle, eased between the keys and held outside them (default all of it); where it is under 1 the arm follows its [motion](#motion) strips. The moves stage writes it for a hand a `free` move lets go ([Moves](#moves)) |
 | `fingers` | a finger preset (`flat`, `relaxed`, `curled`, `fist`, `point`) or a table `{index = [a, b, c], middle, ring, little, thumb, spread}` of curls in degrees per joint (a finger left out stays straight) and `spread`, degrees the fingers fan apart in the plane of the palm (the index by `spread`, the ring 0.6 and the little finger 1.2 times as far, the thumb 0.8 times away from the index; negative closes them; or `{finger: deg}`) for this hand (replaced by a grip's solved rotations) |
-| `presses` | `{down = [[finger, t, until], ...], depth = 0.008, deg, steps = {fps = 12, from = 0.0}}`: fingers going down on the keys they lie on and back up (a typist, a player on a keyboard or a pad), on top of the hand's own `fingers`: each finger is down from the step of `steps` that holds `t` to the step that holds `until` (a press shorter than a step is held one step; a finger released and pressed again on one step lifts for the step before the next press, or stays down when there is no step between), keyed ON those steps with the shape before the change on the step before it, so nothing eases in early ([[stepped]] windows draw exactly those steps). A pressed fingertip goes `depth` metres toward the palm's side, straight: the knuckle's and the middle joint's turns are solved from the finger's own bone lengths (`mkmmd.core.keypress.press_curls`, the last joint following the middle one by 0.67); a nearly straight finger gets as near as it can bend. `deg` gives the turns outright instead (`[a, b, c]`, or `{finger: [a, b, c]}`); the thumb, whose bend does not go toward the palm's side, turns by `[8, 12, 10]` unless `deg` names it. Not with a `grip`, nor with the hand's own `fingers` given per key between the presses' first and last keys (a hand changes its shape only before or after them); the hand's `at` and `keys` (where the wrist is) go on as without it. Put the hand's `at` so its fingertips rest just over their keys at rest, measured with `mk q` (`bone("index_tip.R").head` against the key's anchor) |
+| `presses` | `{down = [[finger, t, until], ...], depth = 0.008, deg, steps = {fps = 12, from = 0.0}}`: fingers going down on the keys they lie on and back up (a typist, a player on a keyboard or a pad), on top of the hand's own `fingers`: each finger is down from the step of `steps` that holds `t` to the step that holds `until` (a press shorter than a step is held one step; a finger released and pressed again on one step lifts for the step before the next press, or stays down when there is no step between), keyed ON those steps with the shape before the change on the step before it, so nothing eases in early ([[stepped]] windows draw exactly those steps). A pressed fingertip goes `depth` metres toward the palm's side, straight: the knuckle's and the middle joint's turns are solved from the finger's own bone lengths (the last joint following the middle one by 0.67); a nearly straight finger gets as near as it can bend. `deg` gives the turns outright instead (`[a, b, c]`, or `{finger: [a, b, c]}`); the thumb, whose bend does not go toward the palm's side, turns by `[8, 12, 10]` unless `deg` names it. Not with a `grip`, nor with the hand's own `fingers` given per key between the presses' first and last keys (a hand changes its shape only before or after them); the hand's `at` and `keys` (where the wrist is) go on as without it. Put the hand's `at` so its fingertips rest just over their keys at rest, measured with `mk q` (`bone("index_tip.R").head` against the key's anchor) |
 | `strokes` | a pen hand draws marks on a surface: `{on = "prop:surface", marks = [{t = [down, up], path = [[u, v], ...], lift}], lift, follow, reach}` ([A writing hand](#a-writing-hand)); instead of a `track` |
 | `steady` | `"prop:surface"` (a `use.surface` with a `size`) or `{on = "prop:surface", at = [u, v]}`: the hand lies flat on the surface's far corner on its own side (or with its palm at `at`) and holds it down, riding the prop ([A writing hand](#a-writing-hand)); not with `at`, `rest`, `grip`, `keys` or `ride` |
 | `grip` | the hand holds something: `"prop:use"` (a `use.grip` point of a prop; `"prop"` alone when it has one) or `"rest"` (with `rest`). A solver finds the finger rotations and the hand's frame on the prop ([Grips](#grips)); the wrist goal and the fingers are keyed from it, replacing `at`, `rest` and `fingers`. Not combinable with `keys`, except the `keys` of a `neck` grip and a pick hand's let-go keys on a `strum` grip ([Playing a worn guitar](#playing-a-worn-guitar), Letting go) |
@@ -2109,7 +1878,7 @@ keys = [{ t = 0.0, at = [0.30, -0.60, 1.0] }, { t = 2.0, at = [0.30, -0.35, 1.30
 
 | Key | Meaning |
 |---|---|
-| `chain` | bone names root to tip (Blender, PMX or semantic names) |
+| `chain` | bone names root to tip (scene, PMX or semantic names) |
 | `dirs` | `[[x, y, z], ...]`, one per bone: the direction the bone points along in the character's axes (x its left, y behind it, z up), by the least rotation from its rest direction whatever the bones above do |
 | `scale` | optional length scale per bone, `[1, 0.75, ...]`: bunched cloth, the bone is shortened along its length |
 
@@ -2130,7 +1899,7 @@ These keys sit on a `[[prop]]` ([Props](#props)) and are applied by the pose sta
 
 | Key | Meaning |
 |---|---|
-| `attach` | `"<cast>:<bone>"` (semantic or Blender bone name): the prop's root is bone-parented, replacing its `at` and `yaw`; its `scale` stays |
+| `attach` | `"<cast>:<bone>"` (semantic name or the scene's): the prop's root is bone-parented, replacing its `at` and `yaw`; its `scale` stays |
 | `offset`, `attach_rot` | with `attach`: `[x, y, z]` metres and `[x, y, z]` degrees (XYZ Euler) in the bone's head frame (default 0) |
 | `cable` | with `attach`: `true` or `{object, anchor, radius, trail, out, sway, reach, tail_len, follow, sim}` as a worn prop's: the card's cord is hung from its `jack` anchor to the floor under the cast member at the settled pose and swung by the sim (a mic in a hand) |
 | `anchor_to` | `"<cast>"`: the card's `use.anchor` points that name a semantic `bone` and an `object` are bone-parented to that member, keeping their world placement at the settled pose (earbuds in the ears, a cord on the chest), the prop's `scale` included |
@@ -2151,7 +1920,7 @@ path), with `warnings` when it misses.
 `attached` lists the props placed by `attach` and `anchor_to`, `cables` the worn props' cords, and `ik_error_mm` the miss of
 every arm IK in millimetres, keyed `<cast>.<L|R>`.
 
-The log has a line per grip (and `mkmmd.solvers.grip: cached ...` or `solved in ...s` for each solve) and `WARNING` lines when
+The log has a line per grip (and `grip: cached ...` or `solved in ...s` for each solve) and `WARNING` lines when
 something is off: a grip past its gates (a contact gap over 3 mm, penetration or finger clash over 1 mm: the prop does not fit
 that hand) and a wrist that ends more than 5 mm short of its goal (out of reach: lean the character, move the seat or bring the
 prop closer; an arm is about 0.38 m long for a 1.7 m model). The miss is measured, each hand on its own frames only, at
@@ -2167,7 +1936,7 @@ the chest leans, turns and tilts. A `[[motion]]` plays under the pose: bones the
 
 ### Moves
 
-`[[move.<cast>]]` places named moves of a small library on the clock (`mkmmd/core/moves.py`); the pose stage compiles them before
+`[[move.<cast>]]` places named moves of a small library on the clock; the pose stage compiles them before
 it reads its tables into hand keys (`[pose.<cast>.hands.L/R] keys`, the goals riding the chest, `ride = "cast:<cast>.upper_body2"`,
 so leans, tilts, sways and the bounce carry the hands: a mic at the mouth stays there), lean, tilt, turn, head tilt, head
 turn and head nod keys, twitches and expressions (`[perform.<cast>]`), so a move is keys like any other. A hand a move plays may
@@ -2287,7 +2056,7 @@ their turns, tilts and the head's twitch go the other way, their lean does not. 
 over the last 0.12 s (the mosh moves key their own curves); two moves that key the same one of `lean`, `tilt`, `turn`,
 `head_tilt`, `head_turn` and `head_nod` at once are a build error (a `bass_face` nods the head over a `pound`'s lean).
 
-The gag moves (`yawn`, `chomp`, `brush`, `run_in_place`, `wag`, `bounce`, `chores`; `mkmmd/core/gags.py`) are played like the
+The gag moves (`yawn`, `chomp`, `brush`, `run_in_place`, `wag`, `bounce`, `chores`) are played like the
 others (their hands travel, rest, stay natural and keep off the body the same way) and also key the legs and the mouth: their
 perform keys `bounce` and `walk` cannot be the project's own as well (a build error), their `rise` and `crouch` add to the
 project's own (curves summed: a pogo after a leap and a landing the project keys), their `air` spans join the
@@ -2302,7 +2071,7 @@ the bristles to the teeth): every place of it is then solved with that grip, the
 place wants it. A prop is held by one hand (or hugged) for the whole build; the pose report's `held` names the bone it rides and
 the moves report its `perform` keys, `held` props and the root `props` it set.
 
-The mosh moves (`pound`, `headbang`, `pogo`, `wotagei`, `whistle`, `bass_face`; `mkmmd/core/mosh.py`) are played the same way:
+The mosh moves (`pound`, `headbang`, `pogo`, `wotagei`, `whistle`, `bass_face`) are played the same way:
 their places join the library's (the cord and the penlights' places are fists round a handle, aimed as a mic is), their legs
 (`rise`, `crouch`, `air`) the gag moves', and their own body curves (`lean`, `head_nod`) go to perform as any move's. A
 penlight rides its fist held by the middle of its grip span, its light out of the thumb's side. A pound's mallet rides the
@@ -2318,15 +2087,15 @@ of a mallet sets how it sits in the fists; a later one holds it there and finds 
 A beat move needs a beat inside it (the timeline's `beats`, `audio/timeline.json`) or its own `hits`. The hand places are made from the member's
 rest pose (its arm joints, chest, mouth, eyes, the arm's two lengths and the hand's), so the library fits any body. Places by
 the face and the chest are on the hand's own side, clear of a mic at the mouth and of its cord. A gesture (`peek`'s ring, the
-finger heart, half of the two-hand heart, a butterfly wing: `mkmmd.core.moves.GESTURES`) is placed by the member's own hand:
+finger heart, half of the two-hand heart, a butterfly wing: `moves.GESTURES`) is placed by the member's own hand:
 the build reads its rest bones and skin (the landmark `fingers`: both hands averaged as the left), the core poses it in the
-gesture's shape (`mkmmd.core.fingers.pose`) and turns it so the part that must read faces the lens the right way up, setting
+gesture's shape and turns it so the part that must read faces the lens the right way up, setting
 the wrist so that part lands where it belongs (the ring's hole on the pupil's line to the lens, the heart's tips on the
 midline, the thumbs hooked across it); a gesture comes in to the body straight from the front, so it stays on its line of
 sight, and the two-hand ones keep the orientation they were given. The pupil is the landmark `pupil`: an MMD eye's iris is a
 mesh of its own about a centimetre out from the eye bone and 4 cm in front of it, so the build takes the middle, by area, of
 the faces whose every vertex the eye bone moves most (both eyes, averaged as the left; a model whose eyes no face follows
-falls back to the eye bone). A place seen through (`mkmmd.core.moves.SIGHTED`: the ring) is moved back onto that line after
+falls back to the eye bone). A place seen through (the ring) is moved back onto that line after
 the wrist is turned toward its forearm and the approach has kept it off the face, and its keys are marked `sight`: the pose
 stage hands the hand's goal to a second goal riding the head bone from the first such key to the last (`_sight_ride`, handed
 over in 0.1 s either side), so the move's lean and head tilt and perform's nods and head rocks carry the ring with the eye.
@@ -2336,15 +2105,15 @@ has taken that bone from its rest place: a seat or a hip shift takes the places 
 hangs or points the same way (seated, a body is some 20 to 40 cm lower than it stands: a peek's ring was over her head
 there), and an elbow's default pole hangs from the shoulder where that pose has it. Each place is then made natural:
 
-- **The wrist.** The elbow the arm IK will give (the default pole, `mkmmd.core.armreach`) fixes the forearm, and a hand that
+- **The wrist.** The elbow the arm IK will give (the default pole, `armreach`) fixes the forearm, and a hand that
   would bend more than 56 degrees from it is turned toward it as a whole (`HELD`: the `wrist_bend` rule of 60, less the few
   degrees the IK poses the arm off the plan; a ring at the eye 48, as the head that carries it tilts and nods). A place
   with something in the fist (a mic, a hammer) aims it instead: its hand continues the forearm as far as a fist round a
   handle pointing that way allows (the mic at the mouth: the forearm rises to a fist under the lips).
 - **The twist.** Where that elbow would leave the forearm or the upper arm turned past what an arm turns (less a 10 degree
-  margin; `mkmmd.core.armtwist`: the forearm -90 to +100 degrees from MMD's palms-down rest, the upper arm 95 either way,
+  margin; `armtwist`: the forearm -90 to +100 degrees from MMD's palms-down rest, the upper arm 95 either way,
   more outward as it rises above the shoulder), the elbow is turned round the shoulder-wrist line the least way to where
-  they are not, rather than the forearm twisting (`mkmmd.core.moves.arm_for`): up and out for a hand turned palm out, down
+  they are not, rather than the forearm twisting: up and out for a hand turned palm out, down
   and in under the hand for one turned palm up (`blow`), preferring an elbow the hand needs no turning toward (a gesture
   still reads), no higher than the shoulder unless the hand is, on its own side of the body and out of the torso. The key
   carries that elbow's pole. A trip between two places whose elbows sit far apart round the shoulder (from behind the back
@@ -2371,7 +2140,7 @@ member with a hand let go has its own keys composed with its strips (its action 
 forearm key adds to the strip's elbow instead of replacing it). Once the motion stage has laid the strips, it reads where they
 have each let-go arm over its spans (the wrist, the hand's direction and palm, the elbow; in the frame of the chest the goal
 rides, so a strip that turns the chest under the arm carries the goal with it) and keys the hand again
-(`mkmmd.blender.build.pose.free_hands`): the goal follows the strip's hand over the span and the elbow's pole its elbow (turned
+(`pose.free_hands`): the goal follows the strip's hand over the span and the elbow's pole its elbow (turned
 at the span's ends by what the IK's elbow misses by; for an arm too straight to show its bend, the way its upper arm turns), so
 the IK lets go and takes over on the strip's own arm and nothing moves at the hand-offs; the hand travels to where the strip
 has it at the span's start and away from it at its end at the human pace, as between any two places, and leaves the strip as
@@ -2420,7 +2189,7 @@ to some bones (`[motion.<cast>]` with a single table works too). Each entry make
 | `bpm` | with `retime`: the motion's own tempo, the bpm of the song it was made for. The comb filter can settle on half or twice the beat, or on a pattern of the moves that is not the beat (a 204 bpm routine is out of its range); the report's `motion_bpm` says what it found. The phase is still searched, at this tempo |
 | `per_beat` | with `retime`: motion beats to each song beat (default 1): 2 plays the motion's beats on the song's 8ths (a 130 bpm dance on a 73 bpm song runs at 146 a minute, not at 73), 0.5 one on every other beat. The first motion beat then lands on the song's beats cut into `round(per_beat)` parts |
 | `timeline` | with `retime`: the timeline JSON whose `beats` are used (default `audio/timeline.json`; a missing file stops the build naming `motion.<cast>[i]`) |
-| `bones` | which bones the motion drives: `"all"` (default), `"upper"` (spine, neck, head, eyes, shoulders, arms with their twist bones, wrists, fingers), `"lower"` (center, groove, waist, lower body, legs, knees, ankles, toes and the leg and toe IK bones), `"arms"` (shoulders, arms, elbows, wrists and their twist bones, not the fingers) or a list of these groups and semantic or Blender names. Hair, skirt and the root bone belong to no group |
+| `bones` | which bones the motion drives: `"all"` (default), `"upper"` (spine, neck, head, eyes, shoulders, arms with their twist bones, wrists, fingers), `"lower"` (center, groove, waist, lower body, legs, knees, ankles, toes and the leg and toe IK bones), `"arms"` (shoulders, arms, elbows, wrists and their twist bones, not the fingers) or a list of these groups and semantic names or the scene's. Hair, skirt and the root bone belong to no group |
 | `legs` | `"ik"` (default): the member's leg IK holds the feet where the leg IK bones are, so a motion with FK legs (a BVH conversion's) dances with its feet planted and its hips turning over them. `"fk"`: the leg IK bones are keyed where the motion's own legs put the ankles (`motion.follow_legs`), so it steps, kicks, turns and jumps as it was made: a motion keying both legs moves the whole body down by how far its lower foot floats above the floor (a body with other legs than the motion's), and a resting foot that slides is held where it landed (`core.footplant`), eased back onto its path as it lifts. A motion that keys no leg rotation is an error. The report's `legs` has the sides, `lowered_m` and the `rests` held |
 | `morphs` | also play the VMD's facial keys (default true) |
 | `blend_in`, `blend_out` | seconds the strip's influence ramps in and out (default 0) |
@@ -2480,8 +2249,7 @@ than two beats, and `bpm` or `per_beat` without `retime` is an error.
 ### Flights
 
 `[[flight]]` flies a prop relative to a target, as a hand flies a rod puppet: hovering with small darts, darting ahead
-to a new place on a word, circling her head, perching on it (`mkmmd/core/flight.py`, numpy, tested;
-`mkmmd/blender/build/flight.py`). Two stages do it. `flight` (after motion, before perform) hangs the prop on its target:
+to a new place on a word, circling her head, perching on it. Two stages do it. `flight` (after motion, before perform) hangs the prop on its target:
 an empty `<prop>_pivot` rides it (bone-parented at the target's point, or on her root, a prop, a world point) and the
 prop's root copies its place with an offset (the constraint `mk_flight`), keyed the moves as offsets in the target's
 frame; so whatever moves her later carries the prop, and a `gaze` at `"<prop>:head"` in perform finds it where it flies
@@ -2568,7 +2336,7 @@ all of the turn (they spot where she faced, [Body](#body)).
 | `nod` | `{deg = 0.48, period = 2.3}`: a slow nod of the head, fading while a gaze event holds the head away |
 | `bob` | `{deg = 1.5, beats = [t, ...], timeline = "audio/timeline.json", downbeat_accent = 1.6, from, to}`, or a list of such tables (each over its own `from`..`to`, summed: a small bob in a verse, a deeper one in a chorus): the head dips after each beat (60 ms attack, 220 ms decay). Needs `beats` (clip seconds) or a timeline file (`timeline`, default `audio/timeline.json`: its beats; its downbeats dip `downbeat_accent` times deeper; a missing file stops the build naming `perform.<cast>.bob`); `beats` wins |
 | `startle` | `[t, ...]`: at each time the upper body jolts backward (4.5 degrees, settling with a 0.35 s time constant) |
-| `lean`, `turn`, `tilt` | `[[t, deg], ...]`: extra upper-body forward lean, turn toward the left and sideways tilt toward the left over time, eased from stop to stop, held before the first key and after the last, on top of the pose's base: a reach that leans in and settles back, a head on a shoulder. A key the curve only passes on its way up or down is passed without stopping (2, 5, 9, 15 degrees is one lean whose pace the keys set, not three pushes); it stops where it turns round and at both ends of a hold (two keys of one value), and never goes beyond a key (`mkmmd.core.perform.eased_keys`; every keyed curve of this table runs so: `head_tilt`, `head_turn`, `head_nod`, `rise`, `crouch`, `lids`). So a body that moves like one: let a move run a little past its end and come back (a key beyond, then the end), give the head its keys a tenth of a second after the chest's and the side lean after the forward one, and let a held pose drift (two keys a degree apart) instead of standing dead still. Hand targets still hold, except hands whose pose `ride` is a chest bone, which go with it. The first key's value holds from the start of the pre-roll: begin with a `[0, 0]` key to start from the base |
+| `lean`, `turn`, `tilt` | `[[t, deg], ...]`: extra upper-body forward lean, turn toward the left and sideways tilt toward the left over time, eased from stop to stop, held before the first key and after the last, on top of the pose's base: a reach that leans in and settles back, a head on a shoulder. A key the curve only passes on its way up or down is passed without stopping (2, 5, 9, 15 degrees is one lean whose pace the keys set, not three pushes); it stops where it turns round and at both ends of a hold (two keys of one value), and never goes beyond a key (every keyed curve of this table runs so: `head_tilt`, `head_turn`, `head_nod`, `rise`, `crouch`, `lids`). So a body that moves like one: let a move run a little past its end and come back (a key beyond, then the end), give the head its keys a tenth of a second after the chest's and the side lean after the forward one, and let a held pose drift (two keys a degree apart) instead of standing dead still. Hand targets still hold, except hands whose pose `ride` is a chest bone, which go with it. The first key's value holds from the start of the pre-roll: begin with a `[0, 0]` key to start from the base |
 | `head_tilt` | `[[t, deg], ...]`: the head rolls toward the left on top of the gaze, keyed the same way |
 | `head_turn` | `[[t, deg], ...]`: the head turns toward the left on top of the gaze, keyed the same way: a look back over the shoulder |
 | `head_nod` | `[[t, deg], ...]`: the head nods forward and down on top of the gaze, keyed the same way: a headbang (the gaze still pulls the head toward its target by `head_share` of the body's lean, so a nod over a deep lean takes more) |
@@ -2578,15 +2346,15 @@ all of the turn (they spot where she faced, [Body](#body)).
 | `rise` | `[[t, metres], ...]`: the whole body, feet too, lifts by that much (eased between keys): she floats. A list of such key lists is their sum (the moves stage adds a `pogo`'s or a `bounce`'s hops to the project's own so) |
 | `crouch` | `[[t, metres], ...]`: the hips drop by that much, the feet planted, so the knees bend (eased between keys, on top of `bounce`): a landing, a squat, a brace before a jump. A list of such key lists is their sum, as for `rise` |
 | `kick` | `{foot = "L", height = 0.12, back = 0.08, hold = 0, beats, timeline, downbeat_accent, from, to, attack = 0.06, decay = 0.18}`: that foot flicks up and back on the beats; `hold` (0..1) keeps it that share of the way up between them (a foot kicked up behind a lovestruck girl) |
-| `legs` | `{L, R, hips, pelvis}` of keys (`mkmmd.core.legkeys`): a dancer's own legs, in her frame (x her left, y behind her, z up) on top of everything else that moves them (a spin's turned stance, a marionette's hang, a kick). `L`, `R`: `[[t, x, y, z, point, heel], ...]`, the ankle's offset in metres from where the pose stands it, the foot pointed `point` degrees of the way onto its leg's line (90: the ankle stretched so the toes carry the line from her hip joint through the ankle on, `legkeys.aim`: a leg held out behind points back, one kicked forward forward and up, never a hook at the end of the line; less turns the toes part of the way from where the pose's yaw leaves them) and the heel raised `heel` degrees about the ball of the foot (the half toe, the toes flat); `hips`: `[[t, x, y, z], ...]`, the hips (`center`) moved with the feet left where they are, so the knees take it; `pelvis`: `[[t, roll, yaw, pitch], ...]`, degrees, as the pose's `hips` turn it. Each column is eased as `lean` is; values left off a key are 0. A foot whose toes are off the floor goes with the hips (all of their move once the toes are 5 cm clear: its height, plus a `rise`, less what pointing it drops the toes; `legkeys.ride`), whatever moves them (a `crouch`, a `bounce`, `hips`, a spin's or a marionette's), so a leg held out stays long as she sinks into the standing knee (a fondu) and a body hung in the air moves whole; a foot on the floor (flat, or a pointed tendu) stays planted and its knee takes the move. An arabesque is `L = [[t, 0.0, 0.62, 0.34, 90]]` with a forward `lean`; a retiré `[[t, -0.06, -0.04, 0.3, 90]]`; a kick thrown forward to hip height wants its target past the leg's reach (her hips go forward under it). The report's `legs` has each foot's farthest offset in mm |
-| `air` | `{from, to, tuck = 0.24, back = 0.10, first = "L", share = 0.7, lag = 0.06, rise = 0.14, extend = 0.22, point = 30, kicks}` (or a list): the legs of a body off the ground (a jump, a blast, a float; its height is the root's, keyed by `[[key]]`, or `rise`) from take-off `from` to landing `to`: over `rise` s both feet come up toward the hips by `tuck` m and back by `back` m (the knees bend forward), the foot `first` ahead and the other `lag` s later by `share` of it, the toes pointing `point` degrees down; they hold still (a [freeze](#freezes) in the air shows no jump when the world starts again; `kicks` give that up) and over the last `extend` s reach down again, so the feet are under the hips at the landing. `kicks` (`true` or `{knee = 10, hip = 2, foot = 15, period = 3.0, every, beats, timeline, wander = 0.3, seed = 0, ease = 1.0}`) makes the hold a float (weightless, treading water): from when both legs are tucked until they reach down, eased in and out over `ease` s, the legs take turns in small lazy kicks, each knee straightening and bending `knee` degrees either side of its tuck, the thigh swinging `hip` degrees a little ahead of it and the foot pointing as the knee straightens and flexing as it bends (`foot` degrees against the shin, a little after it). A leg kicks every `period` s; with `every` its knee is straightest on every n-th beat of the timeline (`timeline`, default `audio/timeline.json`) counted from a downbeat (`every = 2`: one leg on beat 1, the other on beat 3), with `beats` on those clip seconds. `wander` (at most 0.6) varies each kick's size and, off the beats, its pace by up to that share, smoothly (`seed`): no metronome. The bends are the knees' and hips' own, turned into the feet's places through the rig's legs (`mkmmd.core.perform.air_kicks`), so they look alike on any character with leg IK; a knee never straightens past 5 degrees (from a straight tuck the kicks bend it further). Side-on a tucked shin slopes back (about 40 degrees for a 0.12 m tuck) and a foot looks pointed only when `point` passes that slope: a float wants about 55. The report's `air.kicks` has, per span, each leg's landings (its knee straightest), its knee's range and how far its foot moves (`foot_mm`). Added to `kick`. Mind the knees: a model's legs straight while its root is lifted look hung, not jumped |
+| `legs` | `{L, R, hips, pelvis}` of keys: a dancer's own legs, in her frame (x her left, y behind her, z up) on top of everything else that moves them (a spin's turned stance, a marionette's hang, a kick). `L`, `R`: `[[t, x, y, z, point, heel], ...]`, the ankle's offset in metres from where the pose stands it, the foot pointed `point` degrees of the way onto its leg's line (90: the ankle stretched so the toes carry the line from her hip joint through the ankle on, `legkeys.aim`: a leg held out behind points back, one kicked forward forward and up, never a hook at the end of the line; less turns the toes part of the way from where the pose's yaw leaves them) and the heel raised `heel` degrees about the ball of the foot (the half toe, the toes flat); `hips`: `[[t, x, y, z], ...]`, the hips (`center`) moved with the feet left where they are, so the knees take it; `pelvis`: `[[t, roll, yaw, pitch], ...]`, degrees, as the pose's `hips` turn it. Each column is eased as `lean` is; values left off a key are 0. A foot whose toes are off the floor goes with the hips (all of their move once the toes are 5 cm clear: its height, plus a `rise`, less what pointing it drops the toes; `legkeys.ride`), whatever moves them (a `crouch`, a `bounce`, `hips`, a spin's or a marionette's), so a leg held out stays long as she sinks into the standing knee (a fondu) and a body hung in the air moves whole; a foot on the floor (flat, or a pointed tendu) stays planted and its knee takes the move. An arabesque is `L = [[t, 0.0, 0.62, 0.34, 90]]` with a forward `lean`; a retiré `[[t, -0.06, -0.04, 0.3, 90]]`; a kick thrown forward to hip height wants its target past the leg's reach (her hips go forward under it). The report's `legs` has each foot's farthest offset in mm |
+| `air` | `{from, to, tuck = 0.24, back = 0.10, first = "L", share = 0.7, lag = 0.06, rise = 0.14, extend = 0.22, point = 30, kicks}` (or a list): the legs of a body off the ground (a jump, a blast, a float; its height is the root's, keyed by `[[key]]`, or `rise`) from take-off `from` to landing `to`: over `rise` s both feet come up toward the hips by `tuck` m and back by `back` m (the knees bend forward), the foot `first` ahead and the other `lag` s later by `share` of it, the toes pointing `point` degrees down; they hold still (a [freeze](#freezes) in the air shows no jump when the world starts again; `kicks` give that up) and over the last `extend` s reach down again, so the feet are under the hips at the landing. `kicks` (`true` or `{knee = 10, hip = 2, foot = 15, period = 3.0, every, beats, timeline, wander = 0.3, seed = 0, ease = 1.0}`) makes the hold a float (weightless, treading water): from when both legs are tucked until they reach down, eased in and out over `ease` s, the legs take turns in small lazy kicks, each knee straightening and bending `knee` degrees either side of its tuck, the thigh swinging `hip` degrees a little ahead of it and the foot pointing as the knee straightens and flexing as it bends (`foot` degrees against the shin, a little after it). A leg kicks every `period` s; with `every` its knee is straightest on every n-th beat of the timeline (`timeline`, default `audio/timeline.json`) counted from a downbeat (`every = 2`: one leg on beat 1, the other on beat 3), with `beats` on those clip seconds. `wander` (at most 0.6) varies each kick's size and, off the beats, its pace by up to that share, smoothly (`seed`): no metronome. The bends are the knees' and hips' own, turned into the feet's places through the rig's legs, so they look alike on any character with leg IK; a knee never straightens past 5 degrees (from a straight tuck the kicks bend it further). Side-on a tucked shin slopes back (about 40 degrees for a 0.12 m tuck) and a foot looks pointed only when `point` passes that slope: a float wants about 55. The report's `air.kicks` has, per span, each leg's landings (its knee straightest), its knee's range and how far its foot moves (`foot_mm`). Added to `kick`. Mind the knees: a model's legs straight while its root is lifted look hung, not jumped |
 | `step_turn` | `[{t, deg, dur, first, lift = 0.045, dip = 0.02, move}]`: the body turns round on the spot like a person, not a figure on a turntable. From `t` the cast root turns `deg` degrees toward the left (negative: right) over `dur` s (default 0.2 s and 0.11 s per 100 degrees: 0.36 s for 145), and travels `move` `[x, y]` m meanwhile (in the character's frame before its first turn: x its left, y behind; a step toward what it turns to), the chest leading the hips (by at most 30 degrees) and unwinding as they arrive; the foot `first` steps round, then the other (by default the order that keeps the feet further apart: about a point in front of the ankles or behind them, the other order sets a foot down where the other still stands), each lifted `lift` m between rolling off and setting down, one foot always down and none sliding; a foot is never more than 35 degrees from the hips (it swivels on its ankle), and the hips sink `dip` m meanwhile. The report has `feet_gap_mm`, the least distance between the ankles. Give the head a `gaze` at what the body turns to, a moment before, and it leads the chest. The root's yaw, and the axes `move` travels along, are keyed here, so a `[[key]]` on them is an error |
-| `spin` | `[{from, to, deg, spot = true, windup = 20, overshoot = 8, twist = 35, neck = 70, whip = 0.3, foot, lift = 0.1}]` (or one table): the body spins round like a dancer, not a figure on a turntable (`mkmmd.core.perform.spin_curves`). From `from` she winds up `windup` degrees the other way, turns `deg` toward her left (negative: right) and `overshoot` degrees past it, and has settled back by `to`, each eased; the chest leads and the hips trail it by 0.12 s (at most 8 % of the spin), so the spine twists with the speed, by `twist` degrees at most (50 at most: `joint_limits` keeps a spine to 60). With `spot` the head holds where she faced before the spin (a dancer's spot: the camera in front of her) while the neck lets it, `neck` degrees from the chest at most (80 at most: `joint_limits` keeps a neck to 85, and `head_limits` clips it at its `yaw`), then whips round in `whip` s ahead of the chest, as far ahead as the neck lets it, onto the next spot (every full turn, then where she ends facing) and holds it as the chest and hips come round under it; without `spot` it leads the chest by the speed. The eyes lead the head by 0.07 s. A spin has the head: the idle look and gaze events give way to it from 0.25 s before it to 0.25 s after. All inside an `air` span or a `rise` of more than 2 cm, the legs go round with the hips (their tuck and kicks go on); on the ground she turns on the ball of `foot` (default the side she turns toward; on the tip of its toes where the model's toes have no bone and skin of their own): the weight goes over that foot as she winds up, both feet flat, then as the hips set off its heel rises 20 degrees about the toes' joint, the toes staying flat on the floor (a demi-pointe; the body rises with it and comes over the ball of the foot), and the other foot lifts `lift` m, drawn halfway in toward it, and both come down in her stance over the last 0.2 s, after she has settled; the root goes round that point (its location is keyed). A spin partly in the air is an error. The root's yaw is keyed here, so the hair and skirt simulate from the real turn, and a `[[key]]` on it is an error; step turns and spins follow one another in time order, each starting after the one before has ended, and a walk or a tumble with them is refused. The report's `spin` has, per spin, `whips` (when the head whipped round), `twist_deg`, `neck_deg`, `air` and `foot` |
-| `walk` | `{steps = [t, ...], hops = [{from, to, move, height}], stride = 0.55, first = "L", lift = 0.07, dip = 0.015, slide = 0, roll = 0.15, hop = 0, arms = 0, cross = 0, sway = 0, twist = 5, list = 2.5}`: the body walks (`mkmmd.core.perform.walk_plan`). Each step is a foot coming down (alternating from `first`) a `stride` past the other foot, on its own side of the body, or `cross` of the way in to the body's centre line (1: on it, a catwalk; up to 1.5: across it); it rolls off `roll` of the step's time after the other came down, swings through `lift` m and lands on the step, never sliding while down. A step more than 1.2 s after the one before (or after a hop's landing) starts from a stand, as the first does: the body waits where it stood and the foot swings over the last 0.35 s, so she can stop, hold a pose and walk on in one walk. The cast root travels with the body (straight ahead, at a steady pace, midway between the feet each time one lands) and the hips dip `dip` m at each landing; `sway` (m) carries the hips over the foot that is down, out and back while the other swings (a strut; the feet stay planted). The pelvis walks too: it turns `twist` degrees about the upright so that the hip of the foot coming down is forward, and lists `list` degrees so that the hip of the leg in the air hangs lower; the chest turns against the one by 0.6 of it and tilts against the other by half of it, so the shoulders go with the arms and the head stays level (0 for either leaves the pelvis as a board; a strut takes 8 and 4). Over a hop both feet leave the ground from `from` to `to`, the root flies a parabola `height` m high (default what the flight time gives, g T² / 8; `hop` sets one for every hop), carried `move` `[x, y]` m (its left, behind; default a stride ahead: a knight's L is `[1.2, -0.6]`), and the legs tuck as `air` does; the feet land a quarter stride either side of the body and the foot behind steps next. `slide` 1 puts the walk on a treadmill (the body stays, the feet down slide back under it: running on the spot). `arms` (m: how far forward of its place each hand swings; 0.10 to 0.14 is a walk) swings each arm from its shoulder like a pendulum (`mkmmd.core.perform.swing_arm`): a hand is furthest forward as the other side's foot comes down and furthest back as its own does, easing between; it goes round the shoulder with its elbow behind her, whatever pole the hand's pose gave it (the pose stage's holds the elbow out to the side, where the fold sweeps the forearm in across the body and out again: a stiff sideways flap from the front, which `arm_sweep` measures); the elbow folds as the hand comes forward and opens as it goes back, a moment after the swing, so the forearm trails the upper arm; the arm hangs a little ahead of the hand's place (the upper arm about upright, the forearm forward of it), comes in a little toward the body's middle in front, and the hand turns with the forearm a moment late, so the wrist stays as the hand's pose has it. It plays on top of the hand's pose while the feet move, is back at the hand's place when a hop lands and dies away over 0.25 s once the feet stop, so a hand posed between two walks is where its pose put it; an arm that does not hang (a hand on a hip, at the chest, raised) is left alone. The hands need a pose that rides her body (a `rest` move gives one). Use it for a walk's arms rather than a walk motion's: a VMD turns each bone from its own model's rest pose, so on a model whose arms rest another way they end up elsewhere (on a forearm that rests 13 degrees further out, 13 degrees further out all through the walk, the wrists kinked to match). The root's location is keyed: a `[[key]]` on it must be `relative` (a push on top of the walk). A walk and a `step_turn` or a `spin` in one table are refused: face the walk with `[[cast]] yaw`. The report has `walk` and `sway_mm` |
-| `tumble` | `[{from, to, deg, axis = "flip"}]`: the whole body turns in the air about its hips (the root turned and moved so the hips stay put), `deg` over `from`..`to` eased in and out, about its left axis (`"flip"`, positive: head forward), its forward axis (`"cartwheel"`, positive: toward its left) or its long axis (`"twist"`, positive: its front toward its left, as `turn` does: turning over); turns add up and hold (360 lands upright). The three compose as the body's own axes, each as the ones before left it (the flip, then the cartwheel, then the twist: `mkmmd.core.perform.tumble_rotations`): flipped onto her back (`deg = -90`) a cartwheel turns her flat about the vertical and a twist of 180 rolls her over onto her front, whenever each happens. Give it `air` (or a walk's hop) so the legs tuck |
+| `spin` | `[{from, to, deg, spot = true, windup = 20, overshoot = 8, twist = 35, neck = 70, whip = 0.3, foot, lift = 0.1}]` (or one table): the body spins round like a dancer, not a figure on a turntable. From `from` she winds up `windup` degrees the other way, turns `deg` toward her left (negative: right) and `overshoot` degrees past it, and has settled back by `to`, each eased; the chest leads and the hips trail it by 0.12 s (at most 8 % of the spin), so the spine twists with the speed, by `twist` degrees at most (50 at most: `joint_limits` keeps a spine to 60). With `spot` the head holds where she faced before the spin (a dancer's spot: the camera in front of her) while the neck lets it, `neck` degrees from the chest at most (80 at most: `joint_limits` keeps a neck to 85, and `head_limits` clips it at its `yaw`), then whips round in `whip` s ahead of the chest, as far ahead as the neck lets it, onto the next spot (every full turn, then where she ends facing) and holds it as the chest and hips come round under it; without `spot` it leads the chest by the speed. The eyes lead the head by 0.07 s. A spin has the head: the idle look and gaze events give way to it from 0.25 s before it to 0.25 s after. All inside an `air` span or a `rise` of more than 2 cm, the legs go round with the hips (their tuck and kicks go on); on the ground she turns on the ball of `foot` (default the side she turns toward; on the tip of its toes where the model's toes have no bone and skin of their own): the weight goes over that foot as she winds up, both feet flat, then as the hips set off its heel rises 20 degrees about the toes' joint, the toes staying flat on the floor (a demi-pointe; the body rises with it and comes over the ball of the foot), and the other foot lifts `lift` m, drawn halfway in toward it, and both come down in her stance over the last 0.2 s, after she has settled; the root goes round that point (its location is keyed). A spin partly in the air is an error. The root's yaw is keyed here, so the hair and skirt simulate from the real turn, and a `[[key]]` on it is an error; step turns and spins follow one another in time order, each starting after the one before has ended, and a walk or a tumble with them is refused. The report's `spin` has, per spin, `whips` (when the head whipped round), `twist_deg`, `neck_deg`, `air` and `foot` |
+| `walk` | `{steps = [t, ...], hops = [{from, to, move, height}], stride = 0.55, first = "L", lift = 0.07, dip = 0.015, slide = 0, roll = 0.15, hop = 0, arms = 0, cross = 0, sway = 0, twist = 5, list = 2.5}`: the body walks. Each step is a foot coming down (alternating from `first`) a `stride` past the other foot, on its own side of the body, or `cross` of the way in to the body's centre line (1: on it, a catwalk; up to 1.5: across it); it rolls off `roll` of the step's time after the other came down, swings through `lift` m and lands on the step, never sliding while down. A step more than 1.2 s after the one before (or after a hop's landing) starts from a stand, as the first does: the body waits where it stood and the foot swings over the last 0.35 s, so she can stop, hold a pose and walk on in one walk. The cast root travels with the body (straight ahead, at a steady pace, midway between the feet each time one lands) and the hips dip `dip` m at each landing; `sway` (m) carries the hips over the foot that is down, out and back while the other swings (a strut; the feet stay planted). The pelvis walks too: it turns `twist` degrees about the upright so that the hip of the foot coming down is forward, and lists `list` degrees so that the hip of the leg in the air hangs lower; the chest turns against the one by 0.6 of it and tilts against the other by half of it, so the shoulders go with the arms and the head stays level (0 for either leaves the pelvis as a board; a strut takes 8 and 4). Over a hop both feet leave the ground from `from` to `to`, the root flies a parabola `height` m high (default what the flight time gives, g T² / 8; `hop` sets one for every hop), carried `move` `[x, y]` m (its left, behind; default a stride ahead: a knight's L is `[1.2, -0.6]`), and the legs tuck as `air` does; the feet land a quarter stride either side of the body and the foot behind steps next. `slide` 1 puts the walk on a treadmill (the body stays, the feet down slide back under it: running on the spot). `arms` (m: how far forward of its place each hand swings; 0.10 to 0.14 is a walk) swings each arm from its shoulder like a pendulum: a hand is furthest forward as the other side's foot comes down and furthest back as its own does, easing between; it goes round the shoulder with its elbow behind her, whatever pole the hand's pose gave it (the pose stage's holds the elbow out to the side, where the fold sweeps the forearm in across the body and out again: a stiff sideways flap from the front, which `arm_sweep` measures); the elbow folds as the hand comes forward and opens as it goes back, a moment after the swing, so the forearm trails the upper arm; the arm hangs a little ahead of the hand's place (the upper arm about upright, the forearm forward of it), comes in a little toward the body's middle in front, and the hand turns with the forearm a moment late, so the wrist stays as the hand's pose has it. It plays on top of the hand's pose while the feet move, is back at the hand's place when a hop lands and dies away over 0.25 s once the feet stop, so a hand posed between two walks is where its pose put it; an arm that does not hang (a hand on a hip, at the chest, raised) is left alone. The hands need a pose that rides her body (a `rest` move gives one). Use it for a walk's arms rather than a walk motion's: a VMD turns each bone from its own model's rest pose, so on a model whose arms rest another way they end up elsewhere (on a forearm that rests 13 degrees further out, 13 degrees further out all through the walk, the wrists kinked to match). The root's location is keyed: a `[[key]]` on it must be `relative` (a push on top of the walk). A walk and a `step_turn` or a `spin` in one table are refused: face the walk with `[[cast]] yaw`. The report has `walk` and `sway_mm` |
+| `tumble` | `[{from, to, deg, axis = "flip"}]`: the whole body turns in the air about its hips (the root turned and moved so the hips stay put), `deg` over `from`..`to` eased in and out, about its left axis (`"flip"`, positive: head forward), its forward axis (`"cartwheel"`, positive: toward its left) or its long axis (`"twist"`, positive: its front toward its left, as `turn` does: turning over); turns add up and hold (360 lands upright). The three compose as the body's own axes, each as the ones before left it (the flip, then the cartwheel, then the twist: `perform.tumble_rotations`): flipped onto her back (`deg = -90`) a cartwheel turns her flat about the vertical and a twist of 180 rolls her over onto her front, whenever each happens. Give it `air` (or a walk's hop) so the legs tuck |
 | `drum` | `{hand = "R", fingers = ["little", "ring", "middle", "index"], deg = 25, lift = 0.16, roll = 0.02, beats, timeline, downbeat_accent, from, to}`: the fingers of one hand tap on the beats (a driver drumming on the wheel): each lifts at its base joint by `deg` (the middle joint by a third of it) about its own flexion axis, from wherever its keys hold it (a grip's solved curl), over the first half of the `lift` seconds before the beat and falls, fastest at the end, back onto it on the beat; the little finger leads the index by `roll` s per finger. The palm stays where the grip put it, so a hand wrapped round a rim never moves through it. The report has `drum` (`hand`, `fingers`, `taps`, `deg`, `frames`) |
-| `sticks` | `{prop, hits, from, to, loop, hold = [[t0, t1]], lift = 34, rise = 0.035, ready = 16, up = 58, drop = 6, fill = 0.2, long = 0.9, prep = 0.3, foot = "R", kick = 0.045, hat = 0.025, inset = 0.012, aim = 50, fill_lift = 45, grips, targets}`, or a list of such tables (each its own `from`..`to`; the first's `prop`, `hits` and numbers serve all): a drummer plays a drum kit prop (`library:paper_drum_kit`) hit for hit (`mkmmd/core/sticks.py`, `mkmmd/blender/build/sticks.py`). `hits` is a hits file (project-relative JSON with `hits = [{t, lane}]`, lanes `kick`, `snare`, `tom`, `hat`, `hat_open`, `cymbal`) or `{lane = [t, ...]}`; each hit is moved onto its frame. She sits on the kit (`sit = "<kit>:seat"`, so her hands' goals ride it) with each hand `at` its ready place before her, palm down and the fingers curled round a stick (a fist: about 40, 80, 55 degrees); on the settled frame each of the kit's sticks (its `use.grip` `stick_L` / `stick_R`: `object`, `tip`; `grips` renames them) is put through its fist, `inset` m from the middle of the line between the fingers' base and middle knuckles toward their curled ends (a finger's half-thickness and the stick's radius, so the fingers close round it instead of through it), out between thumb and index: from straight across the curled fingers turned `aim` degrees toward the fingers' way along the hand (a drummer's grip: a stroke is then the wrist bending, which the arm rig follows, where a stick straight across the fist needs the forearm to roll past its twist limit and stays down), and bone-parented to the hand. The hats and the cymbal are the right hand's (crossed over), the snare the left's; a run of three or more snare hits each within `fill` s of the one before is a fill, played hand to hand from the right (a hat struck meanwhile, or with the cymbal, is let go). Each hand's goal is keyed on every frame, CONSTANT on the steps of her `[[stepped]]` windows (the goals ride the kit, outside her root, so the stepped stage cannot hold them), so the fist goes from drum to drum and the hand bends at the wrist about its own crosswise axis (the stick's way less its share along the hand, the goal's Y): the tip is ON the card's `use.anchor` (`snare`, `hat`, `hat_open` for the hits of the `hat_open` lane, struck on the lifted top, `cymbal`; `targets` renames them) at each hit, comes off after it and is up `lift` degrees (scaled by the gap to the next hit against a beat of 0.44 s) before it falls onto the next, faster and faster; the stick pitches `drop` degrees below its rest at the strike, the wrist rises `rise` m with a full lift (the forearm stays where it is: the wrist never sinks as the stick goes up); a stroke onto a hit of a fill goes up `fill_lift` degrees at once off the hit before, stays up and is thrown down onto it over its last 0.12 s, so each hand is up a hand's length while the other strikes, and so does a stroke off a fill's hit onto the next within `long` s (both sticks come up out of the fill); hits further apart than `long` s rest at `ready` degrees with a `prep` s stroke into the next. `hold` windows are the stops: the sticks go up `up` degrees ON `t0` and stay still until they come down onto the first hit after `t1`. `loop` (the clip's length) replays the hits before 0, so the pre-roll leads into frame 0 as the clip's end does. The `kick` lane lifts the `foot` (its leg IK bone, on top of the pose's offset; leave the body keys that move the feet out) up to `kick` m between kicks and drops it ON each; the other foot comes up `hat` m with the hat's pedal while the card's `open` windows hold the hat open (up over the 0.08 s before a window opens, down ON its end: the foot closes the hat). Put the member on twos with `[[stepped]] on` = the hit times, so each hit is drawn ON its frame. Then each strike's step is moved by the stick's real miss, measured on the rig as built (the arm rig's twist limits can leave a hand short of its goal's roll, and the stick is bound to the hand as it stood on the settled frame), pass after pass (at most ten: such a hand follows a move about halfway) until every tip is within half a millimetre. The report has `sticks` (per hand `strikes`, `targets`, `tip_miss_mm` the worst real miss left, `tip_moved_mm` the largest move, the `kick`, the `hat` foot, `dropped`) |
-| `squash` | `{lane, min_db, every, from, to, depth = 0.1, stretch = 0.05, attack = 0.04, rebound = 0.14}` or `hits = [t, ...]` in place of the lane: a cartoon squash and stretch of the whole body on each hit of a `lane` of the [audio] hits file (or on `hits`, clip seconds), keeping its volume and anchored at the feet: the cast root's scale keyed on every frame about its origin (where she stands), the height squashing over `attack` s to 1 - `depth` on the hit, then springing back up past 1 to 1 + `stretch` `rebound` s after it and settling (a damped spring, `mkmmd.core.perform.squash`; overlapping hits add up), the width and depth by 1 / its square root. The report has `squash` (`hits`, `squash`, `stretch`) |
+| `sticks` | `{prop, hits, from, to, loop, hold = [[t0, t1]], lift = 34, rise = 0.035, ready = 16, up = 58, drop = 6, fill = 0.2, long = 0.9, prep = 0.3, foot = "R", kick = 0.045, hat = 0.025, inset = 0.012, aim = 50, fill_lift = 45, grips, targets}`, or a list of such tables (each its own `from`..`to`; the first's `prop`, `hits` and numbers serve all): a drummer plays a drum kit prop (`library:paper_drum_kit`) hit for hit. `hits` is a hits file (project-relative JSON with `hits = [{t, lane}]`, lanes `kick`, `snare`, `tom`, `hat`, `hat_open`, `cymbal`) or `{lane = [t, ...]}`; each hit is moved onto its frame. She sits on the kit (`sit = "<kit>:seat"`, so her hands' goals ride it) with each hand `at` its ready place before her, palm down and the fingers curled round a stick (a fist: about 40, 80, 55 degrees); on the settled frame each of the kit's sticks (its `use.grip` `stick_L` / `stick_R`: `object`, `tip`; `grips` renames them) is put through its fist, `inset` m from the middle of the line between the fingers' base and middle knuckles toward their curled ends (a finger's half-thickness and the stick's radius, so the fingers close round it instead of through it), out between thumb and index: from straight across the curled fingers turned `aim` degrees toward the fingers' way along the hand (a drummer's grip: a stroke is then the wrist bending, which the arm rig follows, where a stick straight across the fist needs the forearm to roll past its twist limit and stays down), and bone-parented to the hand. The hats and the cymbal are the right hand's (crossed over), the snare the left's; a run of three or more snare hits each within `fill` s of the one before is a fill, played hand to hand from the right (a hat struck meanwhile, or with the cymbal, is let go). Each hand's goal is keyed on every frame, CONSTANT on the steps of her `[[stepped]]` windows (the goals ride the kit, outside her root, so the stepped stage cannot hold them), so the fist goes from drum to drum and the hand bends at the wrist about its own crosswise axis (the stick's way less its share along the hand, the goal's Y): the tip is ON the card's `use.anchor` (`snare`, `hat`, `hat_open` for the hits of the `hat_open` lane, struck on the lifted top, `cymbal`; `targets` renames them) at each hit, comes off after it and is up `lift` degrees (scaled by the gap to the next hit against a beat of 0.44 s) before it falls onto the next, faster and faster; the stick pitches `drop` degrees below its rest at the strike, the wrist rises `rise` m with a full lift (the forearm stays where it is: the wrist never sinks as the stick goes up); a stroke onto a hit of a fill goes up `fill_lift` degrees at once off the hit before, stays up and is thrown down onto it over its last 0.12 s, so each hand is up a hand's length while the other strikes, and so does a stroke off a fill's hit onto the next within `long` s (both sticks come up out of the fill); hits further apart than `long` s rest at `ready` degrees with a `prep` s stroke into the next. `hold` windows are the stops: the sticks go up `up` degrees ON `t0` and stay still until they come down onto the first hit after `t1`. `loop` (the clip's length) replays the hits before 0, so the pre-roll leads into frame 0 as the clip's end does. The `kick` lane lifts the `foot` (its leg IK bone, on top of the pose's offset; leave the body keys that move the feet out) up to `kick` m between kicks and drops it ON each; the other foot comes up `hat` m with the hat's pedal while the card's `open` windows hold the hat open (up over the 0.08 s before a window opens, down ON its end: the foot closes the hat). Put the member on twos with `[[stepped]] on` = the hit times, so each hit is drawn ON its frame. Then each strike's step is moved by the stick's real miss, measured on the rig as built (the arm rig's twist limits can leave a hand short of its goal's roll, and the stick is bound to the hand as it stood on the settled frame), pass after pass (at most ten: such a hand follows a move about halfway) until every tip is within half a millimetre. The report has `sticks` (per hand `strikes`, `targets`, `tip_miss_mm` the worst real miss left, `tip_moved_mm` the largest move, the `kick`, the `hat` foot, `dropped`) |
+| `squash` | `{lane, min_db, every, from, to, depth = 0.1, stretch = 0.05, attack = 0.04, rebound = 0.14}` or `hits = [t, ...]` in place of the lane: a cartoon squash and stretch of the whole body on each hit of a `lane` of the [audio] hits file (or on `hits`, clip seconds), keeping its volume and anchored at the feet: the cast root's scale keyed on every frame about its origin (where she stands), the height squashing over `attack` s to 1 - `depth` on the hit, then springing back up past 1 to 1 + `stretch` `rebound` s after it and settling (a damped spring, `perform.squash`; overlapping hits add up), the width and depth by 1 / its square root. The report has `squash` (`hits`, `squash`, `stretch`) |
 
 #### Face and mouth
 
@@ -2596,7 +2364,7 @@ all of the turn (they spot where she faced, [Body](#body)).
 | `lids` | 0..1, the lids' base lowering: a floor under the `blink` morph, eased in over the settle and open while a gaze event holds the head away and during a glance (default 0). Or keys `[[t, value], ...]`, eased between them as `lean`'s are and held before the first and after the last: heavy lids that sink in a doze and open again at a start |
 | `expressions` | `[{morph, keys = [[t, value], ...]}]`: a morph's value over time, Bezier between the keys. `morph` is a semantic name (rig.json `morphs`) or the model's own, of any kind (a group or material morph through the bound sliders, see [Cast](#cast)); the stage raises when the model has no such morph. An expression on the `blink` morph replaces the blinks, and lip sync replaces an expression on a vowel morph |
 | `sing` | lip sync, below |
-| `twitch` | `[{bones, family, t, deg = 14, axis = [1, 0, 0], dur = 0.22, hold = 0}]`: a quick flick (out to `deg`, back past rest by a quarter of it, home) about an axis in the armature's frame. `bones` lists semantic or Blender names, `family` (`"ears"`, `"tail"`) takes the top bone of every chain of that family by its name; `t` is required. `hold` (s) makes it a held pose instead: out a tenth past `deg` by a quarter of `dur`, settled on it, held `hold` s, then home over the rest of `dur`, past rest by a sixth (ears folded down over the eyes, held) |
+| `twitch` | `[{bones, family, t, deg = 14, axis = [1, 0, 0], dur = 0.22, hold = 0}]`: a quick flick (out to `deg`, back past rest by a quarter of it, home) about an axis in the armature's frame. `bones` lists semantic names or the scene's, `family` (`"ears"`, `"tail"`) takes the top bone of every chain of that family by its name; `t` is required. `hold` (s) makes it a held pose instead: out a tenth past `deg` by a quarter of `dur`, settled on it, held `hold` s, then home over the rest of `dur`, past rest by a sixth (ears folded down over the eyes, held) |
 | `mouth` | `[[t0, t1], ...]`: clip seconds where the expressions on the vowels win over `sing` (eased in and out over 0.08 s): the moves write them for a yawn, a chomp and a brush, so their mouths are not lip-synced away |
 
 `sing` is `{timeline, lines, words, mouth = 0.8, lead = -0.03, voice = "en-gb", hold, steps, ends, open}`. `open` (0..1): a singer's open mouth: every vowel carries the open morph `a` (at least half of `open`) and is scaled so its widest morph is at least `open`; with `hold` set, a held vowel (its glide too) keeps at least `open` of its size however the voice sinks (it shuts at the word's end), while without `hold` a vowel is one key that sinks with the voice; every consonant of a word (not m, b, p) keeps the mouth 0.6 as open. `steps = true` (or `{fps = 12, from}`, each key checked against the member's windows): the mouth on the poses of the member's `[[stepped]]` windows (the build refuses it for a member in none): each word whose onset lies in a window has its first open key (its first at half its widest opening) brought forward onto the frame of the pose that holds its onset (`on` moments included) and the closed keys before it to half a frame before, so on twos the mouth is open ON the step holding each onset and shut on the step before a phrase; a word outside every window is left as it is. `ends = [[line, word, t], ...]` ends a word at `t` instead of its `voiced_end` (a held note the analysis cut short; not past the next word's start on its line). The words of the timeline (`lines[].words[]` with
@@ -2624,7 +2392,7 @@ chain's bones and turns a twitched one by its twitch on top, the rest of the cha
 
 `strum` is a table or a list of tables: the pick hand strokes across the strings of a worn guitar-like prop on the song's
 rhythm, the pick tip meeting the first string at each strike time, down strokes going down and up strokes up, and rests
-between windows (`mkmmd/core/strum.py`). The hand's pose table needs `grip = "<prop>:strum"` ([Playing a worn
+between windows. The hand's pose table needs `grip = "<prop>:strum"` ([Playing a worn
 guitar](#playing-a-worn-guitar)).
 
 | Key | Meaning |
@@ -2697,8 +2465,7 @@ morphs the model has), `sing_keys` and `strum` (per hand).
 
 #### Marionette
 
-`marionette` hangs her on the threads of a `library:marionette` prop and moves her from outside, late and loose
-(`mkmmd/core/marionette.py`, numpy, tested; `mkmmd/blender/build/marionette.py`). The cross hangs `height` over the top
+`marionette` hangs her on the threads of a `library:marionette` prop and moves her from outside, late and loose. The cross hangs `height` over the top
 of her head, the leg bar in front of her; each held part (her head, her back between the shoulders, both wrists, both
 knees) is pulled toward where its thread wants it while the thread is taut and hangs by its own weight when it is slack
 (a thread cannot push), and gets there late through a damped spring of its own: her weight on the head and back threads
@@ -2746,7 +2513,7 @@ The channels add to the table's own (`lean`, `tilt`, `head_nod`, `crouch`, a `gr
 | `knot` | `{t, swing = 8, loop}`: every thread whole and on her again from `t` (the cut ones knotted back), the control back in hand over her place: she hangs upright at the `raise` of then, swinging `swing` degrees as she settles (gone in about four seconds). After a `yank` she is carried back unseen from 0.75 s after it: keep that span out of the cut. `loop` (the clip's length, when it loops): the swing starts `loop` s earlier too, so the pre-roll and the clip's first seconds swing as its end does |
 
 With any of `lie`, `float`, `kicks`, `arms`, `reach`, `swim`, `release`, `land`, `yank` or `knot` she is moved in the
-world (`mkmmd/core/marionette_world.py`, numpy, tested): her root is keyed on every frame (a turn about her hips and a
+world: her root is keyed on every frame (a turn about her hips and a
 move), and so are her hands' IK goals and elbow poles, so she can lie, be flown, fall and land. She hangs from where her
 back thread meets her, and that point follows the control late (0.34 s, the standing puppet's weight): `raise` lifts her
 lowest point that far over her place's surface at the control's attitude (`lie`), and while her attitude lags the
@@ -2762,7 +2529,7 @@ with her swing. Held flat, when her knee threads are cut her hips sink until she
 the angle); a cut leg hangs and swings from her hip under gravity, a cut hand from her shoulder. Her hands go after where
 their threads hold them about her shoulders (0.42 s), so a hand swings on its arm, never through her (a box from her hips
 to her shoulders keeps them out), the hand going on along its forearm, turned from the arm's own neutral
-(`mkmmd.core.armtwist`) as each pose asks: neither forearm nor upper arm turns past a human one. The control is held
+(`armtwist`) as each pose asks: neither forearm nor upper arm turns past a human one. The control is held
 over her as she stands (the standing puppet's layout), over her head's end as she lies (`over` on past her head) with
 the leg bar on past her heels on her back, over her legs face down. Her hands need an arm IK: give each
 `[pose.<cast>.hands.<side>]` an `at` (anywhere: the threads take it from there) and leave `sit`, `feet` and `hips` out of
@@ -2779,7 +2546,7 @@ does not bring it there), so the last frame is the frame before the first. She t
 the control's last drop meets the water a few hundredths of a second before it (`raise` `[-0.17, 0.08], [-0.03,
 -0.06]`: frame -1 a centimetre over the water, frame 0 on it, the pad giving 9 mm after).
 
-A standing puppet's hand keyed above where its wrist thread holds it never slackens that thread: the hand bar's end over it rises (and the bar rolls, both ends: it lifts) by what is missing, a step ahead of the hand and held on her steps, at most 0.8 m (`mkmmd.core.marionette.bar_raise`; a thread let go or cut keeps its slack).
+A standing puppet's hand keyed above where its wrist thread holds it never slackens that thread: the hand bar's end over it rises (and the bar rolls, both ends: it lifts) by what is missing, a step ahead of the hand and held on her steps, at most 0.8 m (a thread let go or cut keeps its slack).
 
 The build's `marionette` stage (after `stepped`) draws each thread from where its anchor on a bar and its end on her
 are on that frame: its own length is its span at `from`, so it is straight while it pulls and sags in a parabola as deep
@@ -2842,7 +2609,7 @@ knot = { t = 20.1, loop = 25.7 }
 ```
 
 **Set free.** With any of `seat`, `gather`, `scissors`, `snip`, `ascend`, `haul` or `crossed` she is a marionette set
-free (`mkmmd/core/marionette_free.py`, numpy, tested; the stage's part `mkmmd/blender/build/marionette_free.py`): she
+free: she
 sits in a chair on her threads, gathers them into her fist, cuts them with her own scissors and floats up out of the
 chair; a hand catches her loose ends and hauls her down, and she drops back into the chair, where the control swings in
 and every thread is on her again. Her root, her channels and her hands are keyed as in the world (above), and her
@@ -2864,8 +2631,7 @@ any moment), free from the snip, hauled from the catch, falling from the let-go.
 | `loop` | the clip's length when it loops (snapped to whole frames): every moment above plays `loop` s earlier and later too, so the pre-roll replays the clip's end and its last frame goes on into its first; give `from` the knot's replay (the knot less the loop) and the sim `loop = true` |
 | `tails` | free threads (below) |
 
-`tails = {length, wind, gravity, drag = 14, settle = 1.5, seed = 0}` makes free threads of her
-(`mkmmd/core/marionette_tails.py`, numpy, tested): ropes of 40 particles tied to her at one end and free at the other,
+`tails = {length, wind, gravity, drag = 14, settle = 1.5, seed = 0}` makes free threads of her: ropes of 40 particles tied to her at one end and free at the other,
 inextensible, taking the air's speed in a fraction of a second (`drag`, 1/s), streaming opposite to her motion through
 it and with its wind, floating where gravity is eased out, fluttering through a few travelling ripples, held where
 something holds them (her fist, the hauling hand), kept off her body by its collision shapes (rig.json's, not her
@@ -2874,7 +2640,7 @@ pieces fall limp over her as before). Without one (`prop` and `tails` alone, no 
 prop's threads (its `threads` slot: six by default, four without the knees), `length` m each (default half her height,
 from her own measures), tied where the threads would be (her crown, her back, her wrists, her knees), the
 control never drawn: for the takes of a member who is never on the control (a flight, a seat). `wind` is `[x, y, z]`
-m/s or a wind table as `[sim.<cast>]`'s (direction and speed keys on clip seconds, a gust: `mkmmd.solvers.strands.Wind`),
+m/s or a wind table as `[sim.<cast>]`'s (direction and speed keys on clip seconds, a gust: `strands.Wind`),
 `gravity` a scale or keys `[[t, scale], ...]`; without them the member's own `[sim.<cast>] wind` (its carrier left out)
 and `gravity`, so the tails stream in the same air as her hair and float when it does. Each run of them is settled on
 its first frame (`settle` s of her first motion there, in the frame of each tie) and drawn while she is shown
@@ -2915,15 +2681,14 @@ tails = { length = 0.75 }
 
 `[[ribbon]]` draws a 3D paint stroke in the world, so the camera moves through it: a crayon line round her, a striped
 toothpaste rope squeezed out of a tube, a neon marker loop the lens flies through. The stage runs after perform (it reads the
-cast as posed and moving) and before shots (`mkmmd/core/ribbon.py` checks the entries and makes the centre lines, numpy,
-tested; `mkmmd/blender/build/ribbons.py` and `ribbon_nodes.py` build them). Each ribbon is an empty `<name>` (its frame:
+cast as posed and moving) and before shots. Each ribbon is an empty `<name>` (its frame:
 the world's or, with `ride`, what it rides, followed without scale) carrying the keyed properties `grow` and `tail` (it
 shows from `tail` to `grow` of its length) and `thick` (its radius scale), and `<name>_ribbon`: a mesh of its centre line
 (a point a centimetre or so apart) under geometry nodes that trim it to that window, give it rounded ends (a dome one
-radius long at each), its profile and its materials on every frame, with no Python at render time, so every look, `mk
+radius long at each), its profile and its materials on every frame, so every look, `mk
 look --map` and the bake see the drawn part only. A neon also gets `<name>_glow`, a round shell of additive light about
 it (left out of the looks, viewport alpha 0). A long ribbon that pulses changes on many frames and may be too big for the
-bake to hold frame by frame: the bake then says so and `mk render --engine mk` draws those shots in Blender.
+bake to hold frame by frame: the bake then says so and such a shot is refused with its name.
 
 | Key | Meaning |
 |---|---|
@@ -2973,7 +2738,7 @@ chase = [3.2, 3.9]
 ### Yarn
 
 `[[yarn]]` ties a thread of yarn between two figures: a bow at one end (its tie, `from`) and a ball the other holds, the
-thread wound on it (`mkmmd/core/yarn.py`, numpy, tested; the stage `mkmmd/blender/build/yarn.py`). The stage runs after
+thread wound on it. The stage runs after
 everything that moves a figure (stepped, the marionette's threads, the flights' wires), reads the tie and the ball's
 place where the figures are on each pose of its `step` grid (`step`, `step_from`: the set's, so the yarn changes pose
 with the theatre and the cast; or every frame) and keys its objects there, CONSTANT from half a frame before each pose:
@@ -3064,8 +2829,8 @@ The `[look]` table (`[look.slots]` sits beside it):
 |---|---|
 | `palette` | the palette every builder colours by: `rose-pine-moon` (default), `rose-pine` or `rose-pine-dawn` ([Palettes](#palettes)) |
 | `slots` | `{slot = "#rrggbb"}` overriding palette slots (`[look.slots]`) |
-| `view` | Blender's view transform: `"AgX"` (default), `"Standard"`, `"Filmic"` |
-| `contrast` | the name of a Blender look, `"Medium High Contrast"`; with the AgX transform the `AgX - ` prefix is optional (default: the look as the set builders left it) |
+| `view` | the view transform: `"AgX"` (default), `"Standard"`, `"Filmic"` |
+| `contrast` | the name of a contrast look, `"Medium High Contrast"`; with the AgX transform the `AgX - ` prefix is optional (default: the look as the set builders left it) |
 | `exposure` | stops (default 0) |
 | `gamma` | default 1 |
 | `breathe` | `{palette, keys, ease, slots, lights}`: the palette breathes into another one and back over clip time (below) |
@@ -3075,19 +2840,19 @@ The stage always writes `view`, `exposure` and `gamma` and writes `contrast` onl
 (the café and bedroom sets pick `AgX - Base Contrast`) stays otherwise. The settings live in the scene's view settings, so
 `mk render` and `mk look` draw with them (the grade is `[post]`).
 
-**A part of the clip in another look.** `[[look.span]]` (`mkmmd/core/lookspan.py`, bpy-free, tested) gives the frames from
+**A part of the clip in another look.** `[[look.span]]` gives the frames from
 `from` to `to` (clip seconds, required, `from` before `to`) an `exposure`, a `contrast` or a `gamma` of their own (one at
 least; what a span leaves out is `[look]`'s; no `view`: a project has one transform): a room at night darker and harder
 than the figure on a sweep in day light after it. A span holds the frames a `[[shot]]` with the same numbers holds, from the
 frame of `from` up to the one before the frame of `to` (each the build's rounding of its clip second,
-`mkmmd.core.transition.frame_of`), so it switches on the frame a cut written with the same number does. An unknown key, a
+`transition.frame_of`), so it switches on the frame a cut written with the same number does. An unknown key, a
 span under a frame or reaching outside the clip, two spans over one frame and a contrast the view transform has no look of
-are build errors that name the span. The stage keys the scene's view settings CONSTANT (what some span changes of `look`,
-`exposure` and `gamma`; `look`, an enum, as its value), `[look]`'s on the scene's first frame and on the frame after each
-span, so every frame outside the spans, the pre-roll too, keeps `[look]`'s, and keeps the looks as applied in
-`scene["mk_look_spans"]`. Blender's renders follow the keys as they are; in a [freeze](#freezes) the look goes on with the
-clock, as the cut does. The bake captures each look once and mkr draws each frame through its own ([The bake](#the-bake));
-`mk render` keeps the frames a rebuild leaves as they were, so a span's new exposure draws its frames again and no others.
+are build errors that name the span. The stage keys nothing for them: the scene's view settings are `[look]`'s on every
+frame, and the looks as applied, `[look]`'s and each span's with its first and last frame, stand in
+`scene["mk_look_spans"]`, which the bake alone reads. Every frame outside the spans, the pre-roll too, keeps `[look]`'s; in a
+[freeze](#freezes) the look goes on with the clock, as the cut does. The bake captures each look once and mkr draws each
+frame through its own ([The bake](#the-bake)); `mk render` keeps the frames a rebuild leaves as they were, so a span's new
+exposure draws its frames again and no others.
 
 ```toml
 [look]
@@ -3101,7 +2866,7 @@ contrast = "Medium High Contrast"
 ```
 
 **Breathing palette.** `[look.breathe]` mixes the project's palette (mix 0) with another one of the same slot names (mix 1)
-over clip seconds (`mkmmd/core/breathe.py`, numpy-free, tested): `palette` (required: the other one), `keys` (required,
+over clip seconds: `palette` (required: the other one), `keys` (required,
 `[[t, mix], ...]` or `[t, mix, ease]`, in time order; the mix is held before the first and after the last; two keys at one
 time jump), `ease` from each key to the next (`"smooth"`, the default, a smoothstep; `"linear"`; `"hold"`), `slots`
 (`{slot = "#rrggbb"}` over the other palette: `[look.slots]` stay the project's palette's own, except slot names no palette
@@ -3109,14 +2874,7 @@ has, which carry over) and `lights` (a strength factor at mix 1, `lerp(1, factor
 every light, or `{pattern = factor}` matched on the light object's name, the first that matches; default 1: a night scene
 may want its lamps stronger and its sun weaker). The `breathe` stage (after `keys`) makes the build follow it:
 
-- A probe Blender builds the stages before it (`scene` .. `keys`) with the other palette, beside the build from its first
-  stage (solver results and the form cache are written whole, so the two share the project's cache), and saves them
-  (`<cache>/breathe/`, removed after; `MK_KEEP_JOBS=1` keeps it). Builders are deterministic, so whatever differs between
-  the two builds is what the palette made: nothing in a builder has to say what is a palette colour. Two Blenders at once
-  is twice the memory: `mk build` runs the probe beside the build only when the memory available holds two Blenders at
-  the last build's peak (`<cache>/build_memory.json`) with 2 GB to spare; otherwise, and on a project's first build, it
-  runs the probe first and then the build, which takes it as it is. The report's `memory` has the run's `peak_gb` and
-  how the `probe` ran (`beside`, `first`).
+- The stages before it (`scene` .. `keys`) are built a second time with the other palette. Builders are deterministic, so whatever differs between the two is what the palette made: nothing in a builder has to say what is a palette colour.
 - Every difference is driven by one scene property, `mk_breathe` (the mix, keyed on every frame): socket values of
   materials (props, sets, text, ribbons, emission), worlds and shader node groups and the values of RGB and Value nodes, a
   driver per channel (colours mixed as `c ** (1 / 2.2)`, close to the sRGB mix `"a:b:t"` makes, numbers linearly); a
@@ -3131,11 +2889,9 @@ may want its lamps stronger and its sun weaker). The `breathe` stage (after `key
   object or material named after its colour that no object slot pairs) keeps the project's value and is listed in the
   report's `fixed`, logged as a WARNING. Keep builders deterministic and their node trees the same whatever the palette.
 
-The report has `palette`, `keys`, `probe` (`stages`, `seconds`, `waited`: how long the build waited for it), counts of
+The report has `palette`, `keys`, counts of
 `drivers`, `sockets`, `values`, `ramps`, `images`, `attributes`, `lights`, `world`, `viewport`, and `fixed`. `mk build
---skip breathe` builds the project's palette alone (quick looks). Renderers need nothing of their own: Blender evaluates
-the drivers on every frame and the bake records every driven node value and every light per frame, which mkr draws
-([mkr](#mkr)); post mixes its own colours by the same mix ([Post](#post)).
+--skip breathe` builds the project's palette alone (quick looks). The bake records every driven node value and every light per frame; post mixes its own colours by the same mix ([Post](#post)).
 
 ```toml
 [look]
@@ -3190,9 +2946,9 @@ before sim, so the keys count as motion the chains and colliders react to.
 | `prop` | a custom property of the target (set and prop cards document theirs: `fog`, `lamps`, `blinds`) or an RNA path on the object: `location`, `rotation_euler`, `hide_render`, `pose.bones["bone"].rotation_quaternion`; with a `data.` prefix the path is read on the object's data: `data.energy`, `data.color` (required) |
 | `index` | the array index of a vector path (default 0): one `[[key]]` per component |
 | `keys` | `[[t, value], ...]`: clip seconds and numbers, sorted by time (required, unless `lane`) |
-| `lane` | instead of `keys`: a lane of the `[audio] hits` file ([Timeline](#timeline), `mk timeline hits`). On every hit the property takes the hit's own time, CONSTANT unless `interp` says otherwise, so a prop's `start` (a `burst`) goes off again on each kick; `min_db` keeps the hits at or above that level (0 the lane's loudest), `every` every n-th of them (default 1), `from` / `to` those inside that span of clip seconds (`mkmmd/core/lanes.py`). A lane with no hit left is an error |
+| `lane` | instead of `keys`: a lane of the `[audio] hits` file ([Timeline](#timeline), `mk timeline hits`). On every hit the property takes the hit's own time, CONSTANT unless `interp` says otherwise, so a prop's `start` (a `burst`) goes off again on each kick; `min_db` keeps the hits at or above that level (0 the lane's loudest), `every` every n-th of them (default 1), `from` / `to` those inside that span of clip seconds. A lane with no hit left is an error |
 | `pulse` | with `lane`: `[[dt, value], ...]`, keys that many seconds after every hit instead (LINEAR by default), the next hit cutting a pulse short: a lamp that flashes on every kick |
-| `step`, `start` | with `lane`: a counting key. The property holds `start` (default: its value as built) before the first hit and `step` more after each hit (`mkmmd.core.lanes.steps`): a jump on the hit (CONSTANT), or, with `pulse = [[dt, share], ...]`, each step shaped by shares of it (0 .. 1 `dt` seconds after its hit, LINEAR by default; `interp = "BEZIER"` eases them), the next hit cutting a step short and going on from there: a track laid a tie per hit (`rail_track`'s `laid`, `step` = its `track.spacing`). `step` or `start` without `lane`, or a pulse key before its hit (dt < 0), is an error |
+| `step`, `start` | with `lane`: a counting key. The property holds `start` (default: its value as built) before the first hit and `step` more after each hit: a jump on the hit (CONSTANT), or, with `pulse = [[dt, share], ...]`, each step shaped by shares of it (0 .. 1 `dt` seconds after its hit, LINEAR by default; `interp = "BEZIER"` eases them), the next hit cutting a step short and going on from there: a track laid a tie per hit (`rail_track`'s `laid`, `step` = its `track.spacing`). `step` or `start` without `lane`, or a pulse key before its hit (dt < 0), is an error |
 | `values` | with `lane`: `[v0, v1, ...]`, the value the property takes on each hit in turn instead of the hit's time (hit i takes `values[i % len(values)]`, cycling; before the first hit the first value), CONSTANT unless `interp` says otherwise: a penlight's `color` index stepping through its colours on every accent. Not with `pulse` or `step`; a list that is empty or holds anything but numbers is an error, and so is `values` without `lane` |
 | `interp` | `"BEZIER"` (default), `"LINEAR"` or `"CONSTANT"` (a visibility switch) |
 | `relative` | `true`: the values are offsets added to what the property already does at each key, its fcurve or its static value (a value another stage solved or keyed, such as an IK goal's location), in the property's own space, and the existing animation outside the first and last key stays. Default false: the keys replace the property's animation |
@@ -3244,8 +3000,7 @@ first volley at `start`, the others never). The report counts the keys dealt as 
 
 ### Sim
 
-`[sim.<cast>]` simulates secondary motion (hair, ears, tails, skirts, ribbons) outside Blender, with `mkmmd.solvers.strands`
-(on the card with `mkr-solve` where it is built, else numba or numpy: `engine`), and bakes it to keys. It runs last, after
+`[sim.<cast>]` simulates secondary motion (hair, ears, tails, skirts, ribbons) and bakes it to keys. It runs last, after
 everything that moves, because the solver reads the final animation of the chains' anchors, the model's own collision bodies,
 the props (and their keyed motion) and the fingers. It needs the member's `rig.json` (the chains and bodies come from it; a
 member without one raises). `mk build --skip sim` leaves it out for a quick look at poses and performance.
@@ -3262,9 +3017,10 @@ member without one raises). `mk build --skip sim` leaves it out for a quick look
 | `gravity` | `[[t, scale], ...]`: the world's gravity over clip time, 1 as it is and 0 none (the hair floats, held only by its pull toward its modelled shape), linear between keys and held outside them; the first frame settles under the first key's. A zero-g float, the music cutting out, a fall: key it with the moment (default 1 throughout) |
 | `use_masks` | honour the PMX collision masks everywhere, not only within `anchor_free` of a chain's root (default false) |
 | `anchor_free` | metres near a chain's root where it does not collide with the body it hangs from and the PMX masks apply (default 0.25) |
+| `take` | a whole number (default 0, the plain solve): hair that touches things is chaotic, so another take (the input moved by up to 1e-9 m, drawn from this number) is another, equally likely fall, the same on every machine; use it when a lock falls badly, and look again after any later change to the film, which can change the fall again |
 | `substeps` | solver steps per frame (default 10) |
 | `settle_s` | seconds the first frame is settled under gravity before the run (default 1.5) |
-| `engine` | `"auto"` (default): on the card where `mkr-solve` is built (crate `mkr/mkr-solve`: `cargo build --release -p mkr-solve` in `mkr/`, or `$MK_MKR_SOLVE`), else on the CPU (numba when installed, `pip install 'mk-mmd[fast]'`, else numpy). `"gpu"`, `"numba"` or `"numpy"` ask for one (an error without it); numpy and numba give the same results to rounding. The card (`mkmmd.solvers.strands_gpu`) steps the same model in 32-bit floats, every solve of a level in one run of `mkr-solve` (it waits for the GPU lock), at most 256 bones, 128 chains, 256 lateral links and 512 shapes a solve: under `"auto"` a solve past that is solved on the CPU (the log says so), under `"gpu"` it is an error. A card that fails (`mkr-solve` exits 4) fails the build under either (`"numba"` then solves on the CPU): `"auto"` never moves a take to the CPU behind your back. On stars_calling (2741 frames, seventeen solves in two levels) the card solved them in 85 s of the build (the eleven trunks in one run of 71 s, the six branches in one of 14 s), where numba took 531 s side by side on 12 cores and a run of `mkr-solve` a solve, each waiting for the card in turn, 347 s; the sim stage took 295 s (825 s with numba). It follows numba to hundredths of a millimetre while a strand hangs free, but where a contact is sensitive (a lock pinched against an arm, a skirt pressed on a seat) that difference grows to centimetres within a few frames, as numba's own result does when one input moves by 10^-7 m (on stars_calling numba moves a skirt by 30 cm when one source moves by 10^-12 m): a look tuned frame by frame on numba's hair says `engine = "numba"`. Where hair moves, the report's `ratio` and `jerk_p95_mm` agree with numba's per family; a family at rest (a seated skirt) is exactly still on numba but moves by a micron a frame on the card (`jerk_mm` <= 0.001), so a `jitter` ratio there means nothing: judge it by `jerk_p95_mm`. Drawn, stars_calling's frames hold still where numba's do and change from frame to frame within 1.5 % of numba's per shot |
+| `engine` | `"auto"`, the only one (default): every member of a level is solved at once on all cores, five members over 3945 frames, 228 bones each, in seconds. Where a contact is sensitive (a lock pinched against an arm, a skirt pressed on a seat) a source moved by 10^-12 m grows to centimetres in the last digit within a second or two: the hair is as calm and as deep in the shapes either way |
 | `loop` | `true` for a clip that loops (default false): after the run, the frame before clip time 0 takes the state the last frame left (every particle's place, speed and target) and the clip is simulated again from it, so frame 0's hair, ears and skirt go on from the last frame's instead of from what the pre-roll left (hair lying on a surface stays where it landed, so no pre-roll arrives at the end's state by itself). That second run need not end where the first did, so where the two runs lie nearest (after clip time 0) the first run's frames take over again, crossfaded over half a second: the clip ends as the first run did and frame 0 goes on from that end. Give the body the pose of the clip's end on the frame before 0 (the keys before 0 the end's). Needs a pre-roll; the sim takes about twice as long; the report's `passes` add `loop` {`frame`, `residual_mm` (how far the second run's end lies from the first's), `switch` (the frames of the crossfade), `switch_mm` (the most the runs differ there)} |
 
 The `penetration` check takes the same `use_masks` and `anchor_free` and measures like the solver; the model's own bodies collide
@@ -3351,13 +3107,12 @@ render the solved particles and the penetration reported is the penetration that
 without launching it, and a lock pinched near its root (a dancer's arm sweeping it against her back) is pushed, not flung:
 the rest-shape targets the damping measures against are held within 6 m/s of riding rigidly with the anchor
 (`TARGET_SPEED`), as the pinched segments' frames flap and the targets below would otherwise swing at tens of m/s and whip
-the lock out. Results are cached in `<project>/.mk/cache/strands_gpu/` (`strands/` when a CPU engine was asked for, or
-`"auto"` had no `mkr-solve`) by a hash of the inputs and of the solver's code, one entry per member and level: a result of
+the lock out. Results are cached in `<project>/.mk/cache/strands_gpu/` (the folder is named for the graphics card that solved them once) by a hash of the inputs and of the solver's code, one entry per member and level: a result of
 one engine is never taken for another's.
 
 The members' passes of a level are one job: their sources are sampled in one go over the frames (a later level samples again
 only what the keys of the one before move), each pass is given the colliders that come within its reach on some frame, and
-their solves run at once: those on the card in one run of `mkr-solve`, the CPU's side by side beside it. A collider that never
+their solves run at once: `mkr-solve`'s in one run of it, the others side by side. A collider that never
 comes within the solver's reach of a member's chains (its chains' length from their anchors, the soft union's reach and half a
 metre to spare, on every frame) is left out of that member's solve, and the solver is told how many shapes the scene had
 (`shapes_total`: the soft union's reach follows the count), so the result is the one among all of them to the bit and a
@@ -3387,59 +3142,37 @@ any shape from `frame0` on) and `passes`: per level `chains`, `bones`, `engine`,
 `params` or `wind` the solver does not accept stops the build with its message.
 
 The stage also swings the cord of every worn prop ([Playing a worn guitar](#playing-a-worn-guitar)), with or without a
-`[sim.<cast>]` table: `mkmmd.solvers.cable`, a rope of particles 3 cm apart from the jack to the floor, inextensible, with
+`[sim.<cast>]` table: `cable`, a rope of particles 3 cm apart from the jack to the floor, inextensible, with
 gravity, air drag (a swing dies in about a second), a little bending stiffness, static and sliding friction on the floor under
 the wearer, and collisions with the wearer's bodies from `rig.json` (not the hair's, ears' or tail's; none within 12 cm of the
 plug). The plug follows the jack on every frame and the cord leaves it along the anchor's `dir`; the far end lies where the
 pose stage hung it. The first frame is held for 2 s so the cord settles into its own shape, and the curve's control points are
-keyed on every frame (LINEAR), replacing the hook. Where `mkr-solve` is built (as for the hair's `engine = "auto"`; there is
-no key) the cords are stepped on the card (`mkmmd.solvers.cable_gpu`: cable.py's model, its inputs worked out by cable.py's
-own code, every cord of the build in one run, a workgroup a cord, thousands of substeps a dispatch) in 64-bit floats as numpy
-steps them, but for the segments' length rounds, whose corrections are worked in 32-bit floats from the 64-bit lengths (to
-1e-7 of themselves) and the square roots and divisions, taken to a few roundings of numpy's: on the bench's two cords (3101
-frames) the card's particles were within 0.002 mm of numpy's on every frame and their reports equal. A cord past its limits
-(512 particles), and every cord when the card fails, is solved by numpy beside the run (the build logs it); without
-`mkr-solve` numpy solves them all, side by side. Results are cached in `<project>/.mk/cache/cable_gpu/` (`cable/` for
-numpy's) by a hash of the inputs and of the solver's code: a result of one engine is never taken for the other's. A cord's
+keyed on every frame (LINEAR), replacing the hook. The cords are solved all at once and cached by a hash of the inputs and of the solver's code. A cord's
 sources (the jack, the prop, the wearer's bodies but the hair's, ears' and tail's) may hang on no bone the sim keys (the
 build checks what they hang on against every simulated bone, as it does for members): then the cords are sampled and
 their solves started before the hair's, and solve while the hair's first level is sampled. A cord that reads such a bone
 (a body on a simulated skirt bone: the bench's guitarists') waits for the hair's keys, the build logs which bones, and
-its solve runs while the straps are sampled and solved. The report has `cables`: per
-prop `engine` (`gpu` or `numpy`), `points`, `length_m`, `segment_mm`, `stretch_pct_max`, `body_pen_mm_max`,
-`floor_pen_mm_max`, `seconds` (and on the card `mkr_solve`: the adapter and the run's seconds).
+its solve runs while the straps are sampled and solved. The report has `cables`: per prop `points`, `length_m`, `segment_mm`, `stretch_pct_max`, `body_pen_mm_max`,
+`floor_pen_mm_max`, `seconds`.
 
-And it lets the strap of every worn prop move as a band does (`mkmmd.solvers.strap`): the pose stage laid it on the wearer at
+And it lets the strap of every worn prop move as a band does: the pose stage laid it on the wearer at
 rest and sorted its points; here the points that lie on her (from the band's first touch to its last) are carried by her
 skin (a helper mesh skinned like her, sampled on every frame, says where), the buttons and a run across a pin are held
 by the prop, and the runs between hang: `slack` longer than the straight way (a shallow curve), with gravity, their motion
 relative to their ends dying in a fraction of a second, a little bending stiffness, never farther from an end than the
 band between is long, and her surface under them (a slack run lies on her chest or her hip). A run's facing goes from
-one end's to the other's and leans into its bow, so a run that sags edge on rolls over. The first frame is held for
-1 s. Where `mkr-solve` is built (as for the cords; there is no key) the straps are stepped on the card
-(`mkmmd.solvers.strap_gpu`: strap.py's model, its inputs worked out by strap.py's own code, every strap of the build in
-one run, a workgroup a strap, thousands of substeps a dispatch) in 64-bit floats as numpy steps them (a set may stand
-hundreds of metres from the origin, where a 32-bit float cannot hold a substep's fall), but for the segments' length
-rounds, whose corrections are worked in 32-bit floats from the 64-bit lengths; the facings and the report are numpy's
-own code over the solved line. On the bench's six straps (3101 frames) the card's points were within 1e-9 m of numpy's
-on every frame (a 1e-7 m nudge of the prop parts numpy from itself by up to 6e-6 m) and their reports equal. A strap
-past its limits (256 points), and every strap when the card fails, is solved by numpy beside the run (the build logs
-it); without `mkr-solve` numpy solves them all, side by side. Results are cached in `<project>/.mk/cache/strap_gpu/`
-(`strap/` for numpy's) by a hash of the inputs and of the solver's code: a result of one engine is never taken for the
-other's. The band's mesh on every frame is written beside the scene (`<blend>.wear/<strap>.pc2`) and played by a Mesh
+one end's to the other's and leans into its bow, so a run that sags edge on rolls over. The first frame is held for 1 s. The straps are solved all at once and cached by a hash of the inputs and of the solver's code. The band's mesh on every frame is written beside the scene (`<blend>.wear/<strap>.pc2`) and played by a Mesh
 Cache modifier (the bake holds it frame by frame); its `.pc2.key` beside it hashes what made it (the solved band in the
 strap's frame, its width and thickness, the code of `band_mesh`), and a build that would make the same frames keeps the
 file. Every cord's sources, and every strap, are sampled in one pass over the frames and solved side by side.
 `--skip sim`, or `sim = false` in the wear's `strap`, leaves the one shape that rides the prop: a bar. The hair collides
-with the strap as it was laid (capsules riding the prop). The report has `straps`: per prop `engine` (`gpu` or `numpy`),
-`points`, `free`, `runs`, `bow_mm_max` (how far a run hangs from the straight way), `stretch_pct_max`, `seconds` (and on
-the card `mkr_solve`: the adapter and the run's seconds).
+with the strap as it was laid (capsules riding the prop). The report has `straps`: per prop `points`, `free`, `runs`, `bow_mm_max` (how far a run hangs from the straight way), `stretch_pct_max`, `seconds`.
 
 ### Folds
 
 The folds stage keys the fold shapes a cast member's rig declares (rig.json `folds`, [Model description](#model-description-rigjson)):
 for every frame of the build it reads the driving bones' rotations in the armature's own space (a model spinning in the
-world turns no fold), works out each driver's angle (`mkmmd.core.folds`) and keys the shape's weight LINEAR on the morph
+world turns no fold), works out each driver's angle and keys the shape's weight LINEAR on the morph
 sliders. It runs after sim, when every bone has its final keys. A member whose rig has folds gets them without a table;
 `[folds.<cast>]` takes `enabled = false` (none of them) and `depth` (scales every weight, default 1). The report has per
 member `folds` and `keyed`: the most of each shape any frame shows. A fold on a piece the cloth stage simulates for the
@@ -3448,7 +3181,7 @@ member (its `piece` the name of a cloth copy) is left to the cloth, and the repo
 ### Cloth
 
 The cloth stage simulates the cloth copies a cast member's rig declares (rig.json `cloth`,
-[Model description](#model-description-rigjson)) with Blender's cloth, and the garment's faces follow the simulated
+[Model description](#model-description-rigjson)), and the garment's faces follow the simulated
 cloth. It runs after sim and folds, when every bone has its final keys, for a member with a `[cloth.<cast>]` table (an
 empty one will do):
 
@@ -3456,17 +3189,17 @@ empty one will do):
 |---|---|
 | `enabled` | false: no cloth for this member (default true) |
 | `pieces` | the copies to simulate, by name (default every one the rig declares) |
-| `quality` | Blender's cloth steps a frame (8; the sweater's 10) |
+| `quality` | cloth steps a frame (8; the sweater's 10) |
 | `mass` | kg a vertex of the copy (0.3) |
 | `tension`, `shear`, `bending` | stiffness against stretching and squashing, shearing and bending (10, 5, 0.5) |
 | `air` | air damping (1) |
 | `distance` | metres the cloth keeps off the skin it collides with (0.003) |
 | `hold` | 0..1: how much the free cloth is held where the armature carries it, each vertex at least its copy's `holds` (the sweater's 0.3, its sleeves' 0.9: it keeps its shape and swings and lags on it; near 0 the cloth goes where gravity and the body put it, as a skirt that swings) |
-| `grip` | how hard what is held is pulled back there (Blender's pin stiffness, 1) |
+| `grip` | how hard what is held is pulled back there (1) |
 | `cache` | false: simulate again though a simulation of the same inputs is cached (default true) |
 
 `[[cloth.<cast>.make]]` makes a cloth copy from the member's own faces, for a model that brings none (an imported
-character's blazer; the maths is `mkmmd/core/garment.py`, numpy only). It is a copy like the rig's, by its name (`pieces`
+character's blazer; the maths is `garment`). It is a copy like the rig's, by its name (`pieces`
 picks among both; a rig copy of the same name is an error):
 
 | Key | Meaning |
@@ -3481,16 +3214,20 @@ picks among both; a rig copy of the same name is an error):
 | `thick` | metres: a modelled garment's lining is what lies within it under the outside (0.003) |
 
 `make` keeps the garment's outside (no lining), collapses the slivers a modeller left (edges under 3 mm), keeps two faces
-to an edge (Surface Deform binds to nothing else) and winds every face outward. A lapped closure (a jacket's front laps over
+to an edge (Surface Deform binds to nothing else) and winds every face outward. A garment cut in panels that share no vertex
+(a body, a yoke, two sleeves, a collar) is cloth in every panel, which beats the earlier rule of keeping only the largest: it
+lost what the garment hangs from and let it fall into the body. A panel's rim within 5 mm of another is sewn to it, panels
+farther apart (two socks) each move for themselves, and what lies all over on a larger panel (a pocket) or is under a fiftieth
+of the largest one's area follows the cloth. A lapped closure (a jacket's front laps over
 itself) is found: each side of the lap is a part of the cloth, and the garment's faces of each side bind to their own part,
 not to the one lying on them (the report's `laps` and `lapped`). The report adds `made`: `trims`, `pinned`, `sleeves`.
+
+The cloth shows fewer fine slanting creases (over a hem, under a collar) than Blender's cloth does with the same numbers.
 
 The garment brings its own values (rig.json `settings`, e.g. `[sweater.cloth]`); the table's win. For each copy the stage
 makes `<root>_<name>_cloth`: the copy skinned to the armature, its pinned vertices following their skin and the others
 held by the larger of the copy's `holds` (the sweater's sleeves', `[sweater.cloth] sleeve_hold`) and `hold`, colliding
-with the copy's skin (skinned too; single sided, so cloth found inside goes back out along the skin's normal), Blender's
-cloth baked from the build's first frame to its last with its rest shape taken from her skin on every frame (Dynamic
-Mesh: the cloth keeps the garment's ease in any pose and adds its own motion to it). The frames go to
+with the copy's skin (skinned too; single sided, so cloth found inside goes back out along the skin's normal), simulated from the build's first frame to its last with its rest shape taken from her skin on every frame (the cloth keeps the garment's ease in any pose and adds its own motion to it). The frames go to
 `<cache>/cloth/<key>.pc2` (the key hashes the copy, its settings, the frames and, on every frame, where each bone that
 carries it is in the world, so a rebuild with the same motion reuses them) and beside the .blend to
 `<blend>.cloth/<cast>.<name>.pc2`, which a Mesh Cache modifier plays on the cloth: the saved scene holds no physics. The
@@ -3508,23 +3245,22 @@ frame-to-frame motion over the clip) beside `jerk_pinned_mm` (the same for the p
 so more than theirs is the cloth's own jump), `stretch_pct` (the most an edge with a free end stretches beyond where the
 armature carries it),
 `verts`, `faces`, `collide_faces`, `settings`, `key`, `pc2` and `follows` (the mesh that follows the cloth and its vertex
-count). That mesh is too big for the bake to hold frame by frame in all but short clips: the site's scene viewer then
-goes without it and `mk render --engine mk` draws those shots in Blender (the bake report's `not_by_frame` says so).
+count). 
 
 ### Stepped motion
 
 `[[stepped]]` puts cast members on twos for a window of clip seconds, the way hand-drawn animation is shot: a new pose `fps`
 times a second, each held until the next, while the cameras keep every frame (a figure on 12 against a camera on 60 is the
 look of an animated film's character on its background). The stepped stage runs after everything that keys the cast (pose,
-motion, perform, keys, sim, folds), so the hair steps with her; `mkmmd/core/stepped.py` (bpy-free) has the timing and
-`mkmmd/blender/build/stepped.py` the keys.
+motion, perform, keys, sim, folds), so the hair steps with her; `stepped` has the timing and
+`stepped` the keys.
 
 | Key | Meaning |
 |---|---|
 | `from`, `to` | clip seconds (required): the window, `from` .. `to` - 1 in frames, inside the clip |
 | `cast` | a member's name or a list of them (default: every member). A member is in one window at a time |
 | `fps` | poses a second (default 12: on twos at 24), at most the clip's. A pose is drawn on frame `from + round(k x clip fps / fps)` |
-| `on` | `[t, ...]` clip seconds each drawn ON its own frame (a stick on a drum, a foot on a beat): the grid is re-phased at each (a pose ON it, then every `clip fps / fps` frames after it until the next), and a step closer than 3 frames before one is dropped, the pose before it held that much longer (`mkmmd.core.stepped.phased`). A prop that steps with the member keys its own motion on the same steps |
+| `on` | `[t, ...]` clip seconds each drawn ON its own frame (a stick on a drum, a foot on a beat): the grid is re-phased at each (a pose ON it, then every `clip fps / fps` frames after it until the next), and a step closer than 3 frames before one is dropped, the pose before it held that much longer. A prop that steps with the member keys its own motion on the same steps |
 | `rides` | `true`: the goals of her hands that ride something outside her (`ride`: a wheel, a bar) are held on her steps too: their own keys (a hand let go dropping off what it rode, `slack`, a cut) step with her, what they ride still moves them on every frame. Default false: such goals keep every frame |
 
 Every animated datablock under the member's root (the root, the armature and its bones, the hands' goals, the morphs'
@@ -3534,8 +3270,8 @@ again half a frame before the window ends; keys outside the window keep their va
 NLA strip ([Motion](#motion)) is held through the strip's own clock (Animated Strip Time, keyed to play as it did). The
 strap of a prop she wears steps with her: its band plays from a point cache, and that cache's clock is held as her
 curves are, so the band does not slide on her between two of her poses (and the bake keeps one shape a pose, not one a
-frame). A garment's cloth copy that Blender simulates does not step, and a curve with modifiers is left alone and
-counted. The report has per member `windows` (Blender frames), `poses`, `curves` and `straps`.
+frame). A garment's cloth copy does not step, and a curve with modifiers is left alone and
+counted. The report has per member `windows` (scene frames), `poses`, `curves` and `straps`.
 
 ```toml
 [[stepped]]           # the cartoon flash on the snare: she moves on twos, the camera glides
@@ -3547,8 +3283,7 @@ cast = "reisen"
 ## Placement
 
 `[[prop]] place = {...}` puts a prop's footprint on a surface instead of giving it `at` and `yaw`, and `[[scatter]]`
-fills a surface with clutter. The maths is `mkmmd/core/place.py` (numpy only, tested without Blender); the props stage
-(`mkmmd/blender/build/place.py`) gathers the scene and writes the result as the prop root's world matrix. A prop's
+fills a surface with clutter. The maths is `place`; the props stage gathers the scene and writes the result as the prop root's world matrix. A prop's
 footprint is the plan rectangle of its card's `bounds` (measured from its visible geometry when the card has none); its
 lowest point rests on the surface.
 
@@ -3661,7 +3396,7 @@ separate parts (more than one bone carrying at least 8 vertices and 1% of them b
 armature as `<name>_arm`, listed in the card as `parts` (bone, head, tail in the prop frame, vertices), so a project can
 pose them (`[[key]] target = "<name>_arm", prop = 'pose.bones["bone"].rotation_quaternion', index = 0`).
 
-The card is made from the geometry (`mkmmd/core/propcard.py`): `size` and `bounds`, `front` `-Y`, a `look` point
+The card is made from the geometry: `size` and `bounds`, `front` `-Y`, a `look` point
 `center`, a `use.rest` plane `top` (`size` [w, d], or `radius` for a round top) when the model is roughly flat-topped
 (the highest level covering 40% of its footprint lies within max(2 cm, 12% of the height) of its highest point: a desk,
 a mixer, a crate; not a cup, a cap, a figure), and `colliders` from the model's static rigid bodies (spheres and
@@ -3672,14 +3407,56 @@ name (an entry with a known name replaces it, a new name is appended, an empty l
 `card_extra = { front = "+X", use = { rest = [{ name = "top", center = [0, 0, 0.74], size = [1, 0.5] }] } }`. Colliders
 and moving parts are rest-pose approximations, they do not follow a moving part.
 
+## glTF props
+
+A prop modelled in another program comes in as glTF 2.0: `card = "props/mug.glb"` (or a `.gltf` with the files it names beside
+it), or a card file that names it and says more. Blender writes one with File, Export, glTF 2.0; mk opens no `.blend`.
+
+```jsonc
+{"source": "props/mug.glb",
+ "size": [null, null, 0.09],   // metres: the model is scaled, in proportion, so that the longest side given here is right
+ "up": "Y",                    // "Z" for a file whose maker did not turn it the way glTF says
+ "origin": "floor_center",     // on the ground in the middle of its bounds; or "center", or "keep"
+ "animation": "open",          // the one of its animations the prop plays; the first when none is named, false for none
+ "start": 2.0,                 // the clip second it starts at
+ "use": {"grip": [...]}}
+```
+
+Without `size` the file is in metres, as glTF says; `[[prop]] scale` and `origin` win over the card. The model stands as in its
+own program: glTF's front (+Z) is the prop's front, -Y. The rest of the card is made from the geometry as a [PMX prop's](#pmx-props) is
+(`size`, `bounds`, a `look` point, a `use.rest` plane when it is flat on top, one box as collider), and every key of the card file wins over
+that.
+
+What is taken: the nodes of the scene the file opens with, each an object `<prop>_<node>` under its parent, so a `[[key]]` can
+turn a lid (`target = "mug_lid"`); meshes with their normals (flat faces where the file has none), every UV map a material reads,
+vertex colours and morphs (shape keys of the same names); base colour, roughness, metal, emission (with its strength), normal
+pictures, alpha (blended, or cut at the cutoff), one-sided and unlit materials, their PNG and JPEG pictures and how these repeat;
+and one animation, as keys of the prop's own. Materials are `<prop>_<material>`, for the looks' patterns.
+
+What is not: bones (a skinned mesh stands in the pose of the file), lights and cameras, points and lines, occlusion pictures and
+every other extension. Whatever a file holds of these is named in the build's log as a WARNING and in the prop's report as
+`left_out`. A file that cannot be read without such an extension (a compressed one) is refused.
+
+## Packed parts
+
+`mk part NAME [FILE]` makes the project's `[[prop]]` NAME alone, a library prop, a shape, a model, and writes it as one file: its objects,
+meshes, materials and pictures, its keys, drivers, use points and colliders. Another project names the file as its card (`card = "props/cup.part"`), or a
+card file names it as its `source` and its keys win over those of the card inside:
+
+```jsonc
+{"source": "props/cup.part", "front": "+X", "colliders": []}
+```
+
+It is placed, scaled, keyed and checked like any prop. Its root takes the prop's name; its other objects keep the names they were made
+with. It is finished: the palette and `slots` do not colour it. Its keys keep their seconds in a film with another frame rate or another first frame.
+Where two parts have a material or a picture of one name, they share it when it is the same and each keep their own when it is not. The file is a zip archive
+that says which form it is of; an mk that does not know the form says so.
+
 ## Grips
 
 A grip is how a character's hand holds a prop: the 15 finger rotations and the frame the hand takes on the prop, solved on the
-model's own skin (`mkmmd/solvers/grip.py`, numpy + scipy, no Blender) until the pads touch the prop's surface, nothing of the
-hand is inside it and no finger is inside another. The hand is exported from the scene by the Blender op `hand_model` (rest
-bones, rest skin near the wrist with its weights, and for a missing `*_tip` bone a virtual tip). `mk grip STYLE ...` runs both
-and prints or writes JSON; the build's pose stage calls the same solver through `python -m mkmmd.solvers.grip IN.npz OUT.npz`
-(cached in `<project>/.mk/cache/grip/` by a hash of the hand, the spec and the solver source).
+model's own skin until the pads touch the prop's surface, nothing of the
+hand is inside it and no finger is inside another. The hand comes from the scene (rest bones, rest skin near the wrist with its weights, and for a missing `*_tip` bone a virtual tip). `mk grip STYLE ...` solves one and prints or writes JSON; the build's pose stage calls the same solver (cached in `<project>/.mk/cache/grip/` by a hash of the hand, the spec and the solver source).
 
 | Style | Prop (`use.grip` point of the card, metres) | Grip frame (`target_in_wrist` is this frame) | Options |
 |---|---|---|---|
@@ -3701,7 +3478,7 @@ neck, and with the arm (below).
 | `--cast NAME`, `--armature NAME` | whose hand: a cast member of the project (default its only one) or an armature object (default the scene's only MMD armature) |
 | `--side {L,R,l,r}` | which hand (default R) |
 | `--skin-radius M` | skin vertices within this of the wrist head are solved against (default 0.16) |
-| `--frame FRAME` | the Blender frame the armature's world matrix is read at |
+| `--frame FRAME` | the scene frame the armature's world matrix is read at |
 | `--prop JSON\|@FILE` | the prop's keys as JSON or a file; the style's flags above override them. A flag of another style is a usage error |
 | `--params JSON\|@FILE` | solver keyword arguments |
 | `--seeds N`, `--workers N` | parallel starts, the best wins; processes for them (default all cores, 1 = this process) |
@@ -3710,7 +3487,7 @@ neck, and with the arm (below).
 | `--no-cache` | solve again even when the same inputs were solved before |
 | `--project DIR` | the project folder (default the nearest `mk.toml` above the working directory) |
 
-Exit codes: 0 ok, 1 a gate missed (the file is still written, `problems` lists them), 2 usage error, 3 Blender or runtime error.
+Exit codes: 0 ok, 1 a gate missed (the file is still written, `problems` lists them), 2 usage error, 3 runtime error.
 `pen` was tuned on one hand shape; another hand can miss the gates (exit 1).
 
 `--params` also reaches the solvers' tuning arguments, which a build never sets: `pen` `slots` (`{index, thumb, middle: [clock
@@ -3725,20 +3502,18 @@ arm that carries the hand in the grip frame (`{shoulder, a, b, pole}`: the elbow
 avoid, fore_r}`: an elbow chosen out from the shoulder and below it, its forearm `fore_r` (0.028 m) clear of the `avoid` points,
 bending the wrist least past the style's free angle and hanging lowest): the wrist stays within 0.96 of the arm's length and
 its bend against that forearm within 20 (pinch) or 35 (neck, a fretting wrist is flexed) degrees where the contacts allow;
-the report adds `wrist_bend_deg`, `reach`, `elbow`, `elbow_from` and `forearm_clear_mm` (`mkmmd.solvers.grip._Arm`). The
+the report adds `wrist_bend_deg`, `reach`, `elbow`, `elbow_from` and `forearm_clear_mm` (`shared.rs` in the solver's folder). The
 joints are `<finger>_mcp`, `_pip`, `_dip` and `_spr` for `index`, `middle`, `ring` and `little`,
 and `t_palmar`, `t_radial`, `t_roll`, `t_mcp`, `t_ip` for the thumb. An unknown name is a usage error.
 
-**Result.** `{"style", "side", "bones": {blender_bone: [w, x, y, z]}, "target_in_wrist": 4x4, "report", "solver"}`. `bones` are
+**Result.** `{"style", "side", "bones": {bone: [w, x, y, z]}, "target_in_wrist": 4x4, "report", "solver"}`. `bones` are
 `pose_bone.rotation_quaternion` values (bone-local, relative to rest): the 15 finger joint bones, identity where the grip
 leaves one alone; the wrist and the tip bones are not driven. With the wrist posed, `frame_world = wrist_bone_world @
 target_in_wrist`, so the wrist goes where `grip_frame_world @ inv(target_in_wrist)` says. `report` has
 `contacts.<name>.gap_mm` (0 = touching), `penetration_mm`, `finger_clash_mm`, `angles_deg` and style numbers; a pen with a
 posture adds `frame_world_quat` (the grip frame's world rotation while writing) and `report.writing`. The command prints a
 summary (`ok`, `style`, `side`, `armature`, `scene`, `seconds`, `cached`, `bones` as a count, `target_in_wrist`, `report`,
-`frame_world_quat`, `problems` when a gate is missed) and either `out` (the file written) or `result` (the whole result). The
-solver's `python -m` interface takes the hand's arrays and `spec` (JSON `{style, prop, params}`) and writes `bones` (names),
-`quats`, `target_in_wrist` and `report` (JSON of the rest of the result) to the output `.npz`; exit code 0 ok, 2 bad input.
+`frame_world_quat`, `problems` when a gate is missed) and either `out` (the file written) or `result` (the whole result). 
 
 **In the build** `grip` in `[pose.<cast>.hands.<L|R>]` names a `use.grip` point of a prop (`"car:wheel"`; `"prop"` alone when it
 has one) or `"rest"`; the keys of the table, the grip's included, are listed in [Posing](#hands). The point's `type` picks the
@@ -3750,7 +3525,7 @@ over 3 mm, penetration or finger clash over 1 mm) and reports each hand's digest
   point at the character when the card gives it the other way. Without `approach` the grip is chosen for the arm: the palm on
   the rim's outer or driver side (0, 30, 60, 90) with either `wrap` is solved, and the one whose wrist bends least on the forearm
   the arm can make wins; without a `pole` the elbow is chosen with it (out from the shoulder and at least 5 cm below it, the
-  pole put where that elbow points; `mkmmd.core.armreach`), with one the elbow is the pole's. With a chosen elbow the solver
+  pole put where that elbow points; `armreach`), with one the elbow is the pole's. With a chosen elbow the solver
   is given the arm too (shoulder, upper arm and forearm, up, outward) and keeps the wrist within 15 degrees of the forearm the
   best allowed elbow gives where the contacts allow: a grip found for the rim alone tilted a short-fingered, long-palmed hand
   and bent its wrist 44 degrees. The skin is searched on one vertex per 2 mm. The digest gives `approach`, `wrap`,
@@ -3767,7 +3542,7 @@ over 3 mm, penetration or finger clash over 1 mm) and reports each hand's digest
   stands. It needs a `posture` (a table with at least `nib`) or a `track`.
 - **A pen whose nib follows a path** (`grip = "pen:barrel"` with a `track`): the writing hand of a character who writes while
   the camera watches. The track is project reference data (`tracks/nib.json` for `track = "nib"`, or any `.json` path):
-  `{"frames": [Blender frames], "target": [[x, y, z] world metres per frame]}`, positions interpolated linearly, held before
+  `{"frames": [scene frames], "target": [[x, y, z] world metres per frame]}`, positions interpolated linearly, held before
   the first and after the last frame; `channel` names another channel of positions. The stage solves ONE grip for the pen on
   the hand, with its writing orientation (the whole hand's rotation about the nib, solved against the arm and the desk), then
   keys the arm IK on every frame with the wrist goal `pen_frame @ inv(target_in_wrist)`, the pen frame's origin on the track
@@ -3780,7 +3555,7 @@ over 3 mm, penetration or finger clash over 1 mm) and reports each hand's digest
 - **A pen that draws marks** (`strokes`): [A writing hand](#a-writing-hand), below.
 - **Neck** and **strum**: [Playing a worn guitar](#playing-a-worn-guitar).
 
-The writing `posture` completes itself from the scene (`mkmmd/core/pentrack.py`): your keys win over what the stage fills in.
+The writing `posture` completes itself from the scene: your keys win over what the stage fills in.
 
 | Key | Meaning |
 |---|---|
@@ -3804,7 +3579,7 @@ forearm and a little outward, about 52 degrees off the page: the `pen` grip's wr
 every drawn step and a few millimetres off it between marks, the forearm along the desk and the elbow out to the side.
 `strokes` on the pen hand replaces a `track`: the marks are given on a surface of a prop (`use.surface`: `center`, `normal`,
 `up`, `size`) in its own metres from its centre, `u` along its right (`up` x `normal`) and `v` along its `up`, with the
-clip seconds the tip goes down on a mark's first point and comes off its last (`mkmmd/core/writing.py`).
+clip seconds the tip goes down on a mark's first point and comes off its last.
 
 ```toml
 [pose.kid.hands.R]
@@ -3846,8 +3621,8 @@ corner (the stage's IK warning says how far short the wrist ends), and holds the
 Check it on the drawn steps: `mk q --frames A:B:5 'obj("pencil").loc'` against the page's height (the tip within 2 mm on
 every step of a mark, above it between marks), and look at the grip close from two sides and at the elbow from the front.
 
-Frames: `mkmmd/core/gripframe.py` builds the grip frame in the world (`ring_frame`, `surface_frame`, `pinch_frame`,
-`strum_frame`) and the wrist goal (`wrist_goal`); it is numpy only, so the maths is tested without Blender. Check a grip with a
+Frames: `gripframe` builds the grip frame in the world (`ring_frame`, `surface_frame`, `pinch_frame`,
+`strum_frame`) and the wrist goal (`wrist_goal`). Check a grip with a
 `contact` check between a fingertip bone's tail and the prop (see [AGENTS.md](AGENTS.md)).
 
 ## Playing a worn guitar
@@ -3877,7 +3652,7 @@ grip = "guitar:strum"                # the pick pinched between thumb and index,
 strum = { hand = "R", prop = "guitar", rhythm = "onsets:other", from = 0.96, to = 15.0, accent = "downbeats" }
 ```
 
-**Wearing** (`mkmmd/core/wear.py`, `mkmmd/blender/build/wear.py`, run by the pose stage before the arms). `[[prop]] wear` is the
+**Wearing** (`wear`, run by the pose stage before the arms). `[[prop]] wear` is the
 cast member's name (the card's only `use.wear` point) or a table; the prop's own `at` and `yaw` are then replaced, its root is
 bone-parented where the point says. The table's keys:
 
@@ -3906,8 +3681,7 @@ The card's `use.wear` point (the library guitar's is called `stand`) has these k
 
 The prop's frame needs the guitar's convention: z along the neck, the face looking along -y, x across it. `strap` runs from the
 card's anchor `top` over the wearer's shoulder (`over`, a semantic bone: default `arm.L`, `shoulder.L` reads as `arm.L`), across
-her back and round her other side to the anchor `bottom`, pulled taut over her own surface as she stands at rest
-(`core.wear.strap_path` on `blender.build.wear.wearer_surface`: her meshes without what hangs or swings, her arms and her
+her back and round her other side to the anchor `bottom`, pulled taut over her own surface as she stands at rest (her meshes without what hangs or swings, her arms and her
 head): straight from the upper button to her shoulder, on the shoulder beside the neck's foot and on her back, `standoff`
 off her under its whole width (7 mm: the prop sways a little on its bone) and rolled to the slope of what it lies on,
 bridging her hollows, passing beside what stands out of her (a tail), and straight again from her side to the lower
@@ -3941,7 +3715,7 @@ The `wear` report has `bone`, `entry`, `at_mm` and the strap's numbers (`object`
 cord's (`points`, `top`, `floor_z`, `length_m`, `follow_m`). The numbers decide whether both arms reach: the build logs a WARNING
 for a wrist that ends more than 5 mm short of a goal, at the settle and at every keyed chord.
 
-**Hands.** The neck point feeds the `neck` solver style (`mkmmd/solvers/grip_neck.py`). Its keys:
+**Hands.** The neck point feeds the `neck` solver style (`mkr/mkr-solve/src/grip/neck.rs`). Its keys:
 
 | Key | Meaning |
 |---|---|
@@ -3961,7 +3735,7 @@ in the neck, the knuckles at most 12 mm out of the board (the hand under the nec
 standing in front of the board, its knuckles centimetres out and its fingers curling back onto the strings, a claw over the
 fretboard from the front), the other fingers curled just over the strings (their pads over the board, 7 to 12 mm above it,
 each over its own fret, one finger per fret), no finger in another, and the wrist within the arm's reach and its bend against
-the forearm the IK makes for the hand's `pole` within 35 degrees (the build passes the arm) (`mkmmd/core/fretting.py`: chord
+the forearm the IK makes for the hand's `pole` within 35 degrees (the build passes the arm) (chord
 tables, targets). Each start first lets the fingertips reach their targets with the neck seen softly (a reach that ignored it
 left the hand inside the neck, and the full solve then pushed it out to the front of the board), and the best start wins by
 the gates it misses, then its cost; when even it misses one, twice as many starts run again. `fret` is the
@@ -4018,15 +3792,13 @@ when she steps, turns or spins (a pole left standing in the world twists them as
 `mk grip neck --side L --card @card.json --chord power --fret 3` solves one without a build.
 
 **Strumming** (`[perform.<cast>] strum`; the keys and the stroke model are under [Perform](#perform), `strum`, and in
-`mkmmd/core/strum.py`). The strokes come from the song: `rhythm = "onsets:other"` plays the plucks the timeline's detector
+`strum`). The strokes come from the song: `rhythm = "onsets:other"` plays the plucks the timeline's detector
 found in that stem (`mk timeline onsets`, see [Timeline](#timeline)), `"beats:8"` a grid of eighths from the beat list, or a
 list of times; `from` and `to` pick the window, `accent = "downbeats"` accents the first beat of each bar, and several tables
 on one hand give different rhythms in different parts of the song. The build keys the pick hand's goal on every frame of the
-window, relative to the grip, so the arm's reach is part of the result. `plan` and `path` are numpy only and tested without
-Blender; the `strum` check replays the plan on the timeline against the scene.
+window, relative to the grip, so the arm's reach is part of the result. The `strum` check replays the plan on the timeline against the scene.
 
-**Letting go.** A pick hand leaves the strings and comes back through `keys` on its strum grip (`mkmmd.core.strum.let_go`,
-the pose stage): `{t, grip = true}` has it on the strings, a place key takes it off them, either `off = [x, y, z]`, metres
+**Letting go.** A pick hand leaves the strings and comes back through `keys` on its strum grip (the pose stage): `{t, grip = true}` has it on the strings, a place key takes it off them, either `off = [x, y, z]`, metres
 from where the grip holds it in the prop's frame (the guitar's: x across the strings, -y off its face, z up the neck), the
 hand turned as on the strings (lifted off them after the last chord), or `at` (a target), `dir` and `palm` as a free hand's
 keys (a peace sign by her face); a key's `fingers` (a preset or a table) is reached at its time, the grip's curl comes back on
@@ -4053,7 +3825,7 @@ ring and little fingers. Without `anchor_to` the arm stays where it lies.
 ### Bass lines and picking
 
 A fretting hand plays a bass line instead of chords when its table has `notes`, and the pick hand picks it one string at a
-time with `rhythm = "notes"` (`mkmmd/core/fretting.py`: `line`; `mkmmd/core/strum.py`: `pick_notes`, `plan`):
+time with `rhythm = "notes"` (`line`; `strum`: `pick_notes`, `plan`):
 
 ```toml
 [[prop]]
@@ -4171,7 +3943,7 @@ strings) through it toward the lower strings to rest on the next lower string (o
 thumb is anchored: on the pickup cover's top beyond the lowest string while that string rings, on the lowest string while a
 higher one does; the hand moves between these STATIONS (one per string played) just before the notes that need it, the other
 finger hovers ready, the ring and little fingers stay curled off the strings, and the pick is not held (it stays where the
-builder laid it). The pose stage solves a station per string with the grip style `pluck` (`mkmmd/solvers/grip_pluck.py`: the
+builder laid it). The pose stage solves a station per string with the grip style `pluck` (`mkr/mkr-solve/src/grip/pluck.rs`: the
 frame, the thumb on its anchor, both fingers' crossings, the arm as for a pick: the forearm over the body's edge; then each
 finger's hover and rest with the hand held) and perform keys the wrist goal and every finger joint per frame from them
 (`core.strum.pluck_keys`: the swing is timed from where each solved pose has the fingertip across the string, `travel`, and
@@ -4196,8 +3968,7 @@ a lower position or wear it differently with `wear = {cast, at = [...], neck_deg
 
 ### Strings that ring
 
-Every string the pick hand plays vibrates on screen, and only those (`mkmmd/core/strings.py`, numpy, tested;
-`mkmmd/blender/build/strings.py` keys it at the end of the perform stage's strum). It needs a card whose neck `strings` name
+Every string the pick hand plays vibrates on screen, and only those (`strings` keys it at the end of the perform stage's strum). It needs a card whose neck `strings` name
 their objects (`object`: one mesh per string with a ring of vertices at every wire and every press point; the library guitar's
 `<name>_string_1` .. `_6` and bass's `_1` .. `_4`, 1 the highest, are built so); a card without them logs a WARNING and nothing
 rings.
@@ -4264,7 +4035,7 @@ milliseconds before the frame, so the step on it shows the pick through every st
 no `[[output]]`), keyed linearly on every frame (position, rotation, lens, focus distance, and the lens shift when `keys` move it):
 no constraints, no drivers. One timeline marker per shot, on its `from` frame, switches the cameras; `mk look` and `mk render` point
 the markers at the cameras of the output they draw and switch the shot's look (below) frame by frame. `mk build` keeps the shot table
-in `scene["mk_shots"]` (JSON, per shot `name`, `from` / `to` in Blender frames, `cameras` {output: camera object}, `keyed` (the frames
+in `scene["mk_shots"]` (JSON, per shot `name`, `from` / `to` in scene frames, `cameras` {output: camera object}, `keyed` (the frames
 the cameras are keyed over), `plate`, and per output the normalised `styles` with their colours resolved). Times are clip seconds; a
 shot starts on the frame `round(frame0 + from * fps)`.
 
@@ -4283,13 +4054,13 @@ shot starts on the frame `round(frame0 + from * fps)`.
 | `shake` | handheld shake in degrees: smooth random turns of the camera about its three axes (noise low-passed with a 6-frame time constant, seeded by the camera's name so a rebuild is identical); about `shake / 2` rms in pitch and yaw and a quarter of `shake` in roll (default 0) |
 | `keys` | `[{t, at, look, lens, roll, shift}, ...]`, a move inside the shot; `t` is in clip seconds (not relative to the shot). Between two keys `at`, `lens`, `roll` and `shift` move with a smoothstep ease and `look` switches to the next key's target halfway, so aim at something that moves rather than between two fixed points. A field a key leaves out is the shot's own; the first and last key hold outside their span |
 | `frame` | `{subject, fill, solve}`: solves the lens, or the distance, for each output so the subject fills a share of the frame height. `subject` is a target or a list of targets (one world point is written `[[x, y, z]]`); its height is the vertical extent of those points (at least 0.25 m) plus 0.15 m of headroom, taken at the median of about twelve frames of the shot. `fill` is the share of the frame height (default 0.45). `solve = "lens"` (default) sets one lens for the whole shot (a keyed `lens` is replaced), `"distance"` keeps the lens and moves the camera along the aim line by one factor, `"dolly"` keeps the keyed lens and moves the camera along the aim line on every frame so the subject keeps `fill` (a dolly zoom: a lens keyed from 28 to 75 mm sends the camera 2.7 times as far, she keeps her size and the room behind her swells; exact for a subject on the aim point; the report's `moves.<output>.dolly_m` is the range of distances); any other solve is an error |
-| `shift` | `[x, y]`, Blender's lens shift: fractions of the larger image side, the picture moving the other way (a positive `y` moves it down; probed in Blender 4.2.3); constant, or keyed in `keys[].shift` (default `[0, 0]`). See the crop below |
-| `fisheye` | `{fov = 180, projection = "equisolid", fill = "frame"}`: a real fisheye camera, drawn by Cycles alone ([Fisheye shots](#fisheye-shots)), sized for each output. `fov` (degrees, 30 to 360) is the field across the frame's diagonal (`fill = "frame"`, the default: a full-frame fisheye, its image circle round the frame) or across the circle (`fill = "circle"`: the whole circle inside the frame's short side, black outside); `projection` is `"equisolid"` (default, as most real fisheyes) or `"equidistant"`. `at`, `look`, `roll`, `keys`, `lag`, `follow`, `shake`, `mount` and `dof` work as for any shot; `lens`, `frame`, `shift` (and a key's `lens` and `shift`) and the looks (`style`, `reflection`) are refused, saying why. `fisheye = false` in an aspect table drops it for that output |
+| `shift` | `[x, y]`, the lens shift: fractions of the larger image side, the picture moving the other way (a positive `y` moves it down); constant, or keyed in `keys[].shift` (default `[0, 0]`). See the crop below |
+| `fisheye` | `{fov = 180, projection = "equisolid", fill = "frame"}`: a real fisheye camera, refused: no renderer draws it ([below](#what-a-shot-is-refused-for)). `fov` (degrees, 30 to 360) is the field across the frame's diagonal (`fill = "frame"`, the default: a full-frame fisheye, its image circle round the frame) or across the circle (`fill = "circle"`: the whole circle inside the frame's short side, black outside); `projection` is `"equisolid"` (default, as most real fisheyes) or `"equidistant"`. `at`, `look`, `roll`, `keys`, `lag`, `follow`, `shake`, `mount` and `dof` work as for any shot; `lens`, `frame`, `shift` (and a key's `lens` and `shift`) and the looks (`style`, `reflection`) are refused, saying why. `fisheye = false` in an aspect table drops it for that output |
 | `dof` | `{focus, fstop, offset}`: depth of field; `focus` is any target (required), keyed as the distance from the camera on every frame, less `offset` metres (default 0): the focus plane sits that much nearer the camera than the target. A character's eye bones (`"cast:rin"`) are inside the head, 4-8 cm behind the face's surface (more for `.head`, the base of the skull), while a close-up at f/2.8 keeps only a few centimetres sharp: give a face target `offset = 0.05`. `fstop` (default 2.8). Without `dof` nothing blurs |
 | `aspect.<output>` | `{...}`, `[shot.aspect.<output>]`: that output's own version of the shot. It may hold any key above except `name`, `from`, `to`, `plate` and `aspect`. The tables `frame`, `dof`, `follow`, `fisheye`, `colors`, `tones`, `knockout` and `reflection` merge key by key with the shot's own (`frame = { fill = 0.6 }` keeps the `subject`, `follow = { lag = 0.4 }` the `target`, `fisheye = { fill = "circle" }` the `fov`); every other key, targets and lists included, is replaced whole; `reflection = false`, `follow = false` and `fisheye = false` switch an inherited reflection, follow or fisheye off for that output. A table for an output the project does not have is an error |
 | `style`, `colors`, `hide`, `keep`, `accent`, `tint`, `knockout`, `grow`, `samples` | the silhouette look, below |
 | `style`, `colors`, `tones`, `hide`, `keep` | the vector look, below (with the project's `[vector]` table) |
-| `reflection` | the window reflection, below |
+| `reflection` | refused: no renderer draws it ([below](#what-a-shot-is-refused-for)) |
 
 ```toml
 [[shot]]
@@ -4310,7 +4081,7 @@ frame = { subject = [{ cast = "rin", point = [0, 0, 0] }, "cast:rin.head"], fill
 ```
 
 `shift` is how a 1:1 output becomes an exact crop of a 9:16 master: the square camera keeps the master's position, aim, roll and
-keys and changes three numbers (`crop_camera` in `mkmmd/core/shotstyle.py`). The lens is multiplied by `k = max(master) / max(crop)`
+keys and changes three numbers (`crop_camera` in `shotstyle`). The lens is multiplied by `k = max(master) / max(crop)`
 so a pixel keeps its angular size (1920 / 1080 for a 1080 x 1920 master and a 1080 x 1080 crop), the `dof` f-stop by the same `k`
 so the blur keeps its size in pixels, and `shift = [0, (420 - top) / 1080]` puts the master's axis `960 - top` px below the crop's
 top row for a crop whose top row lies `top` px below the master's (`top = 420` is centred: no shift). Pitching the camera to re-aim
@@ -4342,36 +4113,23 @@ or with `lens`, `frame`, `shift` or a look beside it, as any output sees the sho
 fisheye's focal length comes from its `fov` and `fill` ...`); and a `[[medium]]` window whose look covers a fisheye shot's frames.
 It logs a WARNING for a plate no effect uses and for an object pattern that matches nothing.
 
-### Fisheye shots
+### What a shot is refused for
 
-A shot with `fisheye = {...}` gets, per output, a camera of type `PANO` (Blender 4.2's own camera properties, no longer under
-`camera.data.cycles`): `projection = "equisolid"` is `panorama_type = "FISHEYE_EQUISOLID"`, which images the ray `theta` off
-the axis at r = 2 f sin(theta / 2) sensor mm from the centre with `f = fisheye_lens`, black past `fisheye_fov`;
-`"equidistant"` is `FISHEYE_LENS_POLYNOMIAL` with `fisheye_polynomial_k1 = -1 / f` and k0, k2, k3, k4 = 0 (theta = r / f),
-because Blender's own `FISHEYE_EQUIDISTANT` ignores the sensor and stretches its circle to both sides of the picture (an
-ellipse in a 16:9 frame). The sensor is 36 mm across the picture's longer side (`sensor_fit = "AUTO"`), and `f` is solved for
-each output's size so the frame's half-diagonal (`fill = "frame"`) or half its short side (`"circle"`) lies at `fov / 2`;
-`fisheye_fov` is the field for a circle and a hair (1 %) past the corners for a full frame, so no corner pixel's filter
-reaches black (`mkmmd/core/fisheye.py`: `lens`, `cut`, `blender`; the report's `fisheye` gives each output's `lens_mm`).
-Rendering markers at known directions in Blender 4.2.3 (1:1, 16:9, 9:16, both projections, sensor fits, lens shift) put every
-one within half a pixel of these formulas; Cycles clips a panoramic camera's rays at `clip_start` along each ray.
+Three looks have keys and checks but no renderer, so `mk render`, `mk post` and `mk look` refuse them by name before anything is
+drawn:
 
-Only Cycles draws a panoramic camera: EEVEE and Workbench draw it as a perspective one. `mk render` (and so `mk post`, which
-composes what it drew) refuses, before it draws anything, a frame or a plate seen through a fisheye under another engine,
-naming the fix (`[render] engine = "cycles"` or `--engine cycles`; with `engine = "mk"` the shots Blender draws use the
-scene's own engine, so set `cycles`). `mk look` draws the images seen through a fisheye with Cycles whatever `--engine`
-says (with its `--samples`). The looks are refused on a fisheye shot; the passes other
-layers take through its camera are drawn by Cycles (each surface a flat emission through its MMD alpha): the figure
-layer (`figure/<key>/<frame>.png`, the collages' and a masked pixel sort's or mosh's) and `[post] keep`'s mask, so they line
-up with the frame.
+| Asked for | Take instead |
+|---|---|
+| `fisheye = {...}`, a real fisheye camera | a short `lens` (12 to 18 mm sees 90 to 113 degrees across); for a bent picture the `barrel` of a `digicam` effect ([Era looks](#era-looks-digicam-chrome-gradmap-invert-test-card-cards)) |
+| `reflection = {object = "<glass>"}`, a window that mirrors what stands before it | there is none that mirrors the room behind the camera; what the camera sees itself is mirrored by a glossy floor or wet street under ray tracing ([Scene](#scene)) |
+| a cafe_room's `glass = "refract"` | `glass = "clear"` |
 
-Everything that places scene points in the picture projects through a fisheye with the same maths (`Lens`): the `framing`
-check (each output through its own camera of the shot in the cut; a circle's edge bounds the frame too), `mk q`'s
-`screen()`, the cut effects' scene points (`{point = ...}`: `p` its place, `m` the scale of a patch facing the camera),
-the rings, `mk look --map`'s pixel maps (rays bent as the lens bends them; `depth` along each ray) and the clip stage
-(below: a fisheye's nearest geometry is a distance in its cone). The bake records a fisheye's lens: mk's own renderer
-leaves its shots to Blender and the site's 3D view shows the free view for them. `occlusion` and `camera_inside` cast
-rays and need no projection.
+`mk post` and `mk look` likewise refuse two uses of effects, with the effect and the frame named:
+
+| Effect | What is refused |
+|---|---|
+| a smear with `from` | a sky to start from that is itself in the middle of a smear on the frame before |
+| `grid` with `back = "picture"` | a cell that shows nothing of the shrunk frame |
 
 ### Clip ranges
 
@@ -4381,18 +4139,14 @@ heart eyes, a blush, tears, `><`) a few hundredths of a millimetre behind the sk
 that starts at 2 cm shows them all at once through her face from a couple of metres away. The clip stage (after everything
 that moves geometry, before `save`) keys every shot camera's `clip_start` (CONSTANT) on every frame it is keyed over to half
 the depth of the nearest geometry inside its view, the view widened by a tenth on each side, and never under 1 mm (1 m where
-it sees nothing): as late as it can start without cutting anything off (`mkmmd/core/clip.py`, `mkmmd/blender/depth.py`). The
+it sees nothing): as late as it can start without cutting anything off. The
 depth is exact, read coarse to fine (each drawn object's box, the boxes of chunks of 256 of its triangles, those triangles;
 geometry instanced by another object counts as its box), on the world a render sees (a freeze's held frame with the camera
-on its own). A fisheye starts at half the distance of the nearest geometry whose bounding sphere reaches into its cone of
-sight (its widest angle off the axis the picture shows, widened by a tenth, at most all round), as Cycles clips each of its
-rays along the ray (`mkmmd/core/clip.py`: `least_distance`); what lies just outside the cone may bring it nearer, never
-farther. `mk look`'s orbit cameras start the same way on each frame and size, and the bake keeps every camera's clip
+on its own). `mk look`'s orbit cameras start the same way on each frame and size, and the bake keeps every camera's clip
 range per frame for mk's own renderer. Its report: `cameras`, `frames`, `near_m` (least, median, most) and `touching`
 (frames where something was within 2 mm of a lens). When the bake follows in the same build, the stage leaves its search to
 the bake's loop over the frames (the report's `in`: `bake`; the bake's `loop_seconds.clip` is its time) instead of changing
-frame on its own: the same search on the same scene, so the same keys; the bake keys the cameras after its loop and saves
-the .blend again (Blender's backup of it stays the last build's). A bake whose loop shows the scene otherwise than the build
+frame on its own: the same search on the same scene, so the same keys; the bake keys the cameras after its loop and saves the scene again. A bake whose loop shows the scene otherwise than the build
 left it (render settings or screen type evaluated for the loop: `lit.render_settings`) has the stage's pass run first, on
 the scene as built. `mk build --skip clip` leaves every camera at 2 cm. The search keeps where each object it saw was
 (`clip.Reach`: per 16 frames, the box in the world round every box it had there, kept beside the build's stamp), so a
@@ -4401,11 +4155,11 @@ view on one of its frames evaluated: one that never does is outside the view on 
 keys are the same, and a frame change of those few objects is a fraction of the scene's (on Stars Calling's saved
 scene, a close-up's 112 frames: 3.9 s with the whole scene evaluated, 1.2 s with the 24 objects in its view).
 
-### Looks: silhouette, vector and reflection
+### Looks: silhouette and vector
 
 Three looks need more than the lit scene. They belong to the shot and are switched on and off frame by frame by `mk render` and
-`mk look` (`mkmmd/blender/styles.py`; the normalised specs per output are in the shot table), put back everything they change, and
-leave `mk post` to grade the finished frames as usual. `mk render --no-styles` and `mk look --no-styles` draw every shot as lit. A
+`mk look` (the normalised specs per output are in the shot table), put back everything they change, and
+leave `mk post` to grade the finished frames as usual. `mk look --no-styles` draws every shot as lit. A
 shot has one look per output: `style` and `reflection` together are an error. A silhouette shot can show a reflection in one output
 if that output's `aspect.<output>` table says `style = "none"` and gives the `reflection`; a `reflection` set on the shot itself
 can be switched off for one output with `reflection = false` in that output's `aspect` table.
@@ -4427,7 +4181,7 @@ count).
 | `grow` | pixels the hard accents are grown by, counted at 1080 wide (default 1, not negative) |
 | `tint` | `[{object, prop, color, gain, glow}]` (or one table): the background moves toward `color` by `min(1, gain * value)`, `value` the custom property `prop` of the object named `object` on that frame (a missing object or property reads 0): a lightning flash, a sun. `object`, `prop` and `color` are required, `gain` defaults to 1. `glow = {at, size}` (defaults `[0.5, 0.5]`, `[1, 1]`) makes the move a gaussian bloom `exp(-(dx / sx)^2 - (dy / sy)^2)` about `at`, fractions of the frame from the top left |
 | `knockout` | `{objects, color}`: type reversed over the silhouette: `color` (default `text`) on the background, the background colour where it overlaps the silhouette. These objects are drawn over everything; other type is hidden behind what stands in front of it. [Screen type](#screen-type) asks for it on the text itself (`knockout = true`), no table needed |
-| `samples` | EEVEE samples of the passes below (default 16, at least 1) |
+| `samples` | samples of the passes below (default 16, at least 1) |
 
 ```toml
 [[shot]]
@@ -4445,22 +4199,17 @@ tint = [{ object = "weather", prop = "flash", color = "text", gain = 1.0, glow =
 knockout = { objects = ["title"], color = "text" }
 ```
 
-Silhouette. Blender 4.2 ignores `view_layer.material_override` in EEVEE Next and Workbench (only Cycles honours it), so the frame is
-composed inside the render call from passes that work (`compose_silhouette`, numpy):
+Silhouette. The frame is composed from passes:
 
 - An object is hidden (`hide` minus `keep`), a knock-out object, type (a modifier whose node group starts with `mk_text_`), an
   accent, or subject (everything else). One whose `hide_render` is keyed is sorted as if shown, so it is drawn in its colour on
   the frames its keys show it, and one the look hides has those keys muted for the render, so they cannot show it.
-- Workbench with flat light and `Object.color` draws the subject and the hard accents in their flat colours: exact to one level of 255
-  (Workbench's colour transform), antialiased by Workbench.
-- An accent whose material contains a Transparent shader is soft: EEVEE with an AOV on the Mix Shader factor of its materials and
-  the compositor (R = alpha, B = AOV, Raw) gives its opaque share, painted in the accent colour; what its soft shells have beyond
-  that (`alpha - AOV`) stays a glow in the subject colour. The subject and the hard accents hide it. The pass needs a scene with no
-  compositor tree of its own.
-- Type is rendered by EEVEE with the lights off and a black world, so its emission shows it, keyed opacity included, and drawn over the
+- The subject and the hard accents are drawn unlit in their flat colours, antialiased.
+- An accent whose material contains a Transparent shader is soft: its opaque share is painted in the accent colour; what its soft shells have beyond that stays a glow in the subject colour. The subject and the hard accents hide it.
+- Type is drawn with the lights off and a black world, so its emission shows it, keyed opacity included, and drawn over the
   silhouette; the subject and the hard accents in front of it hide it. Knock-out objects are rendered the same way as a mask and drawn
   last.
-- Silhouettes are always 8-bit.
+
 
 Vector. `style = "vector"`: a flat-vector drawing of the scene. Every material is filled with a tone of the project's `[vector]`
 table: one colour, two (lit and in shadow under one hard light), a few picked by the texture's brightness, so what a model draws
@@ -4476,7 +4225,7 @@ and may give `colors`, `tones` and `lines` (laid over the project's, key by key:
 |---|---|
 | `colors` | `{background, line, inner}`: the background, the outline round the figures and the inner lines (palette slot, `#hex`, `"a:b:t"` or `[r, g, b]`; defaults `base`, `text`, and `inner` the line's colour) |
 | `tones` | `{name = tone}`. A tone is a colour (flat), `{lit, shade}` (the second where the look's light does not reach: the far side and cast shadows; no `shade` is flat), `{colors = [n colours], at = [n - 1 brightness steps], grey}`: drawn, each texel takes the colour of its brightness band (sRGB luma), and the last colour only texels greyer than `grey` (saturation, default 1: all), so a bright tinted iris stays in the band below the white highlights; or `{texture = true, shade}`: cel, the texture's own colour (a material without an image: its viewport colour) and that colour multiplied by `shade` where the light does not reach (no `shade`: the texture under flat light). Default `{fill = {lit = "text", shade = "subtle"}}` |
-| `materials` | `[{match, tone, group, asset, nearer}]`, in order: a material takes the first rule whose `match` (material name patterns, fnmatch, Blender's `.001` suffix ignored) fits it, else the tone `fill` (or the first tone). Lines are drawn where two `group`s meet; a material without one is its own group, so skin and the shirt get a line between them, and a face and its eyes that share a group do not. A rule with `asset = "<slug>"` is for that model's materials alone: it takes a material only on the meshes of the cast members of that asset, and its groups are that model's own (a line where it meets another figure). Two models built on one body share their material names, so in a scene with both, the rules of the second (in its own file, with tones named for it) carry its `asset`, and the first's go on taking everything else. `mk q BLEND --list materials` names a scene's materials with the name a rule matches; the build logs a WARNING for a rule that names no material in the finished scene. `nearer` (metres) moves the rule's piece in a cut-out's order (below) |
+| `materials` | `[{match, tone, group, asset, nearer}]`, in order: a material takes the first rule whose `match` (material name patterns, fnmatch, a `.001` suffix ignored) fits it, else the tone `fill` (or the first tone). Lines are drawn where two `group`s meet; a material without one is its own group, so skin and the shirt get a line between them, and a face and its eyes that share a group do not. A rule with `asset = "<slug>"` is for that model's materials alone: it takes a material only on the meshes of the cast members of that asset, and its groups are that model's own (a line where it meets another figure). Two models built on one body share their material names, so in a scene with both, the rules of the second (in its own file, with tones named for it) carry its `asset`, and the first's go on taking everything else. `mk q BLEND --list materials` names a scene's materials with the name a rule matches; the build logs a WARNING for a rule that names no material in the finished scene. `nearer` (metres) moves the rule's piece in a cut-out's order (below) |
 | `lines` | `{outline, inner}`: line widths in px at 1080 on the frame's short side (default 5 and 2) |
 | `shadow` | the share of the light's full strength below which a two-tone surface takes its `shade` colour (default 0.3); cast shadows always do |
 | `light` | `[x, y, z]` toward the light that casts the shadows, in the world (default `[0.45, -0.35, 0.82]`: above, in front, from the figure's left) |
@@ -4524,8 +4273,7 @@ graphite (a pupil, a mouth's inside, a closet's inside); `bare = [rules]` materi
 `materials` rule's `match` takes it, or `{match, asset}` for one model's materials alone. A shot's own `dense` or `bare`
 replaces the house's list (repeat what it should keep). A crayon ignores them.
 
-`pen = "crayon"` draws it in waxy crayon instead (`mkmmd/core/crayon.py`, numpy only, shared with the [activity
-book](#activity-book-and-labels)): each line pressed hardest along its middle, its edges broken, the paper's tooth (a grain
+`pen = "crayon"` draws it in waxy crayon instead (shared with the [activity book](#activity-book-and-labels)): each line pressed hardest along its middle, its edges broken, the paper's tooth (a grain
 fixed to the frame by `seed`) showing through the wax by `grain` (a crayon's default 0.8), drawn again `fps` times a second.
 `inks` colours the lines part by part: a colour or a list of them cycled over the line groups, or `"tones"`, each
 material's lines in its tone's colour pulled 40 % toward `ink` (an outline takes the part inside it, a line where one part
@@ -4536,8 +4284,7 @@ crayon line art on a Dawn page: `sketch = {pen = "crayon", paper = "base", ink =
 with `lines = {outline = 7, inner = 4}`.
 
 `cutout = true | {rim, shadow, rough, grain, lift, fps, seed, tuck}` (a shot's or a medium window's, not with a `sketch`) cuts
-the look's fills out of construction paper (`mkmmd/core/cutout.py`, numpy only; mkr finishes it on the GPU: [mkr's
-looks](#mkrs-looks)): no lines; every line group a piece of
+the look's fills out of construction paper: no lines; every line group a piece of
 coloured paper with a mottle and fibres of its own (`grain` 0..1, 0.6), its edge cut by a wandering pair of scissors
 (`rough` px at 1080, 1.6) again `fps` times a second (8; 0: one cut, a stop-motion boil otherwise), grown a little and set
 off its place by up to `lift` px (3), laid far to near (by the median depth of each piece's pixels, `nearer` below), each
@@ -4578,12 +4325,9 @@ pick over the fingertips that hold it). mkr's cut-out does both passes at once: 
 second time only those laid before the one on top, about a quarter more of the cut-out's GPU time (stars_calling's café
 and theatre looks: 19.5 and 24 ms of GPU a look without, 24.7 and 30 with).
 
-The frame is composed with numpy (`compose_vector`) from Workbench passes rendered at twice the frame's size and boxed down, which
-antialiases the fills and the lines:
+The frame is composed from passes drawn at twice the frame's size and boxed down, which antialiases the fills and the lines:
 
-- `id`: flat light, every material's viewport colour set to its number (Raw, no antialiasing, a float EXR: exact; a material under
-  half opaque is left out, as the other passes leave it out). The compositor writes the Z pass of the same render, so the scene must
-  have no compositor tree of its own.
+- `id`: which material each pixel shows, and its depth (a material under half opaque is left out, as the other passes leave it out).
 - `tex`: flat light and the textures (only when a drawn or cel tone is used, and not for a sketch).
 - `shade`: the studio light, fixed in the world, with shadows cast from `light`, on plain white. A two-tone surface is in shadow under
   `shadow` times the light on a white surface facing it (0.40 in Raw); the shadow is opened and closed by one pass pixel, so no
@@ -4593,35 +4337,6 @@ antialiases the fills and the lines:
   the face or one hair strand over another does. Both are drawn as round pens, then the frame is boxed down.
 - Type is rendered as for the silhouette and laid over the drawing.
 - A vector shot's figure can be a transition's matte, as a silhouette's can.
-
-Reflection. `reflection = {object = "<glass>"}` shows what stands in front of a window pane; screen-space tracing cannot see what is
-behind the camera. EEVEE Next draws it through a plane light probe on the glass (a probe the set already has at the pane, else one is
-made) and a mirror layer mixed in front of the glass shader: the shader becomes
-`mix(mix(glass, black, dim), glossy(roughness, tint), strength * (1 - backfacing))`.
-
-| Key | Meaning |
-|---|---|
-| `object` | the glass: a mesh object in the scene (required), flat to 10 mm, with faces, a node material and a connected Material Output; its first face's normal points to the side the glass is seen from |
-| `strength` | how much of the mirror over the glass, 0..1 (default 0.5) |
-| `dim` | how much the glass shader darkens where the mirror shows, as glass does against a bright street, 0..1 (default 0) |
-| `roughness`, `tint` | the mirror's roughness, 0..1 (default 0), and colour (palette slot, `#hex`, `"a:b:t"` or `[r, g, b]`; default white) |
-| `hide`, `only` | what the pane reflects: the probe skips the objects `hide` matches, and with `only` every object it does not match |
-| `bend` | `true`: the mirror takes the glass material's own Normal Map node, so rain on the glass bends the reflection (default false) |
-| `world` | `true`: the sky shows in the pane; by default the world is black to the probe, so a pane that reflects only a cast member lets the dimmed street through at `1 - strength` (default false) |
-| `probe` | `{pad, influence, clip}` of a probe the render makes: its size as a factor of the glass (default 1.02), its influence distance (0.1 m) and clip start (0.001 m); it stands 4 mm in front of the glass |
-
-One mirror weighs everything the pane reflects the same: leave out what should not show (a room) with `hide` or `only`. The glass
-object has to exist when the shots stage runs (`mk q BLEND --list objects` names them).
-
-```toml
-[[shot]]
-name = "window"
-from = 6.0
-to = 9.0
-at = [1.2, -0.55, 1.5]
-look = [-0.91, -0.55, 1.6]                  # the glass, seen from the room; the cast member behind the camera shows in it
-reflection = { object = "cafe_WindowGlass", strength = 0.35, only = ["@Cast"], bend = true }   # the glass of a library cafe_room set named "cafe"
-```
 
 #### Rings
 
@@ -4668,7 +4383,7 @@ in the world: a word that lands inside the window lands, at its size, and leaves
 scene holds with the world). At `to` the world is where the timeline has got to, so moves keyed on the beat stay on it:
 give the keys inside the window to what should be there when it ends. Frame effects go on with the clock too; a
 `liquid` light show hangs with the world through its own `hang` ([Colour fields](#colour-fields-liquid-light-op-art-floods)). Windows may not overlap; the shots stage keeps them in
-`scene["mk_freeze"]` (`mkmmd.core.freeze`, `mkmmd.blender.freeze`).
+`scene["mk_freeze"]`.
 
 ```toml
 [[freeze]]                      # the biggest 808: the twins stop mid-move and the camera of the shot orbits them
@@ -4683,11 +4398,9 @@ two on a hit the picture snaps into another medium and back, reality flickering 
 flat cartoon, a boiling sketch). A window is a shot's look over a span of time: `from`, `to` (clip seconds, required; frames
 `from` .. `to` - 1, inside the clip) and the look keys of a [[shot]] (`style` silhouette or vector, required, `colors`,
 `tones`, `materials`, `lines`, `sketch`, `cutout`, `hide`, `keep`, a silhouette's `accent`, `tint`, `knockout`, `grow`, `samples`;
-[Looks](#looks-silhouette-vector-and-reflection)), with `[medium.aspect.<output>]` tables laid over it as over a shot's
-(`style = "none"` leaves an output to its shots). No reflection: a window is a flat look. The cameras, the cut and the cut
-effects go on as they are; `mk render` and `mk look` draw the window's look on the cut's frames and on the plates of the
-transitions inside it alike, and mk's own renderer leaves its frames to Blender. Windows may not overlap; the shots stage
-keeps them in `scene["mk_medium"]` (`mkmmd.core.medium`), checks their object patterns and material rules on the finished
+[Looks](#looks-silhouette-and-vector)), with `[medium.aspect.<output>]` tables laid over it as over a shot's
+(`style = "none"` leaves an output to its shots). No reflection: a window is a flat look. The cameras, the cut and the cut effects go on as they are; `mk render` and `mk look` draw the window's look on the cut's frames and on the plates of the transitions inside it alike. Windows may not overlap; the shots stage
+keeps them in `scene["mk_medium"]`, checks their object patterns and material rules on the finished
 scene like a shot's, and reports them (`_medium`: each window's frames and look per output); a ring live over a vector window
 needs its `opposite` palette there too. A window replaces the whole look of every shot it holds: where it overlaps a shot (or
 a plate) that sets look keys of its own (`sketch`, `materials`, `light`, `hide`, an aspect table of them), those keys do not
@@ -4728,14 +4441,13 @@ sketch = { paper = "text", ink = "base", strokes = 2, grain = 0.35, hatch = 7 }
 ### Transitions and inserts
 
 Effects that need two shots at once are composited by `mk post` from layers `mk render` draws next to the cut's frames. `mk build`,
-`mk render`, `mk post` and `mk look` all read one plan made from mk.toml alone (`mkmmd.core.transition.plan`, numpy-free maths, tested
-without Blender). A **window** is the run of frames an effect changes: the `dur` seconds that END at the cut `at` for a transition
+`mk render`, `mk post` and `mk look` all read one plan made from mk.toml alone. A **window** is the run of frames an effect changes: the `dur` seconds that END at the cut `at` for a transition
 (`round(dur * fps)` frames, at least 2, so the incoming shot lands on the beat; a spin's runs on `after` seconds past the cut),
 the whole `from`..`to` of an insert (its frames `from` .. `to` - 1). **Plates** are the other shot's frames through its own
 camera and look; they carry none of the frame effects but the incoming shot's own (an `[[fx]]` with `under = true` is
 drawn on the cut's own frame before the cut effect composes, so it goes with the outgoing shot; one with `under =
 "incoming"` on the incoming shot's plate, so the transition uncovers it: [Frame effects](#frame-effects)). The layers sit
-in the output's frame folder, named by Blender frame (`<frame>.png`, five digits):
+in the output's frame folder, named by scene frame (`<frame>.png`, five digits):
 
 - `plate/<shot>/<frame>.png`: a shot's frame; a shot that is in the cut at that frame is its own plate: the cut's frame. A
   collage's own `shot` ([Footage, stickers and figure moves](#footage-stickers-and-figure-moves)) lends its figure's picture so.
@@ -4783,7 +4495,7 @@ The figure's shot must have a flat look (`style = "silhouette"` or `"vector"`) i
 
 `whip`: a whip pan. The outgoing frame is flung off one side and the next shot follows it in from the other, side by side as
 if the camera had swung between them, both smeared along the way by the shutter: each window frame is the two pictures laid
-edge to edge, moved on by the eased progress (`mkmmd.core.transition.whip_progress`) and box-blurred along the way by as many
+edge to edge, moved on by the eased progress and box-blurred along the way by as many
 pixels as they travel in `blur` frames. Like a slash it needs only the next shot's plates for its window.
 
 | Key | Meaning |
@@ -4794,7 +4506,7 @@ pixels as they travel in `blur` frames. Like a slash it needs only the next shot
 `slice`: the outgoing frame is cut in two along a straight line and the halves slide apart across it, each its own way, eased,
 off the frame by the cut, the incoming shot in the widening gap: the first window frame opens a crack along the cut, the last
 leaves slivers at the frame's edges. Each half travels from the cut to the frame's farthest corner on its side
-(`mkmmd.core.transition.slice_reach`), so a cut off the middle sends its bigger half faster. Like a slash it needs only the
+(`transition.slice_reach`), so a cut off the middle sends its bigger half faster. Like a slash it needs only the
 next shot's plates (and, for `center = "figure"`, the outgoing shot's figure on the window's first frame).
 
 | Key | Meaning |
@@ -4809,7 +4521,7 @@ fps)` frames before it, in the outgoing shot, and `round(after * fps)` from it, 
 may not run past the incoming shot). Both sides are the cut's own frames turned, so it needs no layers. The turn is a steady
 acceleration from rest (on the frame before the window) to a top speed between the outgoing shot's last frame and the incoming
 one's first, then a steady slowing to rest (on the frame after the window), `turns` x 360 degrees in all, each side turning its
-share in proportion to its time so the speed is the same on both (`mkmmd.core.transition.spin_angle`). Each frame is the mean
+share in proportion to its time so the speed is the same on both. Each frame is the mean
 of copies turned across what the shutter (`blur` frames) sweeps, at most 1.5 px apart at the far corner, and its scale dips
 smoothly to `scale` at the cut and back.
 
@@ -4824,7 +4536,7 @@ smoothly to `scale` at the cut and back.
 
 `page`: a picture-book page turn. The outgoing frame is the page: it lifts at its edge (a corner first, by `angle`), curls over a
 roll of `radius` that travels across the frame and lies turned over on itself, its paper back showing, until all of it has left
-the frame by the cut; under it is the next shot. Every pixel is worked out from the roll (`mkmmd.core.pageturn`): the page's
+the frame by the cut; under it is the next shot. Every pixel is worked out from the roll: the page's
 front flat and then up the inside of the roll, dimmer the deeper in; over it the page's back, round the top of the roll and laid
 turned over beyond it: the `back` paper with the picture showing `through` it from behind (the same point of the page seen from
 the other side, so mirrored), a fine paper grain, lit as a cylinder from the upper left (brightest on the roll's top, dim on its
@@ -4842,8 +4554,7 @@ picture (`[post] screen = "over"`) turns with the page instead of lying over it,
 exactly as the loop starts again on it (but for the page's shadow and the grade's grain, which is each frame's own), whatever
 effects or type either end carries: frame 0 may have `[[fx]]` like any frame. `mk post` keeps frame 0 as it finishes it;
 `mk look` draws it beside the wrap's frames it is asked for and finishes it as it does them. Only a page turn wraps: any other
-kind at the clip's end is the error any cut without a shot gets. `mkmmd/core/pageturn.py` checks it and does the geometry,
-`mkmmd/pageturn.py` draws it.
+kind at the clip's end is the error any cut without a shot gets. 
 
 | Key | Meaning |
 |---|---|
@@ -4860,8 +4571,7 @@ the lens grows) and lit by the page turn's lamp at the upper left: every lifted 
 offset and blurred by its height, toward the palette's darkest colour (Dawn's `text`). None of them flashes: a face turned toward
 the lamp is never lit above the picture itself, a glint is at most a blend toward the palette's lightest. Like a slash they need
 only the next shot's plates (a shatter at a scene point also that point on its first frame). Their motion is set: no `ease`.
-`mkmmd/core/sheet3d.py` holds what they share (the camera, the lamp, a hand's timing), `mkmmd/core/peel.py`, `shatter.py` and
-`tear.py` check each and do its geometry and timing (bpy-free, tested), `mkmmd/peel.py`, `shatter.py` and `tear.py` draw them.
+
 
 `peel`: the outgoing picture is a sticker pulled off the incoming one by a hand. It lifts at the pinched corner (`from`) along
 a fold line (45 degrees across that corner, turned by `angle`) and rolls up into a tube: past the line the sheet turns up
@@ -4871,9 +4581,9 @@ a soft sheen along it, darker where it turns down to meet the sheet) and from ha
 inside the one before, so the rest of what is lifted lies rolled up in the tube instead of standing out as a flat card.
 A corner just lifted is curled tight (three quarters of a turn on a smaller circle, its pale back over the picture from
 the first frames); the curl grows to the full radius as more is lifted. The shape is the same all along the fold, so it is
-worked out once a frame in 1D (`mkmmd.core.peel.profile`, tested: unbroken, never through the frame) and every pixel is
+worked out once a frame in 1D (tested: unbroken, never through the frame) and every pixel is
 matched in perspective to each turn over it, drawn front to back and antialiased at the roll's silhouettes. The timing is a
-hand's (`mkmmd.core.sheet3d.hand`): the pinch (`pinch` of the window) lifts the corner at once and holds it under tension
+hand's: the pinch (`pinch` of the window) lifts the corner at once and holds it under tension
 (10 % of the way by its end), then pulls faster and faster into a flick that rolls the tube off the frame; on the window's
 last frame all of the sheet, rolled up, has just left the frame past its far side. The roll casts its soft shadow on the
 sticker still stuck and the incoming picture (offset and blurred by its height) and a contact shadow along the fold on
@@ -4881,9 +4591,9 @@ both sides (the share of the sky a cylinder lying there hides, which the picture
 multiply toward the palette's darkest colour, so a dark picture is darkened too; a faint halo lies round all of it that
 is well off the frame. `edge` makes the outgoing picture a die-cut sticker for the window: a rim of `color` inside its
 edge and its corners rounded (the incoming picture shows in them from the first window frame).
-`mkmmd.core.peel.corner(tr, frame, size)` says where the pinched corner is on every frame (`p` frame fractions, its height
+`peel.corner(tr, frame, size)` says where the pinched corner is on every frame (`p` frame fractions, its height
 `z` in short sides and the `scale` it is seen at; inside the tube once it is rolled up) for a hand that rides it;
-`mkmmd.peel.sheet` peels any sticker given as a picture and its coverage (a figure or a doodle sticker peels alike).
+`peel.sheet` peels any sticker given as a picture and its coverage (a figure or a doodle sticker peels alike).
 About 0.25 s a 1080 x 1920 frame.
 
 | Key | Meaning |
@@ -4901,7 +4611,7 @@ put `at` = the beat + `dur` and let the incoming shot start there). For the firs
 run out from `center`, a pale line of stressed plastic with a fine dark one beside it, each shard they reach a shade lighter or
 darker; then the shards come away, those by the impact first, the farthest a third of the fly time later. The shards are the
 Voronoi cells of seeded points (rings round the impact, each `growth` times the last one's radius, their points between seeded
-spokes: small near the impact, large far from it; `mkmmd.core.shatter.cells`), clipped to the frame: together they cover it
+spokes: small near the impact, large far from it; `shatter.cells`), clipped to the frame: together they cover it
 exactly once. Each keeps its piece of the (still playing) picture on a thin slab and from its start flies on its own clock: out
 from the impact, down by gravity, up toward the lens (the nearest ones half way to it, growing as they come) and turned about
 its own axis, thrown just hard enough that it has left the frame, turned and in perspective as it is then, by the window's
@@ -4925,11 +4635,11 @@ wandering `jag` of the short side in three seeded octaves) from its `from` end o
 frame, gathering speed, the halves bending apart behind its front, most at the start end. Then each half swings away about a
 pivot just outside the frame's corner at the far end on its side, tilts up toward the lens about it (the hands' end first; seen
 in perspective it grows, and darkens a little as it turns from the lamp) and is thrown out of the frame along with it, by
-exactly as much turn as takes it all out of the frame by the cut (`mkmmd.core.tear.swing`). The print of each half is the
+exactly as much turn as takes it all out of the frame by the cut. The print of each half is the
 picture on its side of the torn line, so the two cover the frame once; under it the paper tore along another line, and the
 half on whose side that runs carries a strip of bare `back` paper past its print (its width and side wander along the line),
 fibres standing out of the paper's edge all along it, short pale hairs and now and then a longer one; until the halves part
-it all lies under the other half's print and the picture is whole. `mkmmd.core.tear.grips(tr, frame, fps, size)` says where two
+it all lies under the other half's print and the picture is whole. `tear.grips(tr, frame, fps, size)` says where two
 hands hold the halves on every frame (`a` and `b`, frame fractions, near the rip's start end).
 
 | Key | Meaning |
@@ -4944,8 +4654,7 @@ hands hold the halves on every frame (`a` and `b`, frame fractions, near the rip
 | `shadow` | how dark the halves' shadows, 0..1 (default 0.4) |
 
 `melt`: a game's own screen wipe. The outgoing picture slides down in narrow columns, each starting a little after its
-neighbour, the incoming picture behind them (`mkmmd/core/wipe.py` checks and times it; mkr-post draws it, `fx/columns.rs`;
-no CPU path). The columns are `width` px wide (at 1080 on the short side); each waits up to `stagger` of the window
+neighbour, the incoming picture behind them (`wipe` checks and times it; mkr-post draws it, `fx/columns.rs`). The columns are `width` px wide (at 1080 on the short side); each waits up to `stagger` of the window
 before it moves, by a seeded walk over `steps` levels (`seed`): neighbours differ by a level at most, so the falling edge is
 a ragged run of steps, never noise; a moving column gathers speed. The columns move by whole pixels on twos (even clip
 frames); on the window's last frame the slowest column has nearly gone, on the frame after it every one has. It is drawn
@@ -5104,7 +4813,7 @@ nothing for a video.
 |---|---|
 | `from`, `to` | clip seconds (required, `to` after `from`): the window, inside one shot of the cut, the host |
 | `shot` | the inner half's shot: any `[[shot]]`, one in the cut or `plate = true`, but not the host. Exactly one of `shot` and `clip` |
-| `clip` | a video in the inner half instead: a file (project-relative, absolute or `~/...`) or the slug of an asset whose path is a video (`mk ref footage` registers Pexels clips so), read through `mkmmd.footage` as the footage frame effect's; or `{src, in, rate, loop, fit, mirror, back}`: `src` that video, `in` seconds into it on the window's first frame (default 0), `rate` its speed (default 1; 0 a still), `loop` (default false: past its end the last frame holds; a window that starts past its end is an error), `fit` `"cover"` (default: it fills the half, cropped about `focus.inner`) or `"contain"` (whole, on `back`, default `base`), `mirror` (flipped left to right, default false) |
+| `clip` | a video in the inner half instead: a file (project-relative, absolute or `~/...`) or the slug of an asset whose path is a video (`mk ref footage` registers Pexels clips so), read through `footage` as the footage frame effect's; or `{src, in, rate, loop, fit, mirror, back}`: `src` that video, `in` seconds into it on the window's first frame (default 0), `rate` its speed (default 1; 0 a still), `loop` (default false: past its end the last frame holds; a window that starts past its end is an error), `fit` `"cover"` (default: it fills the half, cropped about `focus.inner`) or `"contain"` (whole, on `back`, default `base`), `mirror` (flipped left to right, default false) |
 | `side` | where the inner half sits: `"left"`, `"right"`, `"top"` or `"bottom"` (default `"right"`, `"bottom"` in an output taller than wide) |
 | `share` | the inner half's share of the frame across the split, in (0, 1) (default 0.5) |
 | `focus` | `{host = [x, y], inner = [x, y]}`: the point of each picture kept mid-panel, frame fractions (default the middle of each); a left / right split crops across, a top / bottom one up and down |
@@ -5148,8 +4857,7 @@ the radius (`fringe` px at 1080 on the short side at the edge, red outward, blue
 palette's lightest colour about 70° long in that band at the upper left, tapering at both ends in a soft bloom, has a fainter,
 shorter twin opposite. Inside the vignette's inner edge the picture is untouched, and outside the circle and its `edge` ring the
 host frame is; the edge is antialiased over a pixel, and a circle under half a pixel draws nothing. It needs the inner shot's
-plates and the anchor's point on its frames (a video: the point alone). `mkmmd/core/iris.py` times it and does the circle's maths,
-`mkmmd/iris.py` draws it on the circle's box, the rim only where it runs (at most about 0.08 s a 1080p frame, late in an expand).
+plates and the anchor's point on its frames (a video: the point alone). 
 
 | Key | Meaning |
 |---|---|
@@ -5185,8 +4893,8 @@ aspect.9x16 = { size = 0.4 }
 **Ring portals.** `ring` puts a thing round the window that opens, holds and closes or grows with it: every part of it is
 sized in window radii (the window's radius is 1, `size` the ring's outer radius), so it scales with the window from the first
 frame of the opening to the last of an expand, where it has left the frame with the vignette and the cut lands on the inner
-picture as before. It is laid over the host frame before the window (`mkmmd/portal.py`, in passes each worked out over the
-annulus it covers, antialiased over a pixel; `mkmmd/core/portal.py` checks and lays it out): nothing past its reach (its size
+picture as before. It is laid over the host frame before the window (in passes each worked out over the
+annulus it covers, antialiased over a pixel; `portal` checks and lays it out): nothing past its reach (its size
 and its shadow, glow or sprites) changes, and the window is the iris's own. A ring sets the rim's defaults (`rim` keys given
 are laid over them; `rim = false` still turns it off): `vinyl` a dark lip, the hole's wall (width 0.12, dark 0.6, no glint or
 fringe), `plate` a soft shade in the well (0.16, 0.3, none), `lens` a lens's rim (0.25, 0.6, glint 0.85, fringe 3).
@@ -5284,7 +4992,7 @@ then the host frame's own effects go on as usual. With effects on it the shot's 
 plate is not drawn, and over the opening beyond the shot's frame its edges carry on (its last column and row repeated: a
 water line or a block that crosses the frame's side runs on to the opening's edge, a figure at the side streaks). An entry
 that reads frames before its own (an echo, a trail, a slitscan, a mosh, a film's held frame, a stack's copies: whatever
-`mkmmd.core.framefx.sources` names) or that mkr-post cannot draw is left out of the plate, and `mk post` names it once a run
+`framefx.sources` names) or that mkr-post cannot draw is left out of the plate, and `mk post` names it once a run
 in its report (`effects.left_out_of_plates`): the opening shows the shot without it.
 
 `out = "dive"` pushes the host's camera into the opening over the window's last `dive.dur` seconds until the shot is the frame:
@@ -5299,7 +5007,7 @@ back to its own pose by `dive.dur`. A mosh across the seam (a frame effect) sees
 the picture a mosh holds is the composite; a mosh along the cut's own motion reads that motion from the rendered frames, the host's
 without the picture in the opening (give it a `flow` to carry the composite along a made-up push instead). The window's frames are
 finished by mkr-post only: `mk post` on the GPU, no `under` frame effect and no frame effect it cannot draw there (an error says
-so). `mkmmd/core/quad.py` checks it, keys the dive and works each frame's op out, `mkr/mkr-post/src/fx/quad.rs` draws it.
+so). 
 
 | Key | Meaning |
 |---|---|
@@ -5359,7 +5067,7 @@ side of the bubble, shrink to the room between that edge and the bubble's rim (n
 and `offset`), and pop in turn: the circles start at 0, 14 % and 28 % of the pop and take 30 % each, the bubble starts at 45 %.
 `radius = 0` starts them at the anchor itself. Give the anchor the head's middle, not a joint.
 
-**Matte maths** (`mkmmd/matte.py`, numpy and OpenCV): a figure is kept as a signed distance field (negative inside), so turning and
+**Matte maths**: a figure is kept as a signed distance field (negative inside), so turning and
 scaling it moves the contour exactly and the edge stays one pixel wide and true to the shape at any zoom: a coverage image scaled
 n-fold would be n pixels soft. `signed_distance` takes each partly covered pixel's offset from the exact inverse of a straight edge's
 area (from the coverage and the gradient's direction), pixels within two of them the best neighbouring edge line, the rest the nearest
@@ -5368,10 +5076,7 @@ on a ramp). The tests hold it to these bounds on antialiased half-planes: partia
 0.06 px on average; a zoomed 16-fold edge deviates at most 0.5 px from its line with a ramp of at most 3 px; an L-shape turned and
 scaled overlaps its analytic image by 98.5 %. `cover_scale` bisects the scale that fills the frame, corners included.
 
-Blender draws the layers in `render_frames` and `look` (`mkmmd/blender/transition.py`): the cameras are looked through with the
-timeline markers set aside, `Looks.prepare(frame, output, shot=...)` enters that shot's look, the matte is a Workbench pass of the
-subject objects alone (`Looks.matte`) and `back` the silhouette composed without the subject (`compose_silhouette(...,
-subject=False)`). `mk post` lays the effects over the cut's frames before the screen type and the grade (the loop's wrap turns the
+The matte is a flat pass of the subject's objects alone and `back` the silhouette composed without the subject. `mk post` lays the effects over the cut's frames before the screen type and the grade (the loop's wrap turns the
 finished frames, above); a missing layer is an error unless `--allow-gaps` (the plain cut shows there). `mk look` previews a frame
 inside a window composited, from layers it draws into its own folder (a spin turns the frame it drew and needs none; a frame of the
 wrap turns over frame 0, which it draws beside it). `--no-transitions` leaves the effects out of `mk render`, `mk post`
@@ -5403,7 +5108,7 @@ colors = ["#FFFFFF", "#8FB4F0"]
 ```
 
 `mk render` draws the shot again with the objects hidden on every window frame (`bare/g<i>/<frame>.png`, a full frame, counted in
-the disk check) and `mk post` and `mk look` composite (`mkmmd/core/glitch.py`, numpy only): the figure is where the frame
+the disk check) and `mk post` and `mk look` composite: the figure is where the frame
 differs from that bare frame (by more than 0.03 in any channel, fully from 0.12), its outline, its own colours and the shadows
 it casts included, so any look works. The window is cut into slices 1.2 to 7 % of the frame high; on a glitching frame 45 % of
 them jump, and the share dropped out grows as `u^1.3` over the window (`u` 0 on its first frame, 1 on its last); a frame after
@@ -5416,8 +5121,7 @@ ghost, the picture is never touched. The plan, `mk build`'s shots report (`_cut_
 ### Frame effects
 
 `[[fx]]` entries work on the finished pictures of a span of the cut: `mk post` applies them to each frame after the transitions,
-inserts and glitches and before the lens streaks, the screen type, the loop's wrap and the grade, and `mk look` previews them the
-same way (`mkmmd/core/framefx.py` checks and times them, `mkmmd/framefx.py`, numpy and OpenCV, does the picture work). Unlike the
+inserts and glitches and before the lens streaks, the screen type, the loop's wrap and the grade, and `mk look` previews them the same way. Unlike the
 cut effects they may overlap one another and any window, and on a frame inside several they are applied in the order of the table.
 They read the rendered frames as they are, without their effects: an echo of a frame inside a glitch echoes the unglitched frame.
 With a breathing palette ([Lights and the look](#lights-and-the-look)) their colours follow the breath: each frame draws an
@@ -5449,11 +5153,11 @@ cut's own as ever, on the incoming plate too: the frames before (a mosh, an echo
 points (`figure/`, `point/`, a mask). Unlike a craft text's `under` ([Craft type](#craft-type)), which places type within
 the chain of frame effects, an effect's `under` moves the effect below the cut effects; type laid `under = true` lies under
 every `under` effect too, and type laid `under = "<name>"` of an `under` effect is laid in that early pass with it (on the
-incoming plate with an incoming one). With `--gpu` a frame with an `under` entry inside a window is finished on the CPU.
+incoming plate with an incoming one). 
 
 | Key | Meaning |
 |---|---|
-| `kind` | `lens`, `echo`, `slitscan`, `push`, `scope`, `zoom`, `shock`, `slab`, `tint`, `halftone`, `split` or `mosh`, or a collage: `grid`, `orbit`, `mirror`, `panels`, `stack` or `footage` ([Footage, stickers and figure moves](#footage-stickers-and-figure-moves)), or a video sticker `clip` ([Video stickers](#video-stickers-clip)) or `cutout` ([Cutouts](#cutouts-real-hands)), or `rewind` ([Rewinds](#rewinds-a-finger-scrubbing-the-video-back)), or `inset` ([Insets](#insets-the-picture-on-a-screen-in-a-recording)), or a picture effect: `pixelsort`, `film`, `camcorder`, `doodle` or `booth` ([Picture effects](#picture-effects-pixel-sort-film-camcorder-doodles-photo-booth)), or `mandala` or `trails` ([Mandalas and trails](#mandalas-and-trails)), or a colour field: `liquid`, `spiral` or `flood` ([Colour fields](#colour-fields-liquid-light-op-art-floods)), or a remap: `kaleido`, `tunnel` or `melt` ([Remaps](#remaps-kaleidoscope-tunnel-melt)), or the paper world's `activity` or `label` ([Activity book and labels](#activity-book-and-labels)), or the toy paint app `paintapp` ([Toy paint app](#toy-paint-app)), or an era look: `digicam`, `chrome`, `gradmap`, `invert`, `testcard` or `cards` ([Era looks](#era-looks-digicam-chrome-gradmap-invert-test-card-cards)), or `lasers` ([Lasers](#lasers)), or `fuse` or `star` ([Fuses and stars](#fuses-and-stars)), or `prints` ([Prints](#prints-photographs-laid-over-the-picture)), or `key` ([Keys pushed too far](#keys-pushed-too-far)), or `shapes` ([Shapes](#shapes)), or the haze: `mist`, `fog` or `bokeh` ([Haze](#haze-mist-fog-bokeh)), or `mitosis` ([Cell division](#cell-division-mitosis)), or a sticker sheet: `sheet`, `fling` or `thread` ([Sticker sheets](#sticker-sheets-paper-live-stickers-hollows-doodles)) (required) |
+| `kind` | `lens`, `echo`, `slitscan`, `push`, `scope`, `zoom`, `shock`, `slab`, `tint`, `halftone`, `split` or `mosh`, or a collage: `grid`, `orbit`, `mirror`, `panels`, `stack` or `footage` ([Footage, stickers and figure moves](#footage-stickers-and-figure-moves)), or a video sticker `clip` ([Video stickers](#video-stickers-clip)) or `cutout` ([Cutouts](#cutouts-real-hands)), or `rewind` ([Rewinds](#rewinds-a-finger-scrubbing-the-video-back)), or `inset` ([Insets](#insets-the-picture-on-a-screen-in-a-recording)), or a picture effect: `pixelsort`, `film`, `camcorder`, `doodle` or `booth` ([Picture effects](#picture-effects-pixel-sort-film-camcorder-doodles-photo-booth)), or `mandala` or `trails` ([Mandalas and trails](#mandalas-and-trails)), or a colour field: `liquid`, `spiral` or `flood` ([Colour fields](#colour-fields-liquid-light-op-art-floods)), or a remap: `kaleido`, `tunnel` or `melt` ([Remaps](#remaps-kaleidoscope-tunnel-melt)), or the paper world's `activity` or `label` ([Activity book and labels](#activity-book-and-labels)), or the toy paint app `paintapp` ([Toy paint app](#toy-paint-app)), or an era look: `digicam`, `chrome`, `gradmap`, `invert`, `testcard` or `cards` ([Era looks](#era-looks-digicam-chrome-gradmap-invert-test-card-cards)), or `lasers` ([Lasers](#lasers)), or `fuse` or `star` ([Fuses and stars](#fuses-and-stars)), or `prints` ([Prints](#prints-photographs-laid-over-the-picture)), or `key` ([Keys pushed too far](#keys-pushed-too-far)), or `shapes` ([Shapes](#shapes)), or the haze: `mist`, `fog` or `bokeh` ([Haze](#haze-mist-fog-bokeh)), or `mitosis` ([Cell division](#cell-division-mitosis)), or a sticker sheet: `sheet`, `fling` or `thread` ([Sticker sheets](#sticker-sheets-paper-live-stickers-hollows-doodles)), or an effect of your own: `formula` ([Formulas](#formulas-an-effect-of-your-own-as-a-file)) (required) |
 | `from`, `to` | clip seconds (required, `to` after `from`): the span, `from` .. `to` - 1 in frames, inside the clip |
 | `aspect` | any entry: `[fx.aspect.<output>]`, its own keys for one output ([Each output its own: aspect](#each-output-its-own-aspect)) |
 | `name` | any entry: a name of its own, unique, for a craft text's `under = "<name>"` ([Craft type](#craft-type)) |
@@ -5464,21 +5168,21 @@ incoming plate with an incoming one). With `--gpu` a frame with an `under` entry
 | `shadow` | lens: the share of the Einstein radius painted black about the centre (default 0: the scene draws its own). The lens bends the whole picture, what passes in front of its centre too (a figure there wraps into a ring, as if it were behind): key `strength` down while something passes in front that should stay whole |
 | `count`, `every`, `fade`, `blend`, `tint` | echo: `count` copies (4) of the frames `every` (3), 2 x `every` ... back, the first at opacity `fade` (0.55) and each next at `fade` times the one before; `blend` `lighten` (default: keeps the brighter, for a light figure on a dark ground) or `darken`; `tint` a colour (slot, `#hex`, ...) for the copies where they differ from the ground (default their own colours). A copy of the ground changes nothing, so only what moves leaves echoes |
 | `depth`, `now` | slitscan: each column (`now` `left` / `right`, default `right`) or row (`top` / `bottom`) shows the frame of its own age, from the present at the `now` edge to `depth` frames back (default 24) at the far one; before the clip's first frame the oldest there is stands in |
-| `inside`, `play`, `ease`, `border` | push: the picture zooms into the disc about `center`, which shows the clip's frame at `inside` (clip seconds, default 0: its first frame), a still or, with `play = true`, playing on from there; the disc's centre glides to the frame's middle as it grows and at the span's last frame it covers the frame with the inside frame at its own size: the seam of a loop back to the start. The frame inside is the cut's as it reached the push at its own time: the effects before the push in the table are on it as they are at `inside` (the fog, the key, the grade the clip opens in), so put the push last and the span's last frame is the finished frame at `inside` (an effect after it would work on both alike, at the push's time). `--gpu` leaves a push to the CPU on the frames where an effect acts on the frame inside. `ease` how the zoom runs: `log` (default, a steady push), `smooth` or `linear`. On the way the frame inside stands whole in the disc, which is larger than it; `border` is what the disc shows round it: `mirror` (default: that frame mirrored about its edges, seamless on a haze, a sky, a texture), `extend` (its edge pixels drawn on outwards: a flat ground goes on, a wall, a desktop's wallpaper, where a mirror would show a second window) or `fill` (nothing: the frame inside fills the disc, for a frame with a figure in it, which a mirror would show twice. The disc is the circle inside the frame's shorter side while it grows to that size, its centre at the middle by then, so the disc shows the middle of the frame, growing with it; from there on the frame is at its own size and the disc opens on it) |
+| `inside`, `play`, `ease`, `border` | push: the picture zooms into the disc about `center`, which shows the clip's frame at `inside` (clip seconds, default 0: its first frame), a still or, with `play = true`, playing on from there; the disc's centre glides to the frame's middle as it grows and at the span's last frame it covers the frame with the inside frame at its own size: the seam of a loop back to the start. The frame inside is the cut's as it reached the push at its own time: the effects before the push in the table are on it as they are at `inside` (the fog, the key, the grade the clip opens in), so put the push last and the span's last frame is the finished frame at `inside` (an effect after it would work on both alike, at the push's time). `ease` how the zoom runs: `log` (default, a steady push), `smooth` or `linear`. On the way the frame inside stands whole in the disc, which is larger than it; `border` is what the disc shows round it: `mirror` (default: that frame mirrored about its edges, seamless on a haze, a sky, a texture), `extend` (its edge pixels drawn on outwards: a flat ground goes on, a wall, a desktop's wallpaper, where a mirror would show a second window) or `fill` (nothing: the frame inside fills the disc, for a frame with a figure in it, which a mirror would show twice. The disc is the circle inside the frame's shorter side while it grows to that size, its centre at the middle by then, so the disc shows the middle of the frame, growing with it; from there on the frame is at its own size and the disc opens on it) |
 | `stem`, `timeline` | scope: the stem drawn, `drums`, `bass` (default), `other`, `vocals` or `mix`, from the stems cached when `timeline` (default `audio/timeline.json`) was analysed: `mk timeline analyze` makes them, and a missing cache is an error before anything is encoded |
 | `at`, `size`, `color`, `width`, `glow` | scope: the trace's centre (`[x, y]` frame fractions, default the middle), its radius as a share of the frame height (0.3), colour (`text`), line width in px at 1080 on the short side (2) and glow (0..1, 0.6); it is added to the picture |
 | `window`, `lag`, `gain` | scope: the seconds of sound drawn on a frame (0.04, the latest ending on the frame), the delay of the y axis behind the x axis in seconds (0.0025: a note draws a loop whose shape is its harmonics; 0 draws the waveform against time instead) and a gain on the stem's 99.5th percentile over the span, which fills the radius (1) |
-| `times`, `lane`, `min_db`, `every` | zoom and shock: what they fire on, one of `times` (clip seconds) or `lane`, a lane of the `[audio] hits` file (`mk timeline hits`), its hits inside the span at or above `min_db` (0 the lane's loudest), every `every`-th of them (`mkmmd/core/lanes.py`; a lane without the file is an error that says to write it). A collage steps on them (and without either never steps) |
+| `times`, `lane`, `min_db`, `every` | zoom and shock: what they fire on, one of `times` (clip seconds) or `lane`, a lane of the `[audio] hits` file (`mk timeline hits`), its hits inside the span at or above `min_db` (0 the lane's loudest), every `every`-th of them (a lane without the file is an error that says to write it). A collage steps on them (and without either never steps) |
 | `amount`, `attack`, `decay` | zoom: a punch on every hit, the picture jumping in by `amount` (0.06: 6 %) about `center` over `attack` s (0.02, eased out) and coming back as exp(-t / `decay`) (0.16 s); the strongest hit counts, they do not stack |
 | `speed`, `width`, `amount`, `life`, `color`, `glow` | shock: a ring runs out from `center` on every hit at `speed` frame heights a second (1.6), its front `width` (0.035 frame heights) wide pushing the picture out ahead of it and pulling it in behind by up to `amount` (0.012 frame heights), lit in `color` (`text`) at `glow` (0.6); it fades as (1 - t / `life`)² and is gone after `life` (0.55 s) |
 | `at`, `size`, `slant`, `angle`, `color`, `alpha`, `dir`, `in`, `out`, `shutter` | slab: a bar of `color` (`love`) at `alpha` (1) resting with its centre at `at` (frame fractions), `size` `[w, h]` frame heights (`[1.2, 0.18]`), its sides leaning `slant` degrees (18: to the right going up, as italics) and the whole turned `angle` degrees counter-clockwise (-8). It travels `dir` (`right`, `left`, `up`, `down`): in from the other side over `in` s (0.1, slamming: an ease-out) from fully off the frame, rests, and leaves the way it travels over the last `out` s (0.12, flung: an ease-in), drawn at 8 places over `shutter` frames (1) of its motion so it streaks. Persona's panels; stack a few, a thin one behind a thick one |
 | `color`, `dark`, `light` | tint: the picture through a gradient by its brightness, `dark` (black) at black, `color` (`#46E07A`, the Dark Hour's green) at mid grey, `light` (white) at white, mixed in by `strength`: key it up over a stop and back down |
 | `cell`, `angle`, `level`, `ink`, `lift`, `offset` | halftone: comic print. Where the luma is under `level` (0.5) the picture is lifted toward white by `lift` (0.35) x its darkness and screened with round dots of `ink` (black) on a grid `cell` px at 1080 apart (9) turned `angle` degrees (45), a dot's area growing with the darkness until the dots merge into solid ink at black; the lights stay clean. Then the red plate is printed `offset` `[x, y]` px at 1080 off (`[3, 2]`) and the blue as far the other way: a press out of register |
 | `bands`, `shift`, `share`, `rgb`, `hold`, `seed` | split: a broken digital signal. The frame is cut into `bands` (14) bands of random heights, `share` (0.35) of them torn sideways by up to `shift` (0.08 of the frame width; what leaves one side comes in at the other), the red and blue planes pulled `rgb` px at 1080 apart (10) in a torn band and a third of that everywhere else. A tear holds `hold` seconds (0.05), then the signal breaks another way; the same `seed` (1) breaks the same frames the same way |
-| `block` | mosh: a datamosh. The cut's frame before the span is held and carried along the cut's own motion from each frame to the next since the span's first frame (Farneback optical flow on the frames at a quarter size, averaged over `block` px at 1080 squares, 16, so it moves in chunks as a codec's motion vectors do), and mixed over the real frame by `strength`. Started on a cut it is the classic one: the outgoing picture smeared by the incoming shot's motion, as when the key frame of a cut is lost. The frame held is the cut's as it reached the mosh at its own time: the effects before the mosh in the table are on it (the outgoing shot keeps its grade, its haze, its key), and `--gpu` leaves such a mosh to the CPU. Frames asked out of order are worked out again from the span's start |
+| `block` | mosh: a datamosh. The cut's frame before the span is held and carried along the cut's own motion from each frame to the next since the span's first frame (Farneback optical flow on the frames at a quarter size, averaged over `block` px at 1080 squares, 16, so it moves in chunks as a codec's motion vectors do), and mixed over the real frame by `strength`. Started on a cut it is the classic one: the outgoing picture smeared by the incoming shot's motion, as when the key frame of a cut is lost. Frames asked out of order are worked out again from the span's start |
 | `flow` | mosh: a made-up motion instead of the cut's own, so a still moshes too (a clip of one frame has no frames before it): `{kind, amount, steps, jitter, stuck, seed}` and the kind's own key. The span's first frame as it reached the mosh (the effects before it in the table on it; `mk look` renders it beside a later frame asked for, as a film's held frame) is carried `steps` (12) times along the flow on that frame and as many times more on each frame after: a P-frame played again and again. The frame is cut into `block` squares and each moves whole, by whole pixels, so the picture moves in sharp chunks: where a moving block pulls from one that stays, that one's edge is smeared out in a trail, and colours are dragged across the picture. `kind`: `drift` (every block the same way, `angle` degrees counter-clockwise from the right, 0), `zoom` (the picture pushed out from `center`, `[x, y]` frame fractions, default the middle, as a camera pushing in does; drawn in toward it with a negative `amount`), `swirl` (round `center`, counter-clockwise on screen; clockwise with a negative `amount`) or `noise` (a smooth random field whose swirls are `size` frame heights across, 0.3); `amount` (6) px at 1080 the farthest block moves per step (a zoom's and a swirl's at the frame's farthest corner from `center`); each block's move is off by up to `jitter` (0.25) x `amount` at random, and a share `stuck` (0.3) of the blocks, in patches, stays where it was (the frame itself shows there). The same `seed` (1) moves the same blocks: the same picture again; a larger `stuck` holds more of the same patches, and a frame of another size (`mk look`'s) is cut into the same blocks. Trails run about `amount` x `steps` px at 1080: a small amount over many steps stretches them smooth, a large one over a few stamps them in repeats |
 | `mask`, `objects` | mosh: `figure` moshes only inside the coverage of `objects` (the figure layer `mk render` draws beside the frames, as for a collage or a pixel sort), `ground` only outside it; both or neither. The held picture is mixed in by the coverage: the outline stays antialiased as the figure's own, and a figure a ground mask keeps is left exactly as it was (across a `rect`'s feathered edge too). With a `flow`, a block whose source holds anything of the rest on the span's first frame (her outline included) stays put, so her colours never smear into the ground, nor the ground's into her |
-| `hold` | mosh: what it holds instead of the cut's frame before its span (or, with a `flow`, its first): a clip second, the cut's frame there as it reached the mosh (the effects before it in the table on it, as that frame drew them: a mosh that holds the frame another mosh before it left goes on dragging that one's picture, another way), or a picture file (project-relative, absolute or `~/...`; a PNG of any size, another format refused when the table is read; one per output through `aspect.<output>`), carried with its alpha, so it is laid over the moving frame by what it covers: a plate of words carried along a dance over the dance itself. mkr-post reads the file and fits it to cover the frame: scaled about its middle until it fills the frame, the overflow cut evenly, averaged by area where it is larger than that and bicubic where it is smaller; a PNG of the output's size is laid as it is. A held picture that is not the cut's own needs no cut: the span may start anywhere. A picture file and a held second along a `flow` are drawn by mkr-post alone (the CPU refuses them, `mkmmd.core.framefx.native_only`) |
+| `hold` | mosh: what it holds instead of the cut's frame before its span (or, with a `flow`, its first): a clip second, the cut's frame there as it reached the mosh (the effects before it in the table on it, as that frame drew them: a mosh that holds the frame another mosh before it left goes on dragging that one's picture, another way), or a picture file (project-relative, absolute or `~/...`; a PNG of any size, another format refused when the table is read; one per output through `aspect.<output>`), carried with its alpha, so it is laid over the moving frame by what it covers: a plate of words carried along a dance over the dance itself. mkr-post reads the file and fits it to cover the frame: scaled about its middle until it fills the frame, the overflow cut evenly, averaged by area where it is larger than that and bicubic where it is smaller; a PNG of the output's size is laid as it is. A held picture that is not the cut's own needs no cut: the span may start anywhere. A picture file and a held second along a `flow` are drawn by mkr-post alone |
 | `clear` | mosh: what clears the held picture before the span ends, without a block swapped or a fade: `"edges"` (what the motion reads from past the frame's edges is empty, so the motion drags the held picture off the frame and the shot shows where it has gone) and `"figure"` (the figure, `objects`, empties it where she stands on every frame, and the motion carries the cleared part on: she sweeps it away), one or a list; none (the default) holds it to the span's end, as a mosh that ends on a cut, its key frame, does. The held picture then carries an alpha. Drawn by mkr-post alone. A flow's `add = true` carries the made-up flow on top of the cut's own motion after each of its steps (on the same blocks: a `block` of whole quarter pixels), so what stands over a still part of the shot is torn too |
 | `objects` | a collage (required): its figure, object patterns as a look's `hide` takes (`"Rin_*"`, `"@collection"`, `"prop:key"`; one or a list). `mk render` draws their coverage alone through the camera of the shot in the cut beside each frame of the span (`figure/<key>/<frame>.png`, the key named from the patterns, so collages of the same figure share it) and the collage cuts the figure out of the picture with it: the figure as the frame shows it, look and lights and all. With `shot` the figure comes from that shot's own render instead ([Footage, stickers and figure moves](#footage-stickers-and-figure-moves)) |
 | `back`, `fill` | a collage: the flat colour behind (default `base`), a pattern painted there instead (`{pattern = "spiral", colors = [...], ...}`: [Colour fields](#colour-fields-liquid-light-op-art-floods)) or `"picture"`, the frame as it reached the effect (the effects before it in the table on it: her world behind the collage, as behind a mandala's rings, and the figure in it wherever the frame shows her; a grid's cell shows it shrunk and laid as the cell's figure is, reflected past its edges where the cell is wider or taller than the frame; a mirror folds it with the figure; a contained footage clip sits on it), and how the figure is drawn, `"picture"` (default: as the frame shows it), a flat colour (a silhouette) or `"silkscreen"` (printed in flat inks: [Dividing grids and silkscreen prints](#dividing-grids-and-silkscreen-prints)). Either may be a list, read at the step: the number of hits so far (a hit on the span's first frame is where it starts) plus the number of the cell, copy, panel or region drawn, round and round. So `back = ["love", "base"]` is a chessboard in a grid that flips on every hit, and one colour on every hit of an orbit |
@@ -5624,18 +5328,17 @@ rect = [0.0, 0.0, 1.0, 0.5]
 
 #### Picture effects: pixel sort, film, camcorder, doodles, photo booth
 
-`mkmmd/core/picturefx.py` checks, times and lays them out (numpy, tested), `mkmmd/picturefx.py` draws them (numpy, OpenCV and
-Pillow). Their randomness is seeded by `seed` and the entry: the same frames come out the same in `mk look` and `mk post`. A
+Their randomness is seeded by `seed` and the entry: the same frames come out the same in `mk look` and `mk post`. A
 film's held frame and a booth's capture are the picture as it reached the effect on that frame (the effects before it in the
 table on it): `mk post` keeps it as it goes through the frames; `mk look` renders that frame's plate beside the frames asked for
 (with the points and figures the effects before it read there) and applies those effects to it again.
 
 | Key | Meaning |
 |---|---|
-| `by`, `lo`, `hi`, `axis`, `reverse` | pixelsort: every run of pixels whose `by` (`luma`, default, `hue` round the wheel from red, or `sat`, HSV saturation; 0..1) lies in `lo` .. `hi` (0.25 .. 0.8), unbroken along a row (`axis` `x`, default) or a column (`y`), is sorted by it, rising to the right (down), falling with `reverse`. All runs at once in one numpy sort: a 1080 x 1920 frame takes about 0.1 s |
+| `by`, `lo`, `hi`, `axis`, `reverse` | pixelsort: every run of pixels whose `by` (`luma`, default, `hue` round the wheel from red, or `sat`, HSV saturation; 0..1) lies in `lo` .. `hi` (0.25 .. 0.8), unbroken along a row (`axis` `x`, default) or a column (`y`), is sorted by it, rising to the right (down), falling with `reverse`. |
 | `mask`, `objects` | pixelsort: `figure` sorts only inside the coverage of `objects` (a collage's figure layer, drawn by `mk render` beside the frames), `ground` only outside it; both or neither |
 | `times`, `lane`, `min_db`, `every`, `decay` | pixelsort: without them it is steady at `strength` (a mix over the picture); with them it fires: full on the frame of each hit and dying as exp(-age / `decay`) (0.12 s), the strongest hit counting, times `strength` |
-| `era` | film and camcorder: a preset of the other keys for an era of pop, the keys given beside it winning (`mkmmd.core.eralook.ERAS`): a film's `"1967"` is a Technicolor print (24 fps, `dye` 1, `saturation` 1.35, `contrast` 1.3, `halation` 0.35, fine grain, a little weave, dust and a scratch); a camcorder's `"1985"` a VHS tape (its stamp `PM 3:12` ticking over `JUL. 4 1985` with `PLAY`, chroma 9, softness 2, saturation 0.7, noise 0.06, a tracking band and the head-switching tear, `switching` 0.7). A number works (`era = 1967`); an unknown era is an error that lists the known ones |
+| `era` | film and camcorder: a preset of the other keys for an era of pop, the keys given beside it winning: a film's `"1967"` is a Technicolor print (24 fps, `dye` 1, `saturation` 1.35, `contrast` 1.3, `halation` 0.35, fine grain, a little weave, dust and a scratch); a camcorder's `"1985"` a VHS tape (its stamp `PM 3:12` ticking over `JUL. 4 1985` with `PLAY`, chroma 9, softness 2, saturation 0.7, noise 0.06, a tracking band and the head-switching tear, `switching` 0.7). A number works (`era = 1967`); an unknown era is an error that lists the known ones |
 | `mono`, `contrast` | film: black and white (`true`) or colour (default) through a print's S curve, a soft toe and shoulder about mid grey, steeper with `contrast` (1; 0 none) |
 | `saturation`, `dye`, `halation` | film in colour: its saturation times `saturation` (1) before the print's curve; `dye` (0..2, 0) a three-strip dye print's purer primaries (each colour pushed off the other two, reds and oranges richest, the shadows a little cool and the lights warm); `halation` (0..2, 0) a red-orange glow round the lights (white in `mono`), light scattered back through the film |
 | `fps` | film: the picture changes `fps` times a second (default every frame): each film frame shows the clip frame at its start, counted from the span's first frame, and the damage below changes with the film frame. 15 is a Warhol Screen Test, 10 hand-made film |
@@ -5649,8 +5352,8 @@ table on it): `mk post` keeps it as it goes through the frames; `mk look` render
 | `count`, `times`, `lane`, `min_db`, `every` | booth (one of `times` or `lane` required): on each of the first `count` (4) hits in the span the frame is captured; a white flash `flash` s long (0.15) over all of it; the capture drops into its cell over `drop` s (0.3), falling from 1.3 times its size with its shadow and a little bounce |
 | `layout`, `ratio`, `focus`, `size`, `tilt` | booth: `[columns, rows]` of the photos (default per frame: a column in a tall frame, a row in a wide one, as square a block as fits in a square one: 1 x 4 in 9x16, 4 x 1 in 16x9, 2 x 2 in 1x1; `aspect.<output>` sets one per output); a photo's width over its height (0.8), cut from the frame about `focus` (`[0.5, 0.42]`); the strip as large as fits `size` (0.86) of the frame, turned `tilt` degrees (-4) |
 | `back`, `paper`, `border`, `doodles`, `caption`, `color`, `font` | booth: the colour behind the strip (`rose`); the strip's paper (white) round each photo, `border` px at 1080 (16); `doodles` per photo (2), stickers drawn in the doodle shapes and the palette's accents near its edges, popping in after it lands; a short `caption` (no lyrics) in the strip's foot in `color` (`text`) and `font` (as a camcorder's) |
-| `look` | booth: `plain` (default, the strip above) or `purikura` (`mkmmd/core/purikura.py`, drawn by `mkmmd/purikura.py`): each capture through a beauty filter in a pastel frame on dotted pastel paper, stickers stamped on it and a date or a word written over it by a gel pen. The look sets the booth keys the entry leaves out to its own: `paper` `rose`, `back` `love`, `doodles` 3 (the stamps a photo), `border` 24, `color` `love`; and its flash goes off at most three times a second (a capture past them is taken without one; the plain booth flashes on every capture) |
-| `purikura` | booth with `look = "purikura"`: a table of the look's keys. `frames` the photos' frame colours in turn (`["rose", "iris", "foam", "gold"]`), a band `frame` px at 1080 (16) over the photo's edge with a row of dots along it, the corners rounded; `pastel` (0..1, 0.5) mixes the frames and `glow` toward the palette's light neutral (the lighter of `base` and `text`: pastel with Moon and with Dawn) and the paper 30 % further; polka dots `dots` px at 1080 across (8; 0 none) in that light colour. `stamps` the doodle shapes the booth's `doodles` are drawn in (`heart`, `sparkle`, `twinkle`, `bow`, `star`, `flower`), each a sticker: its closed outlines filled in one of the `inks` (`love`, `iris`, `foam`, `gold`), holes and lines across it in a light tint, a white rim, popping in after the photo lands round its edges (not along its foot when the pen writes there) and boiling; `marks` `[{shape, at, size, color, angle}]` stamps on every photo at `at` (photo fractions; `size` photo heights, 0.2): ears on her head. `write` a short text a photo in turn (`""` none; up to 24 of A-Z, a-z, 0-9, space and `. , : / - ! ? ' + ~ ♡ ☆ ♪`; no lyrics) written by the gel-pen hand (`mkmmd/core/hand.py`: drawn strokes in the photo's ink, white rimmed, boiling with the doodles) along the photo's foot, `letters` photo heights tall (0.13, smaller when it would not fit), a moment after it lands, the pen moving `speed` caps a second (14). The beauty filter: `lift` (0..1, 0.45) brightens it toward its lights, `soft` (0..1, 0.5) soft-focuses it (the lights spread, skin smoothed), `bloom` (0..2, 0.7) blooms its whites in `glow` (`rose`, pastel) |
+| `look` | booth: `plain` (default, the strip above) or `purikura` (drawn by `purikura`): each capture through a beauty filter in a pastel frame on dotted pastel paper, stickers stamped on it and a date or a word written over it by a gel pen. The look sets the booth keys the entry leaves out to its own: `paper` `rose`, `back` `love`, `doodles` 3 (the stamps a photo), `border` 24, `color` `love`; and its flash goes off at most three times a second (a capture past them is taken without one; the plain booth flashes on every capture) |
+| `purikura` | booth with `look = "purikura"`: a table of the look's keys. `frames` the photos' frame colours in turn (`["rose", "iris", "foam", "gold"]`), a band `frame` px at 1080 (16) over the photo's edge with a row of dots along it, the corners rounded; `pastel` (0..1, 0.5) mixes the frames and `glow` toward the palette's light neutral (the lighter of `base` and `text`: pastel with Moon and with Dawn) and the paper 30 % further; polka dots `dots` px at 1080 across (8; 0 none) in that light colour. `stamps` the doodle shapes the booth's `doodles` are drawn in (`heart`, `sparkle`, `twinkle`, `bow`, `star`, `flower`), each a sticker: its closed outlines filled in one of the `inks` (`love`, `iris`, `foam`, `gold`), holes and lines across it in a light tint, a white rim, popping in after the photo lands round its edges (not along its foot when the pen writes there) and boiling; `marks` `[{shape, at, size, color, angle}]` stamps on every photo at `at` (photo fractions; `size` photo heights, 0.2): ears on her head. `write` a short text a photo in turn (`""` none; up to 24 of A-Z, a-z, 0-9, space and `. , : / - ! ? ' + ~ ♡ ☆ ♪`; no lyrics) written by the gel-pen hand (drawn strokes in the photo's ink, white rimmed, boiling with the doodles) along the photo's foot, `letters` photo heights tall (0.13, smaller when it would not fit), a moment after it lands, the pen moving `speed` caps a second (14). The beauty filter: `lift` (0..1, 0.45) brightens it toward its lights, `soft` (0..1, 0.5) soft-focuses it (the lights spread, skin smoothed), `bloom` (0..2, 0.7) blooms its whites in `glow` (`rose`, pastel) |
 
 ```toml
 [[fx]]                        # Warhol's Screen Test on the head close-up
@@ -5692,9 +5395,7 @@ purikura = { write = ["11.01", "kawaii", "BFF ♡", "best friends"], marks = [{ 
 
 `kind = "footage"` is a collage over a video instead of flat colour: the figure (`objects`), as the frame shows it (or as
 `fill` says), cut out of the picture and laid over the frames of a clip, a sticker on stock footage and never blended into it.
-`mkmmd/footage.py` reads the clip with OpenCV as display-space RGB, keeps the last frames it decoded (reading on is fast, a
-jump seeks), and fits each frame to each output's size about that output's `focus`; anything else that shows a clip (a split
-screen's video half) reads it through the same module. A clip that is missing or unreadable, or a span that starts past its
+A clip that is missing or unreadable, or a span that starts past its
 end without `loop`, is an error before `mk post` encodes anything (in `mk look` when the frame is drawn). So is a clip that
 opens and gives no frame, a codec the OpenCV here does not decode (AV1, what a screen recorder may write): the error names
 the codec and the `ffmpeg` line that converts the file.
@@ -5741,16 +5442,8 @@ or a file the registry knows; credit any other file in `[credits] lines`.
 #### Video stickers: clip
 
 `kind = "clip"` turns footage round: the video itself, cut out in a shape, laid over the picture as a die-cut sticker (the
-picture stays; a `footage` collage lays a figure over a clip that fills the frame). `mkmmd/core/videosticker.py` checks it
-and lays it out (tested), `mkmmd/videosticker.py` draws it: the clip's frame (read by `mkmmd/footage.py` as footage's)
-fitted to cover the sticker's box at the size it shows at, cut out by the shape (antialiased by each pixel's share), under
-its `edge` and `shadow` (as a collage's figure wears them). A missing clip, or a span starting past its end without `loop`,
-is an error before `mk post` encodes anything. It reads no layers. mk post draws it on the GPU: mkr-post (`fx/vsticker.rs`;
-`mkmmd/gpufx/videosticker.py` works out its numbers with the CPU path's own code) decodes the clip itself, fits it, fills
-the outline on the same 4 x finer grid and lays it `over`, `screen` or `add` under its edge and shadow, within a level of
-the CPU's (an outline that is not straight differs by single finer pixels along it). A text sticker and a `negative` face
-are drawn on the CPU, as a frame whose chain mkr-post leaves is (`tests/test_gpu_videosticker.py`).
-A `negative` sticker shows no clip: its face is the picture under it inverted, so negative type answers whatever is
+picture stays; a `footage` collage lays a figure over a clip that fills the frame). A missing clip, or a span starting past its end without `loop`,
+is an error before `mk post` encodes anything. It reads no layers. A `negative` sticker shows no clip: its face is the picture under it inverted, so negative type answers whatever is
 behind it, light on dark and dark on light, and reads with no edge or shadow (but not over flat mid-grey, its own negative).
 
 | Key | Meaning |
@@ -5791,19 +5484,15 @@ size = 0.24
 `kind = "cutout"` is a video sticker whose shape is the clip's own matte, frame by frame: a real hand cut out like a photo
 in a zine, its white die-cut `edge` and `shadow` following its fingers as they move. The matte is a second video beside the
 clip, `<stem>.matte<suffix>` (`slap.mp4` and `slap.matte.mp4`): grey, white where the clip shows, the clip's size and frame
-count (OpenCV drops a video's own alpha channel, so it comes as two plain H.264 files; `mkmmd.footage` `Clip.matte()`
+count (OpenCV drops a video's own alpha channel, so it comes as two plain H.264 files; `footage` `Clip.matte()`
 reads it, `matte_path` names it). Make the clip's colours run on a few pixels past the matte's edge (they are what the
-antialiased rim shows) and its black far outside it. The clip's whole frame (or its `crop`) is the sticker, `size` frame
+antialiased rim shows) and its black far outside it. `mk ref matte CLIP --on T,X,Y` makes both files from
+ordinary footage and a few points on the thing. The clip's whole frame (or its `crop`) is the sticker, `size` frame
 heights tall in its own proportions; its point `anchor` (a fingertip, the scissors' crossing) stands at `at` and the
 sticker turns `turn` degrees and moves by `keys` about it. It plays stepped, a pose held for each `1 / fps` (12 a second
 by default: choppy, as stop motion), and `sync` puts a moment of the video on a frame: the contact of a slap, a snip, the
 split of a tear on a beat, a step starting on the very frame the build rounds that clip second to. Its `keys` step with
-its poses; a scene-point `at` follows every frame. `mkmmd/core/videosticker.py` checks it and steps it (`clock`, tested
-in `tests/test_fx_cutout.py`), `mkmmd/videosticker.py` draws it on the CPU, worked on the matte's box alone; mk post draws
-it on the GPU (mkr-post, `fx/vsticker.rs`: the clip and its matte decoded there, fitted, graded, carried in and laid under
-its rim and shadow as `clip` stickers are, within a level of the CPU's but for single pixels where the rim's edge rounds
-the other way) unless it `extend`s (healing the matte's borders is the CPU's), and checks its clip and matte before it
-encodes. Credit the cut-out clip as any footage: register it (`mk assets
+its poses; a scene-point `at` follows every frame. Its clip and matte are checked before anything is encoded. Credit the cut-out clip as any footage: register it (`mk assets
 add FILE --kind reference --slug ... --author ... --url ... --license ...`) so `clip = "<slug>"` names it.
 
 **Timing rule: what a hand does lands on its moment.** A hand's touch-down (the contact of a slap, a snip, the split of a
@@ -5824,7 +5513,7 @@ height at a natural size.
 | `in`, `rate` | its second on the span's first frame (0) and its speed (1; -16..16: below 0 it plays backwards, a lift turned into a press) |
 | `sync` | `[video second, clip second]`: that moment of the video shows on that clip second's frame, the steps counted from there (instead of `in`, which it sets) |
 | `fps` | poses a second, each held (12; 0 every frame), steps counted from `sync` or the span's start |
-| `anchor`, `at` | `anchor` `[x, y]` fractions of the clip's frame (or crop) as the file has it (the middle) stands at `at`: `[x, y]` frame fractions (the middle), `{point = "<expression>"}`, a scene point seen through the camera of the shot in the cut on each frame, so a hand rides what it holds, or a grab point on each frame: a transition's, `{peel = <the peel's at second>}`, the lifted corner of that `peel` (`mkmmd.core.peel.corner`), or `{tear = <the tear's at second>, grip = 0 or 1}`, one of the two grips on the halves of that `tear` (`mkmmd.core.tear.grips`), a transition of that kind at that second (half a frame either way) being in the table; or `{sticker = <second>}`, the grip of the sticker a [sheet](#sticker-sheets-paper-live-stickers-hollows-doodles) peels off from that second (its figure's `peel` or a hollow's): the hand's pinch lies on the sticker where it first lifts and is carried off with it, in every output; or `{table = [x, y]}`, a point of a [table](#tables-a-sheet-over-a-clip-seen-through-a-view) (fractions of its clip's frame; the last table whose span holds the hand's): its view carries the hand there and zooms and turns it with the table, its `size` and its keys' moves then in table heights, so a hand holding her threads at the top of the wide table leaves the frame as the view closes in on her; or `{rewind = <the rewind's from second>}`, the playhead of that [rewind](#rewinds-a-finger-scrubbing-the-video-back) (`mkmmd.core.rewind.grip`), which must come before the cutout in the table: a fingertip on it drags the picture back. A hand that moves in its own frame (it rocks, it reaches) carries its fingertip away from a fixed `anchor`, and slides off what it holds: give `anchor` that point's track then, `[[video second, x, y], ...]` (two rows or more, their seconds rising; straight between rows, the end rows' beyond them), read at each held pose's video second, so the fingertip stays on `at` and the arm moves. Each output its own through `[fx.aspect.<output>]` |
+| `anchor`, `at` | `anchor` `[x, y]` fractions of the clip's frame (or crop) as the file has it (the middle) stands at `at`: `[x, y]` frame fractions (the middle), `{point = "<expression>"}`, a scene point seen through the camera of the shot in the cut on each frame, so a hand rides what it holds, or a grab point on each frame: a transition's, `{peel = <the peel's at second>}`, the lifted corner of that `peel`, or `{tear = <the tear's at second>, grip = 0 or 1}`, one of the two grips on the halves of that `tear`, a transition of that kind at that second (half a frame either way) being in the table; or `{sticker = <second>}`, the grip of the sticker a [sheet](#sticker-sheets-paper-live-stickers-hollows-doodles) peels off from that second (its figure's `peel` or a hollow's): the hand's pinch lies on the sticker where it first lifts and is carried off with it, in every output; or `{table = [x, y]}`, a point of a [table](#tables-a-sheet-over-a-clip-seen-through-a-view) (fractions of its clip's frame; the last table whose span holds the hand's): its view carries the hand there and zooms and turns it with the table, its `size` and its keys' moves then in table heights, so a hand holding her threads at the top of the wide table leaves the frame as the view closes in on her; or `{rewind = <the rewind's from second>}`, the playhead of that [rewind](#rewinds-a-finger-scrubbing-the-video-back), which must come before the cutout in the table: a fingertip on it drags the picture back. A hand that moves in its own frame (it rocks, it reaches) carries its fingertip away from a fixed `anchor`, and slides off what it holds: give `anchor` that point's track then, `[[video second, x, y], ...]` (two rows or more, their seconds rising; straight between rows, the end rows' beyond them), read at each held pose's video second, so the fingertip stays on `at` and the arm moves. Each output its own through `[fx.aspect.<output>]` |
 | `extend` | where the matte meets the clip frame's border, that border's line repeated out past the picture's edge (true); false: the cut-out ends at the clip's frame, rimmed there too |
 | `size`, `turn`, `keys` | the clip's frame height in frame heights (1.0, 0.01..10), a turn in degrees counter-clockwise about the anchor (0: the hand entering the way the file has it), and moves `[{t, turn, dx, dy, scale, ease}]` as a collage's, about the anchor, at the held pose's second |
 | `edge`, `shadow` | a cut-out is a sticker: by default it wears a [sticker sheet](#sticker-sheets-paper-live-stickers-hollows-doodles)'s die-cut rim grown round the matte (`{color, width}`: white, 16 px at 1080) and casts its drop shadow (`{color, offset, blur, alpha}`: `text`, `[0.004, 0.007]` frame heights, 6 px, 0.3). An entry's keys are laid over them (`edge = { width = 12 }` is still white); `false`: none |
@@ -5852,9 +5541,7 @@ size = 1.1
 
 `kind = "rewind"` winds the clip back as a finger scrubs a video player's bar: a paper scrub bar is slapped onto the
 picture, a cut-out fingertip presses its playhead and drags it left, and the picture runs backwards as far and as fast as
-the finger drags, in a few legible moments with hard jumps between them, not a blur of reversed cuts. `mkmmd/core/rewind.py`
-checks it, times its time map and lays the bar out (bpy-free, tested in `tests/test_fx_rewind.py`); `mkmmd/rewind.py`
-draws it.
+the finger drags, in a few legible moments with hard jumps between them, not a blur of reversed cuts. 
 
 The picture is the cut's own until the first segment of the time `map`. A segment `{t, from, to}` shows, from clip second
 `t` until the next segment starts (the last until the span's `to`), the clip's own picture at the source seconds `from`
@@ -5890,8 +5577,7 @@ bar): its `anchor` stands on the playhead's middle on every frame, so a finger p
 the anchor, tracked while the hand rocks) drags the picture. Sync its touch to `press` and bring it in before with
 `keys`; on a frame before the bar lands it meets the playhead where the bar lands. Every frame is a function of the
 files and the frame alone (`FrameFx.safe` lets a chunk of mk post's workers start anywhere); a pose is kept while it is
-held. About 0.3 to 1.5 s a 540 x 960 frame where the picture is another second's (the effects before the rewind worked
-out again there), on the CPU (`--gpu` leaves the rewind's frames to the workers).
+held. 
 
 | Key | Meaning |
 |---|---|
@@ -5944,8 +5630,7 @@ rows of its pixels are stretched back along the line from where it was for a few
 picture stays, frozen, tinted toward an ink, breaking up in blocks that are dragged along the motion of the picture
 under it (a datamosh of her alone) and wander apart, gone by its `life`, or bursting apart from a point when a
 fingertip goes through it (`touch`). A zap that `fail`s tears and comes back to the same place, `stutter.tries` times,
-the slices jerking out and back on held frames. `mkmmd/core/zap.py` checks and times it (tested in
-`tests/test_fx_zap.py`), `mkmmd/zap.py` draws it.
+the slices jerking out and back on held frames. 
 
 The new place is the sheet's own: a key of its `keys` with `ease = "step"` on the zap's time (one sticker, moved), or
 another sheet that lays her from that time on (another plate shot, another pose, another size: a seat's table, the
@@ -5967,9 +5652,7 @@ ghost carries its drag from frame to frame: `FrameFx.safe` keeps mk post's runs 
 and a frame asked alone works it out again from the zap's frame (the pictures under it worked out again too), the same
 pixels. Everything else is a function of the frame and the seed: the slices (each frame its own wobble on them, digital
 things moving on every frame), the inks, the streak's rows, the blocks' drop-outs, drifts and jitters. A large sticker
-tears as one 0.35 of the frame's height tall. On the CPU, over what its sheet costs, a 1080 x 1920 frame takes about
-30 ms more while she tears and 130 to 270 ms more while the ghost of a sticker half the frame's height breaks up (its
-blocks laid one by one); mkr-post has no zap, so a frame with one is finished on the CPU.
+tears as one 0.35 of the frame's height tall. 
 
 | Key | Meaning |
 |---|---|
@@ -6012,7 +5695,7 @@ zaps = [{ t = 25.98, fail = true }]
 
 `kind = "inset"` sets the picture, as it reached the effect, into a part of a video's frame: the cut playing on a screen in
 a recording (a window on a recorded desktop, a phone in a hand, a monitor on a desk), the recording round it. The clip
-covers the frame as footage does (`focus`, `mirror`; read by `mkmmd/footage.py`), and `into` is the screen in it, in
+covers the frame as footage does (`focus`, `mirror`; read by `footage`), and `into` is the screen in it, in
 fractions of the clip's own frame as the file has it: the same place in every output. `view` runs the frame between the
 recording as a whole (0) and the picture alone (1); keyed, it is a push into the screen or a pull back out of it. In
 between, the frame is a window on the recording between its whole frame and `into`: its size on a log scale (a view keyed
@@ -6021,11 +5704,10 @@ a zoom lens. At 1 the frame is exactly the picture that reached the effect, what
 shape than the frame's shows the picture squeezed to it, as a player stretched to its window does, and the squeeze goes
 with the view.
 
-`mkmmd/core/inset.py` checks the entry and works the window out (tested), `mkmmd/inset.py` draws it: the clip's frame, read
+The clip's frame, read
 at its own size, resampled once through the window, and the picture shrunk by area to its place and set there to the part
 of a pixel, its edge antialiased, so it neither shimmers in a small screen nor steps as the view moves. Record the take at
-the output's shape and no smaller than it: what is round the screen is enlarged as the view comes in. About 0.2 s a 1080p
-frame on the CPU (nothing at view 1); `--gpu` leaves it to it. The clip counts for the credits as a footage collage's does.
+the output's shape and no smaller than it: what is round the screen is enlarged as the view comes in. The clip counts for the credits as a footage collage's does.
 
 The effects after an inset in the table work on the whole frame, the recording with the picture in it: a key on the
 recording's flat ground, a gradient map over a `rect` of it, a mandala over its window; those before it stay in the picture
@@ -6093,8 +5775,7 @@ cells = [1, [1, 2], [2, 2], [2, 4], [4, 4]]
 #### Rainbow stacks: sprite bands, era looks, tunnels, busy clones, squash
 
 A stack grows into a video's main motif with more keys, all optional, each composing with the others, with `mirror` and with a
-figure from a `shot` of its own (`mkmmd/core/stack.py` checks them and lays the copies out in time, numpy-free and tested;
-`mkmmd/stack.py` draws them). Every figure and copy is laid by an affine map from the figure's frame within the box it covers,
+figure from a `shot` of its own. Every figure and copy is laid by an affine map from the figure's frame within the box it covers,
 the same pixels as pasting it over the whole frame: a plain stack draws exactly as it did. The colours of a band, its look and
 its sprites ride with a copy wherever it goes.
 
@@ -6104,7 +5785,7 @@ its sprites ride with a copy wherever it goes.
 | `looks` | the copies drawn in eras' media, a name or a list read as `bands` is (copy j its entry step + j - 1): `"halftone"` (60s print: Ben-Day dots of each colour's own ink on newsprint, as dense as the colour is dark, a screen 10 px at 1080 apart turned 15 degrees), `"flat"` (Peter Max: the colours smoothed into flat shapes in twelve vivid hues at three values, each shape and the rim in a thick ink line), `"vhs"` (80s tape: a camcorder's soft luma, the colour bled to the right and past the copy's edge, washed out, noise in streaks, jittered lines, scanlines), `"pixel"` (00s: blocks 12 px at 1080 in four levels a channel, there or not as each is half covered), `"chrome"` (now: iridescent liquid chrome as `kind = "chrome"` draws it, its bands drifting) or `"none"` (as its band draws it). A look works on the copy where it lands, its dots, lines and blocks sized with the copy (down to 0.3 of its size, no smaller) and fixed to it as it moves (a tape's scanlines and noise are the screen's); the copy's `edge` goes round what it draws (a pixel copy's blocks) |
 | `recede` | `true` or `{count, scale, fade, speed, snap}`: the infinite tunnel. `count` (16, 2 .. 32) copies, each `scale` (0.8, 0.3 .. 0.98) as large as the one in front about `center`, the vanishing point: a copy u places deep is `scale` ** u as large (put `center` off the figure; copies shrinking toward a point inside her hide behind her). It falls inward forever: a place deeper on each of the stack's hits (`times` or `lane`), eased over `snap` s (0.15) with a little overshoot, and `speed` places a second (0; negative rises out). A new copy comes out from behind the figure as the farthest fade out over the last `fade` (0.3) of the tunnel, so nothing jumps, and a tunnel of n bands at a steady speed comes round again every n places. Each copy keeps its band and look as it falls; with a `delay` a copy u places deep shows her u x `delay` frames behind (it ages as it falls). The plain `count`, `scale` and `step` are unused; a tunnel copy's `edge` thins with its size. Not with `peel` |
 | `delay` | frames each copy is behind the one before (the plain key), or a list: copy j's own (entry j - 1, round and round), big ones too: busy clones, each her at a moment of her own. A tunnel reads a list at its depths, between them the share of the way. `mk look` renders the frames a copy shows beside the ones asked for |
-| `hang`, `since` | `[[from, to], ...]` clip seconds in which the copies hang with the world (a `[[freeze]]`'s window: each shows the frame its delay before the window's first, so nothing settles into her while the rest stands still), and a clip second no copy reaches back past (one that would shows that frame: start a stack on a cut with `since` there and no copy is of the shot before, the copies fanning out from her as she moves) (`mkmmd.core.stack.copy_frame`) |
+| `hang`, `since` | `[[from, to], ...]` clip seconds in which the copies hang with the world (a `[[freeze]]`'s window: each shows the frame its delay before the window's first, so nothing settles into her while the rest stands still), and a clip second no copy reaches back past (one that would shows that frame: start a stack on a cut with `since` there and no copy is of the shot before, the copies fanning out from her as she moves) |
 | `peel` | `{at, t, dur, gap, scale, ease}`: busy clones leave the stack. Copy j slides from its place in the stack to its own `at` entry (`[x, y]` frame fractions where its pivot goes, her feet with `pivot = "base"`; one point or a list read round the copies), `scale` (1, or a list) times the figure's size, starting at `t` (clip seconds; default the span's start) + (j - 1) x `gap` (0.12 s) and taking `dur` s (0.45), eased `ease` (`back`, default: it overshoots and settles; `inout`, `in`, `out`, `linear`). With different `delay`s each clone is her doing something else. The pivot is found on the span's first frame |
 | `squash` | `{times or lane (min_db, every), amount, decay, attack}`: on each hit the figure and every copy are pressed down by `amount` (0.2, at most 0.8) of their height over `attack` s (0.03), then spring back up past it and settle, a damped swing whose first stretch comes 0.9 x `decay` s (0.15) after the squash, e^-0.9 as big; hits close together add up. Each is scaled about its own feet (the middle of its box's bottom edge: it stays on the ground) by h down and 1 / h across, its area kept, and a copy behind in time squashes when its moment comes: the squash runs back through the echo. On `back = "picture"` with the figure cut from the frame itself, her own place in the picture is painted over from round it (an inpaint at a quarter of the size) while she squashes, so no second her shows; a figure from a `shot` of its own never needs it |
 
@@ -6164,10 +5845,7 @@ Every copy is a sticker: with a thick white `edge` (grown round it and rounded w
 `shadow` it is cut out and laid on the page. Each ring turns its own way (every other ring the other way), steps on the hits
 (`times` or a `lane`, as a collage steps; a list of `back`, `fill` or shape `colors` is read at the step plus the copy), with a
 `bloom` jumps out on each hit and settles, and with a `grow` its copies pop in one by one; its `strength` mixes it over the
-picture, as a collage's does. `kind = "trails"` leaves rainbow after-images behind a moving figure. `mkmmd/core/mandala.py`
-checks, times and lays them out and draws the stickers' shapes as polygons (numpy, tested; the pond and café kits in
-`mkmmd/core/pondkit.py`, the sky kit in `mkmmd/core/skykit.py`), `mkmmd/mandala.py` draws them (numpy, OpenCV,
-Pillow): each copy is a tile cut once at its ring's size and laid by an affine map, its shadow cast where it lands
+picture, as a collage's does. `kind = "trails"` leaves rainbow after-images behind a moving figure. Each copy is a tile cut once at its ring's size and laid by an affine map, its shadow cast where it lands
 (about 0.15 s for a 1080p frame of 30 stickers and her copies).
 
 | Key | Meaning |
@@ -6184,8 +5862,8 @@ Pillow): each copy is a tile cut once at its ring's size and laid by an affine m
 | `objects`, `count`, `delay`, `fade` | trails: the figure (required) on `count` (6) earlier frames `delay` (2) frames apart, copy j (1 the newest) at opacity `fade` ** j (0.85), laid oldest first behind the figure, which stays over them as the frame shows it. `mk render` draws its figure on those frames, and `mk look` renders them beside the frames asked for |
 | `colors`, `spread`, `cycle`, `times`, `lane`, `snap` | trails: a ramp of colours (default a Rosé Pine rainbow: `love`, `rose`, `gold`, `foam`, `pine`, `iris`), copy j its colour `spread` x (j - 1) entries along it (1), blended between entries; the colours run out along the trail `cycle` entries a second (1), and one more on each hit (`times` or a `lane`) over `snap` s (0.12) |
 | `blend`, `tint`, `step` | trails: `over` (default: for light grounds), `screen` or `add` (light trails on a dark ground); `tint` 1 copies flat in their colour (default), less mixes in the figure's own picture; `step` `[dx, dy]` short sides (`[0, 0]`): copy j moved j x `step` further, a fan of rainbow even while she stands still. `strength` scales the copies' opacity |
-| `mask`, `still` | trails: `mask = {ground = <object patterns>}` draws the copies only where that figure is not (her: an after-image never crosses her, wherever the figure it follows flies), `{figure = ...}` only on it; the figure's layer is drawn beside the frames as a collage's (default none). `still` (short sides, default 0: every copy) leaves out a copy of a figure that has moved less than that since (its middle's), fading it in over as much again: a hover leaves no trail, a dart does. `--gpu` leaves a masked or gated trail to the CPU |
-| `sheet`, `shrink`, `train`, `spiral` | trails, instead of `objects`: the `name` of a sheet whose live sticker leaves the trail (`mkmmd/core/echoes.py`, `mkmmd/echoes.py`): its copies are the sticker as the sheet laid it on frames before (its plate's figure, its die-cut rim, placement, 2D `keys`, slap, drift), kept as the sheet lays it (`ZapFx.live_sticker`; the sheet run again on a frame out of order), each her picture washed toward its ink by `tint` (0.5: half-way; the rim goes pale in it). Put the trail before its sheet in the table: the sticker lies over it (after it, the sticker is laid back over the copies). Plain, copy j is the sticker j x `delay` frames before where it was, `(1 - shrink)` ** j as large (0). `train = {spacing, life}` drops a copy each time the sticker has travelled `spacing` (0.17) of its own height on the screen (one a frame at most), where it was then, living `life` s (0.5) at `fade` x (1 - age / life)^0.8 opacity and `1 - shrink` x age / life of its size, the newest `count` shown, inks in turn along the path (`colors` with `cycle = 0`): fast, a long train behind her; slow, two or three; still, none (its frames are followed in order: `FrameFx.safe` keeps mk post's runs from starting inside one). A sticker rising along its own length hides most of each copy behind the next: give it a third of its height (`spacing = 0.34`) and `fade = 1`, `tint = 0.6`. `spiral = {out, turn, widen, scale, near, far, spin, phase, breathe, beat, at, arrive, gather}` winds `count` copies round her middle now, a nautilus: copy j (her sticker j x `delay` frames before: the arm lags her) `out` x `widen` ** (j - 1) of her height out (0.6, 1.25), (j - 1) x `turn` degrees round from `phase` (50, 0: the first beside her, on her right), `scale` ** j her size (0.85), `near` to `far` opaque (0.8, 0.2), the arm turning `spin` degrees a second (6) and breathing `breathe` of its reach (0.06) with the beat (`beat` 0.6935 s, out on `at` 0.325), the farther copies later; copy j arrives `arrive` x (j - 1) s after the trail's `from` (0.3), popping out, and over its last `gather` s (0.5) every copy slides back along the arm into her middle, shrinking and fading. With these numbers the arm leaves a tall frame after four or five copies of a sticker a third of its height tall: the rest sweep out past its edges. No `mask`; `--gpu` leaves it to the CPU |
+| `mask`, `still` | trails: `mask = {ground = <object patterns>}` draws the copies only where that figure is not (her: an after-image never crosses her, wherever the figure it follows flies), `{figure = ...}` only on it; the figure's layer is drawn beside the frames as a collage's (default none). `still` (short sides, default 0: every copy) leaves out a copy of a figure that has moved less than that since (its middle's), fading it in over as much again: a hover leaves no trail, a dart does.  |
+| `sheet`, `shrink`, `train`, `spiral` | trails, instead of `objects`: the `name` of a sheet whose live sticker leaves the trail: its copies are the sticker as the sheet laid it on frames before (its plate's figure, its die-cut rim, placement, 2D `keys`, slap, drift), kept as the sheet lays it (`ZapFx.live_sticker`; the sheet run again on a frame out of order), each her picture washed toward its ink by `tint` (0.5: half-way; the rim goes pale in it). Put the trail before its sheet in the table: the sticker lies over it (after it, the sticker is laid back over the copies). Plain, copy j is the sticker j x `delay` frames before where it was, `(1 - shrink)` ** j as large (0). `train = {spacing, life}` drops a copy each time the sticker has travelled `spacing` (0.17) of its own height on the screen (one a frame at most), where it was then, living `life` s (0.5) at `fade` x (1 - age / life)^0.8 opacity and `1 - shrink` x age / life of its size, the newest `count` shown, inks in turn along the path (`colors` with `cycle = 0`): fast, a long train behind her; slow, two or three; still, none (its frames are followed in order: `FrameFx.safe` keeps mk post's runs from starting inside one). A sticker rising along its own length hides most of each copy behind the next: give it a third of its height (`spacing = 0.34`) and `fade = 1`, `tint = 0.6`. `spiral = {out, turn, widen, scale, near, far, spin, phase, breathe, beat, at, arrive, gather}` winds `count` copies round her middle now, a nautilus: copy j (her sticker j x `delay` frames before: the arm lags her) `out` x `widen` ** (j - 1) of her height out (0.6, 1.25), (j - 1) x `turn` degrees round from `phase` (50, 0: the first beside her, on her right), `scale` ** j her size (0.85), `near` to `far` opaque (0.8, 0.2), the arm turning `spin` degrees a second (6) and breathing `breathe` of its reach (0.06) with the beat (`beat` 0.6935 s, out on `at` 0.325), the farther copies later; copy j arrives `arrive` x (j - 1) s after the trail's `from` (0.3), popping out, and over its last `gather` s (0.5) every copy slides back along the arm into her middle, shrinking and fading. With these numbers the arm leaves a tall frame after four or five copies of a sticker a third of its height tall: the rest sweep out past its edges.  |
 
 A mandala's sprites count for `mk assets credits` and `mk export web` as a footage clip does: a slug or a tag names registry
 entries, and a file or a glob's match counts when the registry has an entry with its path; credit any other in `[credits]
@@ -6244,8 +5922,7 @@ copy popping in) and is kicked on the hits, every sprite its own way and its two
 rim. It is a function of the clip second and the `seed` (the spring runs from rest over four of its decay times before the
 frame, about 1.4 s at the defaults and at most 3 s, on a grid of 60 samples a second aligned to clip second 0), so any frame
 comes out the same in any order, in `mk look` and `mk post`.
-`mkmmd/core/eyes.py` checks the keys, places the eyes and swings the pupils (numpy, tested); `mkmmd/eyes.py` draws them;
-`mkmmd.mandala.sprite_tile(path, size, edge, face=)` and `lay(..., pupils=)` are the shared path every sprite source uses.
+
 
 | Key | Meaning |
 |---|---|
@@ -6274,9 +5951,7 @@ rings = [{ count = 8, radius = 0.24, scale = 0.13, orient = "upright", source = 
 #### Contours: bands off a figure's outline
 
 `kind = "contours"` sends a band out from a figure's outline on each of its hits, a contour of her silhouette that
-travels outward as the rings of a 1967 poster do, laid behind her. `mkmmd/core/contours.py` checks and times it (each
-band's distance out and width on a frame, numpy-free but for a shiver's draw), `mkmmd/gpufx/contours.py` plans each frame
-and mkr-post draws it alone (fx/contours.rs; the CPU path refuses it): the figure layer's coverage (half covered or more:
+travels outward as the rings of a 1967 poster do, laid behind her. The figure layer's coverage (half covered or more:
 her) seeds a jump flood on the GPU, each pixel outside her lies as far from her outline as its nearest pixel of hers
 (less half a pixel), and a band `r` .. `r + w` out is painted there in its stripes from the outline out, their edges
 antialiased, the bands oldest first (a newer band lies over an older one it reaches), kept off her by her coverage: a
@@ -6310,8 +5985,7 @@ shiver = [[14.0, 0.0], [14.05, 0.003]]
 
 #### Stitch: the picture as counted cross-stitch
 
-`kind = "stitch"` draws the finished picture as counted cross-stitch on cloth. `mkmmd/core/stitch.py` checks and times it,
-`mkmmd/gpufx/stitch.py` plans each frame and mkr-post draws it alone (fx/stitch.rs; the CPU path refuses it). The frame
+`kind = "stitch"` draws the finished picture as counted cross-stitch on cloth. The frame
 is cut into square cells `cell` px (at 1080 on the short side) on the grid of the cloth's holes. What the `full` objects'
 layer covers (a third of the cell or more) is worked in full cross in the floss `colors`, the rest in half stitch (one
 leg, the cloth between: a background recedes) in the floss `half`; each cell takes the floss most of its pixels are nearest
@@ -6369,12 +6043,11 @@ wash = { level = [[37.5, 0.0], [40.4833, 0.7]], angle = 30 }
 
 `kind = "turn"` turns the picture from one look into another along its own lines: a pencil line that wakes takes the
 colour of the other look under it, then swells, everything within a growing distance of a woken line showing the
-other look, until the shapes close and the first look is gone (`mkmmd/core/turn.py` checks and times it,
-`mkmmd/gpufx/turn.py` plans each frame, mkr-post draws it: `fx/turn.rs`, `shaders/fx_turn.wgsl`; no CPU path). The span
+other look, until the shapes close and the first look is gone (`turn` checks and times it,
+`turn` plans each frame, mkr-post draws it: `fx/turn.rs`, `shaders/fx_turn.wgsl`). The span
 is drawn twice with no new kind of layer: a [[medium]] window over it draws the cut's frames in the first look (a
 `sketch`), and the turn asks `mk render` for the shot in the cut through its own camera in its OWN look, the window left
-out, beside each frame (`bare/x<i>/<frame>.png`, a bare layer with nothing hidden and `own`; drawn by mkr alone,
-Blender refuses it). So it goes on across cuts inside its span, each shot in its own camera, and every frame is worked
+out, beside each frame (`bare/x<i>/<frame>.png`, a bare layer with nothing hidden and `own`). So it goes on across cuts inside its span, each shot in its own camera, and every frame is worked
 out from its own picture and clock alone: a frame drawn by `mk look` is the frame of the video.
 
 The lines are the picture's dark, unsaturated pixels as they reach the effect (`ink`: a pixel darker than its first
@@ -6437,14 +6110,14 @@ wake = [
 multiplied by the page's `color` over the look's own `paper` colour, so the paper becomes the page and a pencil line
 stays a pencil line on it, then by faint `rule` lines every `spacing` px (at 1080 on the short side) from `top` (a share
 of the height) down and one `margin` line at `left` (a share of the width), each a little uneven in its ink along its
-length (`seed`), all `width` px (`mkmmd/core/ruled.py`, `fx/ruled.rs`; mkr-post alone). Defaults: paper `#ffffff`, color
+length (`seed`), all `width` px (`fx/ruled.rs`; mkr-post alone). Defaults: paper `#ffffff`, color
 `#f3efe4`, rule `#9fb9d8`, margin `#d8726c`, spacing 62, top 0.09, left 0.13, width 2.4. It belongs to the drawing: lay it
 first, before anything pasted on the page, and a turn after it takes it under with the paper.
 
 #### The tube: a screen in the scene at close range, and its light
 
 `kind = "tube"` makes a picture on a screen in the scene (a clip keyed into the glass, its pixels left crisp) read as a
-picture tube seen close, and lets it light what is in front of it (`mkmmd/core/tube.py`, `fx/tube.rs`; mkr-post alone).
+picture tube seen close, and lets it light what is in front of it (`fx/tube.rs`; mkr-post alone).
 On the glass (`screen`: object patterns, its layer drawn beside the frames) a faint dark line under each of its `rows`
 picture rows (`lines`, how dark; counted down the glass's height on each frame, fading out where a row is under two px);
 round the glass a soft glow of its own colours (`glow` strength, `spread` frame heights). With `light = {objects, color,
@@ -6464,8 +6137,7 @@ it and no light of its own place is left as it is.
 
 Three kinds paint the picture with a field of colour, kept behind her or on her by a `mask` (`objects`, the figure layer `mk
 render` draws, as a pixel sort's): `liquid`, a 1960s oil-and-water light show; `spiral`, op-art in 2 to 4 colours; `flood`, a
-colour blooming out from a point to fill the frame and drawing back. `mkmmd/core/fields.py` checks and times them (numpy-free),
-`mkmmd/fields.py` paints them (numpy, OpenCV). Lengths are short sides of the frame about the `center`, so every output shows
+colour blooming out from a point to fill the frame and drawing back. Lengths are short sides of the frame about the `center`, so every output shows
 the same field there, cropped to its own frame; a field is a function of the clip second and its `seed` (the noise is hashed
 from its lattice point, not drawn from a stream), so any frame comes out the same in any order, in `mk look` and `mk post`.
 Each takes about 0.1 to 0.2 s for a 1080p frame (a drift about 0.25 s).
@@ -6473,13 +6145,13 @@ Each takes about 0.1 to 0.2 s for a 1080p frame (a drift about 0.25 s).
 | Key | Meaning |
 |---|---|
 | `inks`, `light` | liquid: the inks (1 to 6 colours; default `love`, `gold`, `foam`, `iris`) and the lamp's `light` through the clear glass (`base`). Each ink is in the dish twice: clouds of dye swirled through the water (marbled, each place mostly one ink's) and oil, balls of it (metaballs: they merge and part) wandering, breathing and turning with the ink's own dish, the dishes turning alternate ways and the water's swirl (a curl-noise warp) bending everything. An ink's oil pushes the dyed water aside and shows its own dye, deeper in its middle; clear oil lets the light through. Along an oil edge runs a dark meniscus line with the light it bends lit just inside it, and each blob is lit like a drop from the top left |
-| `scale`, `speed`, `seed`, `soft` | liquid: the blobs' size (1; 0.2 .. 5, fewer balls when larger), how fast everything flows, turns and morphs (1; 0 holds it), and which light show (1). The inks are a function of the clip second: two entries with one seed are one show going on. `soft` (0 .. 1, default 0: the edge as ever) softens the oil's edge into a ramp up to 0.06 of the short side wide and fades its dark meniscus and lit rim with it, gone at 1: pools with no outline (`--gpu` leaves a soft liquid to the CPU) |
+| `scale`, `speed`, `seed`, `soft` | liquid: the blobs' size (1; 0.2 .. 5, fewer balls when larger), how fast everything flows, turns and morphs (1; 0 holds it), and which light show (1). The inks are a function of the clip second: two entries with one seed are one show going on. `soft` (0 .. 1, default 0: the edge as ever) softens the oil's edge into a ramp up to 0.06 of the short side wide and fades its dark meniscus and lit rim with it, gone at 1: pools with no outline |
 | `cells`, `bubbles` | liquid: how much of the oil shows oil cells, a foam of droplets each a lens (0.35; 0 none), and bubbles to a square of the frame's short side (6), each a lit rim with a glint, riding the first dish, growing in and shrinking away |
 | `hang` | liquid: `[[from, to], ...]` clip seconds in which the light show stands still (a hit-stop under a `[[freeze]]`: it hangs with the world) and carries on from where it hung after each, so it never jumps; two entries with one seed and the same `hang` are one show going on |
 | `times`, `lane`, `min_db`, `every`, `pulse`, `decay` | liquid (optional): on each hit the inks swell out from `center` by `pulse` (0.15) and their oil grows, the edges flaring, rising over 0.05 s and dying away as exp(-t / `decay`) (0.45 s) |
-| `blend`, `opacity` | liquid and spiral: how the field is laid on the picture, `over` (default: the field itself), `screen`, `multiply` (the scene lit through it), `soft-light` or `color` (the field's hue and chroma at the picture's own luminance: pools that tint a paper without lightening or darkening it; the CPU's), mixed in by `opacity` (1) times `strength` (and the mask) |
+| `blend`, `opacity` | liquid and spiral: how the field is laid on the picture, `over` (default: the field itself), `screen`, `multiply` (the scene lit through it), `soft-light` or `color` (the field's hue and chroma at the picture's own luminance: pools that tint a paper without lightening or darkening it), mixed in by `opacity` (1) times `strength` (and the mask) |
 | `mask`, `objects` | every colour field: `ground` paints only outside the figure's coverage (her outline as antialiased as the figure layer), `figure` only inside it (a light show projected on her); both or neither. A figure the mask keeps is left exactly as it was |
-| `key` | every colour field: `{color, tolerance, soft}`: laid only where the picture as it reached the field is that colour, whole within `tolerance` of it (0.1: RGB distance over the square root of 3, display space) and not at all past `tolerance` + `soft` (0.08), with a `mask` too where both are given: a night backdrop's paper in a cut-out look (`key = {color = "text", tolerance = 0.035, soft = 0.05}`), whatever stands in front of it keeping its own colours, where a figure layer of the backdrop (its coverage alone) would run under her. `--gpu` leaves a keyed field to the CPU |
+| `key` | every colour field: `{color, tolerance, soft}`: laid only where the picture as it reached the field is that colour, whole within `tolerance` of it (0.1: RGB distance over the square root of 3, display space) and not at all past `tolerance` + `soft` (0.08), with a `mask` too where both are given: a night backdrop's paper in a cut-out look (`key = {color = "text", tolerance = 0.035, soft = 0.05}`), whatever stands in front of it keeping its own colours, where a figure layer of the backdrop (its coverage alone) would run under her.  |
 | `center` | every colour field: `[x, y]` frame fractions (default the middle) or `{point = "<expression>"}`, a scene point projected on every frame of the span as a doodle's marks are: where the liquid's dishes turn about and its hits push from, a pattern's centre, where a flood falls |
 | `pattern`, `colors` | spiral: `spiral` (default), `rings`, `moire`, `sunburst`, `checker` or `drift`, in 2 to 4 `colors` (`["rose", "base"]`, a drift's `["base", "pine", "gold", "text"]`; pastels mix as `"gold:base:0.5"`). Every edge is antialiased, and where the stripes run finer than a pixel (a spiral's or a sunburst's middle) it shows their colours' mean |
 | `arms`, `twist` | spiral: a spiral of `arms` (5) arms of each colour, each turning `twist` (1; negative the other way) times from the centre out to half the short side; a sunburst's rays, `arms` (12) of each colour |
@@ -6487,7 +6159,7 @@ Each takes about 0.1 to 0.2 s for a 1080p frame (a drift about 0.25 s).
 | `moire`, `offset`, `angle` | moire: two interfering sets, `rings` (default) about two centres `offset` stripes apart (4) across the `center`, or `lines` crossing at `angle` degrees (6); with 2 colours a pixel in either set's stripe and not both is the second colour, with 3 or 4 each of none, one (the first or the second) and both has its own |
 | `warp`, `angle` | checker: a checkerboard turned `angle` degrees (0) and bulged out about the centre by `warp` (0.6; 0 flat), Vasarely's sphere |
 | `layout`, `motif`, `angle` | drift: a peripheral drift illusion, still op-art that seems to turn by itself. Its motifs stand on rings about the `center` (`layout = "rings"`, default; a whole number round each ring, a still hub in the middle) or in rows `size` apart through it (`"rows"`, turned `angle` degrees counter-clockwise, 0; every other row offset half a motif); `motif` `tie` (default: a rail tie, a rounded bar across its ring or row, two to a ring width along it) or `wheel` (a disc with a hub, one to a width). Each motif is the dark tone, its back side the darkest and its front side the lightest, on the light tone: darkest, dark, lightest, light the same way round every motif, the luminance steps the eye reads as motion, so each ring (row) seems to creep forward and the next one the other way. The `colors` take the four tones by their luma on every frame (the darkest is the darkest whatever the palette: Dawn's text and Moon's base, so the illusion turns the same way through a palette breath); with 3 colours the middle one is the dark tone or the light one (whichever it is nearer) and the other is mixed, with 2 both middle tones are mixed (0.3 and 0.7 of the way). Strongest in the corner of the eye, with high-contrast tones and motifs a few degrees of the view across |
-| `speed`, `step`, `times`, `lane`, `min_db`, `every` | spiral: the stripes flow `speed` stripes a second (0.5; negative the other way): a spiral or a sunburst turns, rings flow out, a moire's second set slides through the first, a checkerboard runs diagonally. On each hit (optional; a hit on the span's first frame is where it starts) it steps on `step` stripes (1: two colours trade places), eased out over 0.12 s. A drift's stripes are its motifs: it stands still (`speed` 0; a small one, 0.1 to 0.3, creeps each ring or row the way it seems to turn), steps `step` (0.25) of a motif on a hit, and at most three times a second (a hit sooner than 1/3 s after the last step is skipped: flash-safe). mkr-post leaves a drift (and a collage on a drift back) to the CPU |
+| `speed`, `step`, `times`, `lane`, `min_db`, `every` | spiral: the stripes flow `speed` stripes a second (0.5; negative the other way): a spiral or a sunburst turns, rings flow out, a moire's second set slides through the first, a checkerboard runs diagonally. On each hit (optional; a hit on the span's first frame is where it starts) it steps on `step` stripes (1: two colours trade places), eased out over 0.12 s. A drift's stripes are its motifs: it stands still (`speed` 0; a small one, 0.1 to 0.3, creeps each ring or row the way it seems to turn), steps `step` (0.25) of a motif on a hit, and at most three times a second (a hit sooner than 1/3 s after the last step is skipped: flash-safe).  |
 | `color`, `times`, `lane`, `min_db`, `every` | flood: the colour (`love`), or a list read drop by drop; a drop falls on each of `times` (clip seconds) or of a `lane`'s hits, one of them required, a later drop blooming over the one before. A time before the span counts: that drop is already on its way on the span's first frame, so a clip that loops can open full of the colour it closed on and draw it back |
 | `grow`, `hold`, `recede`, `fade` | flood: the front runs out from the centre to past the frame's farthest corner in `grow` seconds (0.8; fast, then slowing: the whole frame is the colour at `grow`), the frame stays full for `hold` (0.4), then the front draws back to the centre over `recede` (0.6) and / or the colour fades over `fade` (0); with neither it stays to the span's end |
 | `soft`, `wobble`, `seed` | flood: the front's feather, px at 1080 (24), with a paler wash running ahead of it and a darker line of ink along it, as a drop's edge dries; how blotchy and fingered the front runs and how uneven the colour lies (0.5; 0 a circle); `seed` another drop's shape (1) |
@@ -6573,9 +6245,7 @@ speed = 0.15
 #### Remaps: kaleidoscope, tunnel, melt
 
 Three kinds move the picture's pixels about instead of painting over it: `kaleido`, a kaleidoscope; `tunnel`, an infinite
-Droste tunnel falling inward; `melt`, the picture breathing, rippling, swirling, dripping or wobbling. `mkmmd/core/remap.py`
-checks and times them and works out where each pixel reads the picture (numpy), `mkmmd/remap.py` draws them (numpy, OpenCV):
-bilinear, the frame's edge mirrored where a remap reaches past it, and from a smaller copy of the picture where it shrinks it
+Droste tunnel falling inward; `melt`, the picture breathing, rippling, swirling, dripping or wobbling. Bilinear, the frame's edge mirrored where a remap reaches past it, and from a smaller copy of the picture where it shrinks it
 (no shimmer in fine detail as a tunnel falls or a kaleidoscope zooms out). Lengths are shares of the frame's short side about
 the `center` (`[x, y]` frame fractions, default the middle, or `{point = "<expression>"}`, projected on every frame of the span
 as a zoom's is), so every output shows the same remap cropped to its own frame; angles are degrees counter-clockwise on screen.
@@ -6656,12 +6326,12 @@ amount = 0.1
 
 #### Activity book and labels
 
-`kind = "activity"` makes the frame a page of a children's workbook (`mkmmd/core/activity.py` checks and times it,
-`mkmmd/activity.py` draws it): cream paper with its fibres, faint ruled lines and a red margin, the frame drawn on it
-(multiplied by the page: a [crayon sketch](#looks-silhouette-vector-and-reflection) of her on paper of the colour `key`
+`kind = "activity"` makes the frame a page of a children's workbook (`activity` checks and times it,
+`activity` draws it): cream paper with its fibres, faint ruled lines and a red margin, the frame drawn on it
+(multiplied by the page: a [crayon sketch](#looks-silhouette-and-vector) of her on paper of the colour `key`
 sits on the page as if drawn there), and exercises printed on the page that a crayon does on the hits (`times`, or a
 `lane` of the [audio] hits file, as a zoom's). Printed things (dotted lines, dots, numbers, a colour by number's lines)
-are crisp ink; what the crayon does is wax (`mkmmd/core/crayon.py`), drawn again `fps` times a second by a hand that
+are crisp ink; what the crayon does is wax, drawn again `fps` times a second by a hand that
 wobbles `boil` px.
 
 | Key | Meaning |
@@ -6686,7 +6356,7 @@ heights, 0.3), `t` when it appears (the span's start); it takes a step on each h
 | `dots` | `count` numbered dots (16) round the outline, `per` joined a step (default as many as finish in its steps), `dot` px; when the last meets the first the picture appears in the outline (`reveal`, true): its sprite, googly eyes and all, or the shape coloured in; `numbers` (true) |
 | `paint` | colour by number: a sprite cut into regions by its colours (k-means into `colors`, 5; a region's number is its colour's, 1 the commonest) or a shape into `count` wedges (6) in `colors` (a list; the palette's accents), each region's number printed in it, `per` coloured in a step in its colour (a sprite's true colours); `legend` (true) the key of swatches under it |
 
-`kind = "label"` sets tiny editorial type beside the picture (`mkmmd/core/labels.py`, `mkmmd/labels.py`): each label's
+`kind = "label"` sets tiny editorial type beside the picture: each label's
 own short text (never words of the song) typed out from its `t`, then a dotted leader drawn from it to the point it names
 and a dot set there. `labels = [{text, at, place | offset, t, align, color, size}]`: `at` is `[x, y]` of the frame or
 `{point = "<expression>"}` projected through the camera of the shot in the cut (as a doodle's marks, `point/x<i>l<j>/`),
@@ -6723,8 +6393,8 @@ labels = [{ text = "1967", at = { point = 'bone("head").head' }, offset = [0.12,
 
 #### Toy paint app
 
-`kind = "paintapp"` lays a children's paint program over the frames, "editing" the video live (`mkmmd/core/paintapp.py`
-checks, times and lays it out, `mkmmd/paintapp.py` draws it; all its art is drawn in code from the palette). Its chrome: a
+`kind = "paintapp"` lays a children's paint program over the frames, "editing" the video live (`paintapp`
+checks, times and lays it out, `paintapp` draws it; all its art is drawn in code from the palette). Its chrome: a
 border round the canvas (the picture, its edges under the border), the ink line along the canvas's edge and the shade it
 casts in, a chunky toolbar of six buttons (pencil, crayon, stamp, bucket, eraser, undo: a face over a lip, thick ink
 outlines, the tool in hand a pastel of its colour, pressed half down) and a palette strip of swatches (the colour picked
@@ -6755,10 +6425,7 @@ spreads over at least 0.1 s and an eraser takes at least 0.2. `strength` mixes e
 The frame an eraser holds is read as a film's held frame is: `mk post` keeps it as it goes through the frames, `mk look`
 renders it beside the frames asked for (with the points of the fills on it). A paint app's stamps count for `mk assets
 credits` and `mk export web` as a mandala's sprites do. A 1080p frame takes about 0.05 s, up to 0.3 s with fills and the
-confetti. `--gpu` draws a paint app that is only stamps (`ui = false`, `cursor = false`, no `bucket`, `eraser` or `undo`)
-on mkr-post, each stamp a sticker as a mandala's are ([Post](#post)); a 1080p frame with a dozen stamps is about 20 ms
-there for 60 ms on the CPU, the eyes' pupils (the wobble of each worked out per frame by the workers, as the CPU does)
-adding 80 ms to either.
+confetti. 
 
 ```toml
 [[fx]]                        # the paint app over the drop: veggies stamped on the kicks, the wall filled, undo, an eraser
@@ -6783,12 +6450,11 @@ eraser = { at = 11.14, dur = 0.4, mode = "wipe", width = 0.4 }
 
 With `grid = N` the paint app is pixel art on a grid, a canvas pixel (a cell) `N` px at 1080 on the short side
 (`max(1, floor(N * short / 1080 + 0.5))` px, its origin the frame's top left corner: the rule the `pixels` look shares),
-and all of it is drawn by mkr-post (`mk post --gpu` only: `mkmmd/gpufx/paintgrid.py` plans every shape of a frame in
-px from the palette's slots, `mkr/mkr-post/src/fx/paintapp.rs` and `shaders/fx_paintapp.wgsl` draw it). Every shape is
+and all of it is drawn by mkr-post. Every shape is
 decided once per cell, at the cell's middle: a cell is a shape's fill (flat, or one of two colours in a pattern on the
 grid), its outline (one cell of `text`), or nothing; opacity is an ordered dither of whole cells, a shadow a checker
 of `text` a cell down and right; nothing falls between the grid's lines, nothing is soft. Without `grid` the entry is
-drawn as above (on the CPU, its stamps alone on mkr-post).
+drawn as above.
 
 A frame's op: the picture drawn back into the canvas (`picture`), the bucket's fills, then five layers of shapes in
 order: the paint (stamps and a doubling's copies, the pencil's lines, the firecracker set down, the sweep, the wacky
@@ -6844,9 +6510,7 @@ eraser = { mode = "boom", at = 1.72, dur = 0.5, fuse = 0.32, center = [0.68, 0.6
 `pixels` redraws the picture as chunky pixel art of about 1990, and `screens` stamps a wall of toy televisions onto it, both
 on one grid: a canvas pixel is `grid` px at 1080 on the frame's short side (`max(1, floor(grid * short / 1080 + 0.5))` px
 of the frame), the grid's origin the frame's top-left corner, so the toy paint app's chrome drawn with the same `grid`
-lies on the same cells. `mkmmd/core/pixels.py` checks and times them, `mkmmd/gpufx/pixels.py` and `screens.py` plan each
-frame, and mkr-post draws every pixel (`fx/pixels.rs`, `fx/screens.rs`, `shaders/fx_pixels.wgsl`, `fx_screens.wgsl`). There
-is no CPU path: they need `mk post --gpu` (without it `mk post` stops before a frame, saying so).
+lies on the same cells. 
 
 Every cell is one flat colour: the colour most of its samples share (a cell's samples are its pixels, 8 x 8 of them at
 most, two of one colour within 0.06), never their mean, so flat colours stay flat and an edge is a clean stair. The
@@ -6892,9 +6556,7 @@ its place allows, up to twice that.
 Lay her from her plate with a sheet that draws no rim or shadow of its own (`edge = { width = 0 }`), the pixel look after
 it, and the paint app's chrome after that. The vector look without `cutout` gives the cleanest input: two flat tones a
 part and lines the sampling keeps. Leave the grade's `grain` and `vignette` off over such a span (`[[post.span]]`): they
-would break every flat cell. On this machine (RX 7700 XT) mkr-post draws a 1080 x 1920 frame of `pixels` (a figure, grid 4)
-in 4.5 ms of GPU (7.5 ms at grid 6, or with the shade dithered) and a sixteen-set wall in 0.7 ms; `mk post --gpu` of 360
-such frames (a sheet, the wall, the pixel look) took 5 s.
+would break every flat cell. 
 
 ```toml
 [[fx]]                        # she lands as a stamp ON the hit, on a canvas of chunky pixels
@@ -6932,10 +6594,7 @@ rect = [0.02, 0.012, 0.98, 0.8]
 
 `sleeve` prints the picture as a record sleeve printed in two inks: a cream page (`paper`, `surface`), her figure copied
 hard onto it in the `ink` (`text`), her reflection hanging under a still water line, blocks and strips of cut paper
-behind or over her, thin ruled lines. `mkmmd/core/sleeve.py` checks and times it, `mkmmd/gpufx/sleeve.py` works out each
-frame (the water line where its keys or its point put it, every piece where its keys put it on the pieces' step, the cut
-of the paper's edges), and mkr-post draws every pixel (`fx/sleeve.rs`, `shaders/fx_sleeve.wgsl`). There is no CPU path:
-`mk post` on the GPU only (with `--no-gpu` it stops before a frame, saying so), and `mk look` cannot preview it.
+behind or over her, thin ruled lines. 
 
 The figure is `objects`, the coverage `mk render` draws beside the frames (as a collage's): inside it the picture's luma
 is cut at a threshold, lights to the paper and darks to the ink, nothing between. Everything darker than `level` (0.58)
@@ -7018,9 +6677,7 @@ reflection = { line = { point = "obj('Dancer').loc" }, gap = 0.004, shift = 0.0,
 #### Dust: a floor written in with a foot
 
 `kind = "dust"` draws a rectangle of the floor under a skin of dust, in two inks, and the strokes written in it: dust
-cleared by a toe. `mkmmd/core/dust.py` checks it and works out the boards, the strokes laid by each moment, the thrown
-specks and the breaths (numpy, tested in `tests/test_dust.py`); `mkmmd/gpufx/dust.py` plans each frame and mkr-post draws
-it (`fx/dust.rs`, `shaders/fx_dust.wgsl`): there is no CPU path. The floor's four corners are scene points projected
+cleared by a toe. The floor's four corners are scene points projected
 through the camera of the shot in the cut on every frame (`x<i>c0..c3`), so every pixel is taken back to the floor and
 the dust lies on it as the camera tips; outside the rectangle, and wherever the figure (`objects`, its layer) is, the
 picture shows as it came.
@@ -7032,7 +6689,7 @@ picture shows as it came.
 - The dust: a speck in a cell of `dust.cell` m by a density (`dust.density`) that drifts over `dust.drift` m by
   `dust.vary`, specks `dust.speck` m in radius: a fine uneven speckle, not a screen.
 - `strokes`: `{t, p, rule}` lists (world metres on the floor, the clip second each point is laid, as
-  `mkmmd.core.linecaps.wake` gives them), or a project-relative JSON file of them, read into the entry when the project
+  `linecaps.wake` gives them), or a project-relative JSON file of them, read into the entry when the project
   loads. A segment shows once both its ends are laid. A stroke clears a band `band` m wide (a seventh of a cap height)
   and banks the dust along both edges as an ink line `bank` m wide that wanders a little, so letters are outline
   capitals; a `rule` is one firm ridge `ridge` m wide with a band `ridge_band` m cleared above it (+y).
@@ -7059,9 +6716,7 @@ breaths = [22.85, 23.34]
 
 #### Era looks: digicam, chrome, gradmap, invert, test card, cards
 
-The picture hopping through the eras of pop, and the motifs of a TV station. `mkmmd/core/eralook.py` checks, times and lays
-them out (numpy, tested), `mkmmd/eralook.py` draws them (numpy, OpenCV and Pillow); their randomness is seeded by `seed` and
-the entry, so `mk look` and `mk post` draw the same frames. With the `era` presets of `film` and `camcorder` ([Picture
+The picture hopping through the eras of pop, and the motifs of a TV station. With the `era` presets of `film` and `camcorder` ([Picture
 effects](#picture-effects-pixel-sort-film-camcorder-doodles-photo-booth)) every era is one key: `film` with `era = "1967"` (a
 Technicolor print), `camcorder` with `era = "1985"` (a VHS tape), `digicam` (2005) and `chrome` (now).
 
@@ -7095,8 +6750,7 @@ Technicolor print), `camcorder` with `era = "1985"` (a VHS tape), `digicam` (200
 | `count`, `size`, `life`, `spin`, `path` | cards: on each hit `count` (1) cards 0.06 s apart, each flying for `life` s (1) and tumbling `spin` turns a second (1.25) about an axis of its own; `path` `in` (from far behind the middle of the frame at the lens, growing, veering off past an edge) or `across` (from beyond one side to beyond the other at a middle distance, on a gentle arc); a card stands `size` frame heights tall (0.32) at the middle of its depths, through a lens of about 42 degrees down the frame |
 | `style`, `shadow` | cards: a 4:3 card with rounded corners and a little thickness, the colour bars of `style` (`dawn`, `true`, `both`: below) on its front, a card's back on its back, cream edges, lit from the upper left with a glint; a soft drop `shadow` (0..1, 0.3) under each; `strength` is their opacity |
 
-The colour bars are `mkmmd/core/colorbars.py` (numpy only, so a prop builder draws with it inside Blender):
-`texture(width, height, palette, style)` is a card's face, (height, width, 3) display-space RGB, row 0 its top: seven bars over
+A card's face: seven bars over
 two thirds of it, the castellation strip under them and SMPTE's foot (the -I and +Q patches, a white and the pluge), in true 75 %
 colours (`true`), in the palette's (`dawn`: its lightest neutral and its accents by luminance, brightest first, as true bars
 run) or the palette's bars over a row of the true ones (`both`); `back(width, height, palette)` a card's back (the palette's
@@ -7160,8 +6814,7 @@ count = 2
 #### Lasers
 
 `kind = "lasers"` lays a festival's lasers over the picture: fans of thin bright beams cutting through haze, sweeping and
-fanning on the hits. `mkmmd/core/lasers.py` checks and times them (numpy-free, tested), `mkmmd/lasers.py` draws them (numpy,
-OpenCV): each beam an antialiased line in its colour, fading along its length, a glow round it and the light a slow smoke
+fanning on the hits. Each beam an antialiased line in its colour, fading along its length, a glow round it and the light a slow smoke
 of haze scatters round the fans, all of it light added to the picture (or screened), its brightest channel held to 1 with its
 hue kept and what lies past that turned white, so an overexposed beam's middle runs white-hot while its edges keep their
 colour. Everything is a function of the clip second, its hits and its `seed`: any frame comes out the same in any order.
@@ -7212,8 +6865,7 @@ objects = "Rin_*"
 #### Fuses and stars
 
 `kind = "fuse"` runs an ember along threads of the scene, one leg after another, and leaves them lit: the red thread's
-fuse (a [[yarn]]'s thread, [Yarn](#yarn)), and on up a marionette's threads after it. `mkmmd/core/fuse.py` checks and
-times it (tested), `mkmmd/fuse.py` draws it. A leg is a thread: its every point is a scene point (point layers
+fuse (a [[yarn]]'s thread, [Yarn](#yarn)), and on up a marionette's threads after it. A leg is a thread: its every point is a scene point (point layers
 `x<i>f<j>p<k>`, an expression reading the poly curve's point as the scene evaluates it on the frame) projected through
 the camera of the shot in the cut on every frame of the span, so the line is the thread as the frame shows it, held on
 its poses as the thread is; the ember moves on every frame. It sets off from one end ON `t[0]` and is at the other ON
@@ -7255,8 +6907,7 @@ sheet's `objects` (with `edge.thin` so the thread is not rimmed as a rod). A fus
 | `sheet` | the `name` of the sheet whose live sticker the threads are in (a plate laid over footage): seen through its plate, laid where it lays the sticker |
 
 `kind = "star"` draws a star as a lens draws a bright point, at `center` (a frame point, or a scene point projected on
-every frame: it stays where it is in the world as the camera moves). `mkmmd/core/star.py` times it (tested),
-`mkmmd/star.py` draws it: a white-hot core (`core`, a share of its size) in a glow (`glow`, a long soft tail on it) and
+every frame: it stays where it is in the world as the camera moves). A white-hot core (`core`, a share of its size) in a glow (`glow`, a long soft tail on it) and
 four rays (diffraction spikes) tapering from the core, the lower one `long` times the others, turned `angle` degrees;
 each ray's red plane a little wider and longer and its blue narrower and shorter (`fringe`), so its edges split into
 colours. Its `size` is keyed (the side rays' length in frame heights; the rays' width, core and glow go with it, so a
@@ -7317,8 +6968,7 @@ larger and turning, gathering speed, lands on the hit, hops a little and settles
 it is in the air. Each is the photograph whole on a cream card (a mounted print, its border deeper at the foot; or a
 stereocard, both halves of a stereograph side by side under arched tops), held by two tape strips across its corners or by
 pushpins pushed in as it lands, turned a little. A print never cuts anything out of its photograph and never retouches it:
-the photograph is only resized (and toned when `tone` says); give it whole photographs, not cut-outs. `mkmmd/core/prints.py`
-checks, times and lays them out (numpy, tested), `mkmmd/prints.py` draws them (numpy, OpenCV, Pillow): each print is a tile
+the photograph is only resized (and toned when `tone` says); give it whole photographs, not cut-outs. Each print is a tile
 drawn once at its size (the card's grain and aged edges, a hairline where the photograph meets it, the tape) and laid by an
 affine map. Everything is a function of the clip second, the hits and the `seed`: any frame comes out the same in any order.
 About 0.13 s for a 1080p frame of eight prints. Print k shows photograph k of the deal on place k mod `count`, over what
@@ -7384,20 +7034,18 @@ every = 3
 `kind = "sheet"` turns the picture into a sheet of paper seen from above, a craft desk with a camera hung over it: a live
 figure sticker on it, the hollow outlines of stickers peeled off before, and doodle stickers that jump, hop and peel.
 `kind = "fling"` throws stickers from a point at the lens (or, `away`, from past the frame's edges into the point), and
-`kind = "thread"` ties a streaming thread to a sheet's live sticker. `mkmmd/core/sheet.py` checks them, lays the doodles
-out and times every motion (numpy, tested: a function of the clip second and the seed, so any frame comes out the same in
-any order; a thread's shape is `mkmmd/core/thread.py`'s); `mkmmd/sheet.py` draws them (numpy, OpenCV; a thread
-`mkmmd/thread.py`). A sheet is drawn back to front: the paper (made once per output a little larger than the frame and
+`kind = "thread"` ties a streaming thread to a sheet's live sticker. A function of the clip second and the seed, so any frame comes out the same in
+any order; a thread's shape is `thread`'s); `sheet` draws them (a thread
+`thread`). A sheet is drawn back to front: the paper (made once per output a little larger than the frame and
 carried by the desk's `drift`: everything on the sheet drifts with it), the hollows, the doodles and a slap's paper dust,
 then the live sticker over its white die-cut rim and soft shadow; while it is peeled, its sheet is rolled back by the
-peel transition's roll (`mkmmd.peel.sheet`: the same lamp, curl and shadow, so everything peeled in a video peels alike)
+peel transition's roll (the same lamp, curl and shadow, so everything peeled in a video peels alike)
 over the hollow it leaves. A hollow is part of the picture: the effects after the sheet in the table (a mosh, a pixel
 sort) drag it away with the paper. The live sticker is the figure of the cut's frame (`objects`, as a collage cuts it
 out: put the sheet first, before what moves the picture), or of a plate `shot`, set in by `at` and `height` about its
 `pivot` and moved by `keys`, exactly as a collage's ([Footage, stickers and figure
 moves](#footage-stickers-and-figure-moves)). About 0.15 s a 1080 x 1920 frame; the first frame of an output makes its
-paper (about a second). With `mk post --gpu` mkr-post draws a sheet that is its live sticker alone (`paper = false`, no
-hollows, doodles, tapes or scribbles) in about 2 ms of the card a frame ([Post](#post)).
+paper (about a second). 
 
 | Key | Meaning |
 |---|---|
@@ -7406,7 +7054,7 @@ hollows, doodles, tapes or scribbles) in about 2 ms of the card a frame ([Post](
 | `paper` | the ground: `{color, light, shade, ink, mottle, fibres, tooth, grid, spacing, scale, lamp}`: `color` (`base`) mottled toward `light` (`surface`) and `shade` (`overlay`) in soft clouds (`mottle`, 1), short curling `fibres` darker and lighter (1), a `tooth` (1: a fine relief lit from the upper left and a finer grain, which dithers the paper so it never bands), a `grid` of `ink` (`text`) `"dots"`, `"lines"` or `"squares"` `spacing` frame heights apart (0.04; default none), all `scale` times their size (1; under 1 the sheet is seen from farther), and a desk lamp's falloff, `lamp` darker in the far corner (0.025). `false`: no paper, the stickers lie on the picture as it reached the effect |
 | `drift` | the camera hanging over the desk: `{amount, speed, turn}`, three slow sines of unrelated periods, `amount` frame heights (0.006) at `speed` cycles a second (0.05) and `turn` degrees (0.3); a number is the amount; `false` holds still. Smooth to the sub-pixel: the paper is resampled, never stepped |
 | `slap` | the figure sticker slapped down, one table or a list: `{t, size, drop, squash, settle, dust}`. Held `size` times as large (1.3, lifted in a hand) until `drop` s (0.08) before `t`, it falls (an ease-in) and lands on `t`, squashes by `squash` of its height (0.15, its width growing as much: its area kept) about its middle, a few hundredths of a second later at its deepest, stretches back past rest and settles by `settle` s (0.25); `dust` paper specks (80) fly out from its outline and settle over 0.45 s. `t` may be before the span: `t = -0.035` puts frame 0 at the deepest squash. In a list the first is held large from the span's start; a later one is at rest until its `drop`, then pops up and lands on its `t`: a bounce on a beat (put the first just before the span for a sticker that only bounces) |
-| `peel` | the figure sticker peeled off: `{t, dur, corner, radius, back}`: from `t` it lifts at its `corner` (`top-left`, `top-right` (default), `bottom-left`, `bottom-right`), it rolls back over itself on a roll `radius` short sides of the frame across (0.05), its paper `back` (`surface`) up once it lies over itself, and over `dur` s (0.8: a slow pinch, then a pull into a flick, `mkmmd.core.sheet3d.hand`) leaves by the frame's far side; its hollow is left where it lay at `t`. The fold starts at the sticker's own point nearest that corner (its grip, `mkmmd.core.sheet.grip_of`: a figure's box has empty paper in its corners), so the sticker is seen to lift on `t` itself |
+| `peel` | the figure sticker peeled off: `{t, dur, corner, radius, back}`: from `t` it lifts at its `corner` (`top-left`, `top-right` (default), `bottom-left`, `bottom-right`), it rolls back over itself on a roll `radius` short sides of the frame across (0.05), its paper `back` (`surface`) up once it lies over itself, and over `dur` s (0.8: a slow pinch, then a pull into a flick, `sheet3d.hand`) leaves by the frame's far side; its hollow is left where it lay at `t`. The fold starts at the sticker's own point nearest that corner (its grip, `sheet.grip_of`: a figure's box has empty paper in its corners), so the sticker is seen to lift on `t` itself |
 | `hollows` | outlines of stickers peeled off before, a table or a list: `{t, at, height, turn, mirror, sheen, dash, peel}`: the figure's die-cut rim as it was at clip second `t` (its frame: through the shot in the cut there, or the sheet's `shot`) with nothing inside but the paper, the rim's soft shadow round it and inside it, a faint gloss where the glue was (`sheen`, 0.35) and a dashed cut line just inside (`dash`, true); set by `at` and `height` about the figure's pivot as the live sticker is (either left out: where the sticker lay at `t`), turned `turn` degrees and `mirror`ed about that point. With its own `peel` the sticker is still there and leaves in the span, so the hollow means something when it shows: `{t, dur, corner, radius, back}` as the figure's `peel`, and `color` (`muted`), `fade` `[from, to]`: a blank die cut of that shape in the flat `color`, in the sheet's rim and shadow, lies in the hollow (no doodle is laid on it), goes four fifths of the way to the paper's light over the clip seconds of `fade` (default: it keeps its colour) and is rolled off from `t` as the figure's sticker is |
 | `doodles` | stickers of the pen-drawn kits: `{count, shapes, colors, size, vary, tilt, area, clear, gap, seed, jump, hop, peel}`. `count` (10) of `shapes` (dealt shuffled: `star`, `heart`, `pick`, `note`, `sparkle`, `cloud`, `strawberry`, `moon`, `rabbit`, `carrot`; any mandala shape, such as the pond kit's `lily`, `lilypad`, `bud`, `reed`, `dragonfly` and `drop`, the café kit's `croissant`, `cup`, `sugar`, `orange` and `bean` with a `star` or the sky kit's `plane`, `bird`, `bird_up`, `cumulus`, `sun`, `kite`, `balloon`, `shooting_star` and `feather`), each in a colour dealt from `colors` (default the shape's own: a strawberry `love` or `rose`, a cloud `foam` or `iris`), `size` frame heights long (0.07), each up to `vary` larger or smaller (0.25) and turned up to `tilt` degrees (25). Their places are seeded best-candidate places inside `area` (`[x0, y0, x1, y1]` frame fractions, `[0.03, 0.03, 0.97, 0.97]`; it may reach past the frame's edges: stickers cut off by them), `gap` frame heights (0.015) clear of each other, of the figure sticker's own shape (its rim in) as it lies on the span's first frame, of the hollows and of every `clear` box (type zones; the 9:16 safe area through `area` in `[fx.aspect.9x16]`); one that finds no room is left out. Each output lays its own out, the same every time |
 | `doodles.jump` | `{t, from, dur, stagger, height, spin}`: hidden until `t`, they are thrown from `from` (`"figure"`, the sticker's middle, under it; or `[x, y]`) out to their places along an arc `height` high (0.8: seen that much larger at the top, the shadow far off), the nearest first and the farthest `stagger` s later (0.06), turning `spin` degrees (120) down to rest, and land over `dur` s (0.5) with a little hop and a squash; a fast one streaks (up to sixteen samples over a frame's shutter). `t = -0.22` has them at the top of their arcs, all round her, on frame 0 |
@@ -7424,7 +7072,7 @@ hollows, doodles, tapes or scribbles) in about 2 ms of the card a frame ([Post](
 | `end`, `lag`, `wave` | thread: where it runs out to (`[x, y]` frame fractions, `[0.5, -0.2]`: past the frame's top), how late its far part follows the tie's moves (`lag`, 0.25 s: the point u of the way out lies u of the way from where the tie was `lag` x u seconds before to the end), and the wave running out along it from the tie, `{amp, length, speed}`: `amp` frame heights (0.02; a number or `[[t, v], ...]` keys, 0 taut), `length` frame heights from crest to crest (0.32), `speed` crests a second (1.4), growing from nothing at the tie over half a wavelength |
 | `color`, `width`, `shadow` | thread: cotton in `color` (`surface`), `width` px at 1080 (2.5; drawn antialiased at twice the size, so a thread under a pixel wide still shows), over a soft `shadow` `{color, offset, blur, alpha}` (`text`, `[0.002, 0.004]` frame heights, 1.5 px, 0.3; false: none). Put the thread before its sheet in the table: tied behind her head |
 
-A hand takes a peeled sticker by its grip: a cutout's `at = {sticker = <the peel's t>}` stands its `anchor` (the pinch) there before the peel and carries it off with the sticker (`mkmmd.core.sheet.peel_grip(peel, t, grip, size)`: `{p, z, scale}`, as the peel transition's `corner`). Sync the hand's pinch to the peel's `t`.
+A hand takes a peeled sticker by its grip: a cutout's `at = {sticker = <the peel's t>}` stands its `anchor` (the pinch) there before the peel and carries it off with the sticker (`sheet.peel_grip(peel, t, grip, size)`: `{p, z, scale}`, as the peel transition's `corner`). Sync the hand's pinch to the peel's `t`.
 
 ```toml
 [[fx]]                        # frame 0: her sticker slapped down, doodles jumping out from under it, hopping on the beats
@@ -7487,8 +7135,7 @@ wave = { amp = 0.03, length = 0.36, speed = 1.5 }
 A sheet with a `clip` is a table: a café table seen from above, the clip under everything instead of paper, everything
 on it placed in the table's own coordinates (fractions of the clip's frame, sizes in its heights) and seen through a
 camera of its own, its `view`, so the same table is seen close (inside the cup) and wide (the whole cup on the table),
-every part of it drawn at the output's own size. `mkmmd/core/table.py` checks the table's keys and times its view,
-touches, rings and punches (numpy, tested); `mkmmd/table.py` draws it. A table is drawn back to front on every frame: the
+every part of it drawn at the output's own size. A table is drawn back to front on every frame: the
 clip (its luma carried into the frame through the view, shrunk by area first where it is seen small, softened by the
 grade's `soften` and where it is seen many times larger, then through the `grade`'s gradient map, or under a true-colour
 grade its own colours carried so as RGB; a grain under a code value over it; past the clip's edges it is reflected),
@@ -7527,8 +7174,8 @@ cup's wall casts a soft shadow on it, on the lamp's side.
 
 | Key | Meaning |
 |---|---|
-| `clip`, `in`, `rate`, `loop` | the table's video (a file or an asset slug, read by mkmmd.footage), its second on the span's first frame (0), its speed (1; 0 a still) and `loop` (false). It counts for the credits as a footage clip does |
-| `grade` | `{map, lumas, stretch, at, soften}`: the clip's luma (OpenCV's) through a gradient `map` of 2 to 8 colours, dark to light (`["text", "iris", "rose", "overlay", "surface"]`: Dawn's plum night), each at its luma of `lumas` (0..1, rising; below the first the first colour, above the last the last: a light day's cream table is a calm band of two creams over all the lumas its granite takes, so the speckle shows as a faint tooth), or spread evenly after a `stretch`: the luma at the `[low, high]` percentiles (1, 99) of the clip's frame at `at` (clip second; its `in`) goes to the map's ends, one stretch for the whole span (a `stretch` or `at` that no map is spread over is refused). `soften` (table heights, 0; at most 0.05) blurs the luma by a Gaussian that wide before the map: the table's speckle smoothed, its edges a little soft. Her sticker and everything laid on are never graded. A grade by warmth (any of `cool`, `warm`, `lean`, `warmth`; not with `map` or `lumas`) takes two ramps instead: the luma (Rec. 709's, stretched as above, one stretch for the whole span) through a `cool` and a `warm` ramp, each 2 to 8 colours dark to light spread evenly or `[[u, colour], ...]` at their places on the stretched luma (Dawn's by default, `mkmmd.core.table.RAMPS`: `text` `pine` `foam` pale foam `surface`, and `text` `love` `rose` pale gold `surface`), mixed per pixel by its warmth (its red less its blue, 0..1) times `warmth` (2.2) about the middle, plus `lean` (-1 .. 1, 0: a city warm above 0, cool below). A true-colour grade (any of `floor`, `saturation`, `gamma`, `gain`; none of `map`, `lumas`, `cool`, `warm`, `lean`, `warmth`, `stretch`, `at`, and no cup `map`; `soften` as above) shows the clip in its own colours, as real footage: its true read (mkmmd.footage's `frame(i, true=True)`: the clip's own planes decoded by its own matrix and range, an untagged HD clip as BT.709 as players read it, where OpenCV's read takes it for BT.601 and shifts its greens and reds) carried into the frame as RGB as the luma is, then times `gain` (1, or `[r, g, b]`), to the power 1 / `gamma` (1; above 1 lifts the darks and mids, below 1 deepens them), its `saturation` about the BT.709 luma (1; 0 grey), clipped to 0..1, and its darkest lifted onto the `floor` (`#232136`) by a toe (`mkmmd.table.toe`): the floor is added as much as a pixel is dark by its brightest plane, all of it on black (black is the floor: nothing dead black), none from `mkmmd.core.table.TOE` (1.6) times the floor's brightest plane up (0.34 for `#232136`: the low mid-tones and all over them are the clip's own), a smoothstep between (no plane of a grey runs backwards); a saturated colour whose brightest plane is over that keeps its colour whole, however dark its others. The dark of a dark clip (fields in a sunset's shadow, a meadow from above) goes toward the floor's indigo: a `gamma` over 1 or a `gain` lifts it over the toe in its own colours. Grade each clip by eye on its own view and beside the clip it is keyed against. A grade with none of these four keys is the map's or the ramps', as above |
+| `clip`, `in`, `rate`, `loop` | the table's video (a file or an asset slug, read by footage), its second on the span's first frame (0), its speed (1; 0 a still) and `loop` (false). It counts for the credits as a footage clip does |
+| `grade` | `{map, lumas, stretch, at, soften}`: the clip's luma (OpenCV's) through a gradient `map` of 2 to 8 colours, dark to light (`["text", "iris", "rose", "overlay", "surface"]`: Dawn's plum night), each at its luma of `lumas` (0..1, rising; below the first the first colour, above the last the last: a light day's cream table is a calm band of two creams over all the lumas its granite takes, so the speckle shows as a faint tooth), or spread evenly after a `stretch`: the luma at the `[low, high]` percentiles (1, 99) of the clip's frame at `at` (clip second; its `in`) goes to the map's ends, one stretch for the whole span (a `stretch` or `at` that no map is spread over is refused). `soften` (table heights, 0; at most 0.05) blurs the luma by a Gaussian that wide before the map: the table's speckle smoothed, its edges a little soft. Her sticker and everything laid on are never graded. A grade by warmth (any of `cool`, `warm`, `lean`, `warmth`; not with `map` or `lumas`) takes two ramps instead: the luma (Rec. 709's, stretched as above, one stretch for the whole span) through a `cool` and a `warm` ramp, each 2 to 8 colours dark to light spread evenly or `[[u, colour], ...]` at their places on the stretched luma (Dawn's by default, `table.RAMPS`: `text` `pine` `foam` pale foam `surface`, and `text` `love` `rose` pale gold `surface`), mixed per pixel by its warmth (its red less its blue, 0..1) times `warmth` (2.2) about the middle, plus `lean` (-1 .. 1, 0: a city warm above 0, cool below). A true-colour grade (any of `floor`, `saturation`, `gamma`, `gain`; none of `map`, `lumas`, `cool`, `warm`, `lean`, `warmth`, `stretch`, `at`, and no cup `map`; `soften` as above) shows the clip in its own colours, as real footage: its true read (footage's `frame(i, true=True)`: the clip's own planes decoded by its own matrix and range, an untagged HD clip as BT.709 as players read it, where OpenCV's read takes it for BT.601 and shifts its greens and reds) carried into the frame as RGB as the luma is, then times `gain` (1, or `[r, g, b]`), to the power 1 / `gamma` (1; above 1 lifts the darks and mids, below 1 deepens them), its `saturation` about the BT.709 luma (1; 0 grey), clipped to 0..1, and its darkest lifted onto the `floor` (`#232136`) by a toe: the floor is added as much as a pixel is dark by its brightest plane, all of it on black (black is the floor: nothing dead black), none from `table.TOE` (1.6) times the floor's brightest plane up (0.34 for `#232136`: the low mid-tones and all over them are the clip's own), a smoothstep between (no plane of a grey runs backwards); a saturated colour whose brightest plane is over that keeps its colour whole, however dark its others. The dark of a dark clip (fields in a sunset's shadow, a meadow from above) goes toward the floor's indigo: a `gamma` over 1 or a `gain` lifts it over the toe in its own colours. Grade each clip by eye on its own view and beside the clip it is keyed against. A grade with none of these four keys is the map's or the ramps', as above |
 | `view` | the camera, one key or a list `[{t, at, height, width, turn, ease}]`: `at` the table point in the frame's middle (`[0.5, 0.5]`), `height` the table heights the frame is tall (1), or `width` those it is wide at least (the frame as tall as either needs: a tall frame keeps a wide subject), `turn` degrees counter-clockwise (0); what a key leaves out is the key before's. Held before the first key and after the last; between two keys by the `ease` of the one arrived at, `inout` (default), `in`, `out`, `linear` or `step` (held until its second, then there on it: a crash back in stepped jumps). It moves as a zoom lens with a shift: the zoom (frame px per table px) and the turn go straight by the ease and the middle of the closer view slides straight across the frame, so a push in carries its target to the middle as it closes |
 | `cup` | `{center, radius, line, map, lumas}`: the coffee's surface, an ellipse of the table (`radius` table heights, one or `[across, down]`; measure it on a frame of the clip), what floats on it is cut by its rim; `map` and `lumas`, the coffee's own gradient map inside the rim (placed as the grade's: its `lumas`, else spread over the grade's stretch), for a coffee whose lumas overlap the table's (a milky coffee as dark as the cup's shadow on a light table); `line` `{color, width, alpha}`, a line of light along the rim at the output's size (`surface`, 2 px at 1080, 0.55; false: none) |
 | `inside` | `{point, at, metre, shadow}`: the cut's own frame in the cup (above): its world `point` (an `mk q` expression that stays still), the table point `at` it lies on, `metre` table heights a metre at its depth; `shadow` `{color, alpha, width, offset}`, the cup wall's soft shadow on it: `color` (`text`) at `alpha` (0.35) beyond the rim's ellipse moved `offset` (table heights, `[0.008, 0.012]`: toward the clip's own shadows), fading over `width` (0.012); false: none. Needs the `cup` |
@@ -7541,7 +7188,7 @@ cup's wall casts a soft shadow on it, on the lamp's side.
 | `lift` | `[[t, v], ...]` keys over clip seconds (or a number): how far the figure is lifted off the table (0 lying on it; 1 a sticker's height: its shadow three times farther, softer and fainter), a puppet lowered onto her pad |
 | `smear` | `{from, dur, block, gain, bleed, flow, jump, ease, patch, seed}`: the table comes in as a datamosh of the picture before it ([Skies](#skies-clip-after-clip-smeared-melting): a sky's change), its ground only (what lies on it is drawn as ever, never smeared): `from` (required) names the sky or the other table whose picture on the frame before the table's span is held (a table's ground: its clip through its view and grade); it is carried along the table's own clip's motion from its first frame (or `jump`'s or `flow`'s, as a sky's), the table's ground breaking through block by block, all of it by `dur` |
 
-Each frame's view is `mkmmd.table.TableFx.table_view`, and a cutout's `at = {table = [x, y]}` rides it
+Each frame's view is `table.TableFx.table_view`, and a cutout's `at = {table = [x, y]}` rides it
 ([Cutouts](#cutouts-real-hands)): a hand at the top of the wide table, holding her threads, leaves the frame as the view
 closes in.
 
@@ -7591,9 +7238,7 @@ view = [{ t = 0.0, at = [0.5083, 0.3898], height = 0.1642 }, { t = 1.53, at = [0
 A table's figure can sit on something in its clip, a seat the clip's own camera moves (an airliner's wing seen from the
 cabin, a wire, a tower's top): `pin` carries her with the picture round that point on every frame, so she does not
 slide on her seat by a pixel, lays contact shadows on the seat under her and lays pieces of the clip in front of her
-(the wire before her shoes, the mast across her fist). `mkmmd/core/pin.py` checks it and does the maths (numpy,
-tested in `tests/test_fx_pin.py`), `mkmmd/pin.py` draws it, called by the table where it places, shades and lays her
-sticker. The figure is placed as on the span's first frame, as any table's (`at` and `height` about its pivot, or its
+(the wire before her shoes, the mast across her fist). The figure is placed as on the span's first frame, as any table's (`at` and `height` about its pivot, or its
 `track`: her plate's seat point on the table's `at`), then on every frame carried by the similarity that takes the
 seat and the picture about it from the clip frame shown on that first frame to the clip frame shown now (the frame's
 own second, its index over the clip's frame rate): she moves, grows and turns with her seat and steps with the clip's
@@ -7606,8 +7251,7 @@ it carries her.
 | `pin.shadow` | one or a list of contact shadows `{at, size, turn, alpha, color, soft, on}`: a soft ellipse on the seat, its middle at `at` (table fractions as on the span's first frame), `size` `[w, h]` table heights, turned `turn` degrees; the clip mixed toward `color` (`text`: darkened) by `alpha` (0.45; or keys `[[t, alpha], ...]`: dark from a landing on), so a seat too dark for a shadow to read on takes a light one (`foam:surface:0.5` at 0.35 lifts a dark metal ledge under her), fading from its middle out over `soft` of its radius (1); `on` an outline `[[x, y], ...]` (table fractions) that cuts it, the seat's surface (no shadow on the sky past a wing's edge). Laid under her sticker and its drop shadow, carried with the seat |
 | `pin.front` | one or a list of pieces of the clip in front of her `{outline, key, soft}`: inside `outline` (table fractions as on the span's first frame, carried with the seat) the table as it was drawn under her is laid again over her, her rim and her shadow, its edge feathered `soft` px at 1080 (1); `key` `{luma = [low, high], soft = 0.04}` takes only the pixels whose luma lies in the range (a dark wire on a light sky), so a thin thing needs no tight outline and the sky round it never covers her |
 
-A track is measured with `python -m mkmmd.pintrack CLIP --at X,Y --from S --to S --area "X,Y X,Y ..." --sheet OUT.jpg`
-(`mkmmd/pintrack.py`): the corners of the reference frame (`--ref`, default `--from`, the frame where `--at` is the seat)
+A track is measured with `mk pintrack CLIP --at X,Y --from S --to S --area "X,Y X,Y ..." --sheet OUT.jpg`: the corners of the reference frame (`--ref`, default `--from`, the frame where `--at` is the seat)
 inside the outline of the rigid thing the seat is part of are followed into every frame straight from the reference
 (pyramidal Lucas-Kanade from where the frame before put them, each checked back), a similarity is fitted to them with
 RANSAC (corners on clouds sliding past or a bird taking off are left out) and fitted again with the frame turned back
@@ -7615,7 +7259,7 @@ onto the reference, where the corners barely move; so the track does not drift, 
 zooms 13 % and turns 4 degrees it lands within a tenth of a pixel. It prints the rows as JSON with each frame's fit
 (`inliers`, `rms` in the clip's px) and lists the weak frames; `--sheet` draws the tracked point and the outline on
 crops of every few frames to look at. Give the outline the thing's edges (they carry its corners) and keep it off what
-moves behind it. The frames are read through `mkmmd.footage`, as the table reads them. A span's first frame may show
+moves behind it. The frames are read through `footage`, as the table reads them. A span's first frame may show
 the clip frame just before the table's `in` (its first frame is the one its `from` rounds to): track from a frame or two
 before `in` with `--ref` at `in`, where the seat's point was read. A figure that hangs from the seat (a fist round a
 mast) takes a `track` point on her own hand (`"bone('wrist.R', '<arm>').tail"`): the map is worked out on every frame,
@@ -7665,7 +7309,7 @@ by warmth (the stretched luma through a cool and a warm ramp mixed by each pixel
 and its own stretch measured once on its own frame: no pumping) or a true-colour grade (the clips' true read in their
 own colours, their darkest lifted onto a floor by a toe, each clip with its own `saturation`, `gamma`, `gain` and
 `floor` over the sky's), each smeared into the next on its time, melting.
-`mkmmd/core/sky.py` checks and times it (tested), `mkmmd/sky.py` draws it at the output's own size. `clips` are segments
+`clips` are segments
 in time order (in mk.toml `[[fx.clips]]` tables, each over the `[[fx]]` before it), each from its `t` until the next
 one's, the first from the sky's `from`: a clip, the clear sky (`paper`: Dawn's blue paper, pale `top` going to `bottom`
 in soft clouds of light and shade, a grain finer than a pixel; lay a soft `liquid` with `blend = "color"` after it for
@@ -7750,11 +7394,10 @@ table = "seat_wing"
 #### Keys pushed too far
 
 `kind = "key"` keys a colour out of the picture and pushes the key past clean, so what lies behind burns through in
-colour fringes and crushed steps, as a video key turned up until it breaks and its planes pushed about. `mkmmd/core/colorkey.py`
-checks it and times its tolerance, its front and its colour (tested), `mkmmd/colorkey.py` draws it per pixel: how far
+colour fringes and crushed steps, as a video key turned up until it breaks and its planes pushed about. How far
 each pixel's colour lies from the key colour, a matte for each of the red, green and blue planes at its own tolerance,
 crushed into steps, the trail of the frames before, and what shows through laid in plane by plane. What shows through
-is one of a video (`clip`, read by `mkmmd/footage.py` and credited as footage is: fitted to cover the frame, or seen
+is one of a video (`clip`, read by `footage` and credited as footage is: fitted to cover the frame, or seen
 through a `view` as a sky's clip is, and with a `grade` read and graded in true colour, [Tables](#tables-a-sheet-over-a-clip-seen-through-a-view)),
 a flat colour (`back`), the cut's own frame `delay` frames before, or the picture of a sky named by `sky` (its clips on
 their times, its views, smears and melts: [Skies](#skies-clip-after-clip-smeared-melting)); a sky a key shows is not drawn
@@ -7762,16 +7405,14 @@ by itself, only through its keys, and two keys may show two pictures in one fram
 mask, the picture mended across the figure, filled in from round it (OpenCV's Telea inpainting), as a wire is taken
 out of a shot: a thread keyed away shows what lies round it. The mend touches only the figure as the picture shows it:
 `mk render` draws the key's bare layer on its frames (`bare/<key>/`, the shot with the figure's objects hidden from
-the camera and from the shadows, as a glitch's: mkmmd.core.colorkey.bare; keys mending the same objects share it), and
+the camera and from the shadows, as a glitch's: colorkey.bare; keys mending the same objects share it), and
 the figure is seen where the cut's frame differs from it, near the figure as the cut-out look draws it (a figure layer
-is the objects' own coverage, while the look lifts each piece a few px and casts its shadow `mkmmd.core.cutout.SHADOW`'s
+is the objects' own coverage, while the look lifts each piece a few px and casts its shadow `cutout.SHADOW`'s
 offset off: the line one sees of an ink thread on ink paper is mostly that shadow), and on its layer what the keys
 before made of it (an ember on its edge, and the paper inside its layer that a key keeping the thread off left among
 what it keyed). Where something stands in front of it (a thread behind her head, behind the mic or a guitar's head)
 the two frames are the same and the mend leaves the picture exactly as it is, so a mend may take all of its layer:
-`color = "text"`, `tolerance` 1.0 on a thread's own layer. A bare frame through a vector look numbers its materials
-as its frame does (mkmmd.render.mkr.look_set), so the cut-out look cuts every other piece from the same paper and
-the two frames differ only where the hidden objects were (Blender's bare frames through a look still renumber them).
+`color = "text"`, `tolerance` 1.0 on a thread's own layer. A bare frame through a vector look numbers its materials as its frame does, so the cut-out look cuts every other piece from the same paper and the two frames differ only where the hidden objects were.
 A pixel within `tolerance` of the
 colour is keyed fully, one past `tolerance` + `soft` not at all; with `split` the red plane keys wider and the blue
 narrower (or each plane by its own offset), so the edge of the key comes apart into fringes of the picture's own
@@ -7791,7 +7432,7 @@ seconds, so "the tip is on her face on the hit" is a key `[t, 1.0]`, and keys th
 opened. Its texture: `block` reads the key as a keyer reads 4:2:0 video pushed coarse (each block's chroma, each
 pixel's luma: a chroma key comes in whole blocks) and works its front, its noise and its ember block by block; but
 in the blocks round a figure its `ground` mask keeps, as the cut-out look draws it and casts its shadow, each pixel is
-read alone (mkmmd.colorkey.own_distance): a block the figure half covers keys its other half by what that is, the key
+read alone (colorkey.own_distance): a block the figure half covers keys its other half by what that is, the key
 colour in the figure's shadow too (beside paper the key takes), right up to the figure's own outline, and a pixel
 nearer the colour of the figure's body than the key colour is the figure's (where that colour would not key) and
 never keys, its layer or not;
@@ -7809,23 +7450,7 @@ arrives on it; and a colour may be picked from the picture,
 the median of a `size` px patch (at 1080) under a point (`[x, y]` of the frame or a scene point) on the picture at
 the second `at` as it reached the key (the effects before it in the table on it: a sky another key laid in shows its
 real colours), inside the key's span: nobody knows a clip's sky colour beforehand. Everything is a function of the
-frame (a frame comes out the same in any order). A key that uses any of
-these (a front that is not a point, blocks, noise, an ember, colour keys or a pick, a sky, a mend, a clip's view or grade) is
-drawn whole by KeyFx._key_grown (mkmmd.core.colorkey.grown): about 0.4 s a 1080 x 1920 frame with blocks, an ember and
-a clip, 0.6 s without blocks, on the CPU; the rest 0.1 s, 0.25 s with a spill, a mask and a trail. `--gpu` draws both
-on mkr-post ([Post](#post)), a pass a frame of the trail more, a grown key but for what it does not draw
-(mkmmd.core.colorkey.unported: a mend, colour keys or a pick, a `view` without its `grade` or a grade without a view,
-blocks round a figure a `ground` mask keeps on the frames of a `burn` trail; and a sky mkmmd.gpufx.sky leaves to the
-CPU): its tolerance worked out block by block from its front and its noise (the
-noise's lattice drawn by the workers from its seed, resized on the GPU as cv2.resize resizes it through IPP, number for
-number), the distance read as 4:2:0 video, the mattes, and the ember on the blocks (their means summed as numpy sums
-them, the chamfer distance to the hole, its share round each block, the glow), what shows through a sky's picture or a
-clip seen through its view as the sky draws them ([Skies](#skies-clip-after-clip-smeared-melting)). Blocks round a
-figure a `ground` mask keeps (in a space other than luma) are read pixel by pixel there on the GPU too (key_round,
-own_distance: the figure's drawn region and body, the paper within its shadow's reach), each pixel's nearest body
-pixel found by an exact Euclidean nearest-seed transform (its column's nearest, then the row's least squared
-distance), where the CPU takes OpenCV's labelled chamfer distance: by her outline a pixel may take another body
-pixel's colour, or fall inside or outside the guard, than on the CPU.
+frame (a frame comes out the same in any order). 
 
 **Drifting planes.** A key with a `drift` does not open from a ring, a line or a wedge: its three planes come apart.
 Each of red, green and blue of the keyed picture (the whole lay: its mattes, the trail, what shows through, the spill,
@@ -7836,7 +7461,7 @@ off the others' and what shows through arrives as three coloured ghosts that do 
 itself, and a figure's ink, once the ground round it keys, stands as three ghosts in the colours the other two planes
 leave (cyan, magenta, yellow), sliding apart along the ways and trailing with the `burn`. The distance is keyed over
 clip seconds and scaled by a level: a per-frame `curve` of the project (a JSON list of one number a clip frame, frame
-k at k / fps s, at a dotted `path` in a `file` the project reads when it is loaded, mkmmd.core.colorkey.inline;
+k at k / fps s, at a dotted `path` in a `file` the project reads when it is loaded, colorkey.inline;
 smoothed by a Gaussian of `smooth` s; 1 without one) plus `step` for each of the clip seconds `steps` passed, so the
 planes breathe with the record's force and step further apart on the accents. With everything keyed (a `tolerance`
 past every distance) and the distance keyed down to 0, the frame is what shows through exactly: the planes snap back
@@ -7844,8 +7469,7 @@ into register. `plate = "<shot>"` shows another shot of the project through the 
 its plate as mk render draws it beside the frames (`plate/<shot>/`, [Transitions and inserts](#transitions-and-inserts)),
 or the cut's own frame where it is the shot in the cut (a key over a shot's first frames showing that shot itself is
 the plain picture with its planes apart; with a tolerance under 0 nothing keys and the key only drifts the picture as it
-reached it, the effects before it on it). Both are drawn by mkr-post alone (core.framefx.native_only: the CPU path
-refuses them; mkmmd.gpufx.key, fx_key.wgsl `drift_planes`); a drift takes no `ember` and no `mend`.
+reached it, the effects before it on it). Both are drawn by mkr-post alone (key, fx_key.wgsl `drift_planes`); a drift takes no `ember` and no `mend`.
 
 **From the outline.** With `outline = true` (and a `spread`) the front runs out from the outline of the figure
 (`objects`, its layer mk render draws beside the frames, the key's trail frames' too): mkr-post measures each pixel's
@@ -7932,15 +7556,13 @@ ember = true
 
 `kind = "shapes"` redraws the picture as flat shapes, a circle, square, triangle or diamond in each cell of a lattice,
 each in the colour of the picture under its cell: a figure comes apart into a mosaic of shapes, and with the cell
-shrinking on the hits it assembles out of them. `mkmmd/core/shapes.py` checks it, times the cell and deals the shapes
-(tested), `mkmmd/shapes.py` draws it: each pixel finds its cell in closed form and draws that cell's shape as a signed
+shrinking on the hits it assembles out of them. Each pixel finds its cell in closed form and draws that cell's shape as a signed
 distance antialiased over a pixel, a shape never past the circle its cell's shorter side holds (whatever its turn, and
 while it pops). The cells are `cell` short sides apart in offset rows (`hex`) or a square `grid`, centred on the
 frame's middle; each shape's colour is the picture averaged over about a cell at its middle, or one of `inks`. On a
 flat `back` a cell of the back's own colour draws nothing (`skip`), so a figure on a plain ground comes apart and the
 ground stays empty; over the picture (`back = "picture"`) the picture shows between the shapes. Everything is a
-function of the clip second, the hits and the `seed`: any frame comes out the same in any order. About 0.05 to 0.2 s a
-1080p frame on the CPU; `--gpu` draws it on mkr-post ([Post](#post)).
+function of the clip second, the hits and the `seed`: any frame comes out the same in any order. 
 
 | Key | Meaning |
 |---|---|
@@ -7968,11 +7590,9 @@ turn = 25
 #### Haze: mist, fog, bokeh
 
 Three kinds put air and light between the lens and the picture: a room full of haze, a diffusion filter on the lens,
-fairy lights out of focus. `mkmmd/core/haze.py` checks them and lays out a bokeh's lights (tested), `mkmmd/haze.py` draws
-them (numpy and OpenCV). Every frame is a function of the entry, its `seed` and the clip second, so any frame comes out
+fairy lights out of focus. Every frame is a function of the entry, its `seed` and the clip second, so any frame comes out
 the same in any order; lengths are short sides of the frame, so every output shows the same haze. `strength` scales the
-mist's light, the fog's thickness and the lights' level. About 0.15 s (mist), 0.05 s (fog) and 0.03 s (bokeh) a 1080p
-frame on the CPU; `--gpu` draws a mist on the GPU and leaves a fog and a bokeh to the CPU.
+mist's light, the fog's thickness and the lights' level. 
 
 - **`mist`**: a bloom. What each pixel has over `threshold` is spread round it and screened back on, so lights glow and
   whites breathe; only what is over the threshold spreads (a bright ground does not wash out: raise `threshold` until
@@ -8031,8 +7651,7 @@ diffuse = 0.4
 `kind = "mitosis"` lets a figure divide as a cell does, made cute: she sits in a soft cell of her own (a membrane round
 her outline, a little light on its upper left), and on each hit the cell is pulled long, pinches in the middle and
 comes apart into two smaller copies of her, each in its own cell, that wobble for a moment; `max` hits later there are
-2 ** max of her. `mkmmd/core/mitosis.py` checks it, paces the divisions and lays the cells out (tested), `mkmmd/mitosis.py`
-draws it: the figure cut out of the picture by its layer (`objects`, the figure layer `mk render` draws), a copy in every
+2 ** max of her. The figure cut out of the picture by its layer (`objects`, the figure layer `mk render` draws), a copy in every
 cell, and the membrane where the blurred outlines of all the copies sum past a level, so two cells still close share one
 skin and it pinches as they part. Odd divisions pull apart sideways, even ones up and down, each off true by up to
 `tilt`; daughters end `gap` of the figure's own box further apart than they are wide, each 0.68 the size of its mother;
@@ -8042,7 +7661,7 @@ closed from the ground round her (seamless on a plain ground, a blur on a busy o
 the frame. With a `shot` the figure comes from that shot's own render (a plate) and is set into the frame by `at` and
 `height`, as a collage's is: cells over a picture she is not in (a recording an [inset](#insets-the-picture-on-a-screen-in-a-recording)
 made of the frame), which is left whole under them. A function of the entry, its hits and the clip second: any frame comes
-out the same in any order. About 0.2 s a 1080p frame on the CPU; `--gpu` leaves it to it.
+out the same in any order. 
 
 | Key | Meaning |
 |---|---|
@@ -8067,10 +7686,53 @@ cytoplasm = "#FFF4F7"
 membrane = "#E84A7A"
 ```
 
+#### Formulas: an effect of your own as a file
+
+`kind = "formula"` draws an effect written as a file of the project: a colour worked out for every pixel, in WGSL. A new
+effect is such a file, not a new kind. `file` is its path (from the project's folder), `values` and `reads` what the entry
+gives it; a name the file does not take is refused with the names it does. A formula sees the picture as the entries before it left it.
+
+```wgsl
+//@ value amp = 6.0                 # with its default: a number, [x, y] (to 4 numbers) or a "#colour"
+//@ read past = "before"            # another picture and its default; without one the entry must give it; false: none
+//@ plane soft /4 from in           # a plane of its own, at a quarter of the size
+fn pixel(p: vec2<i32>, old: vec4<f32>) -> vec4<f32> { return in_(p * 4); }
+//@ blur soft 6.0                   # px at 1080 on the short side
+//@ out from in, past, soft         # the picture it leaves, last
+fn pixel(p: vec2<i32>, old: vec4<f32>) -> vec4<f32> {
+    let q = vec2<f32>(p) + amp * px * vec2<f32>(sin(t * 6.0 + f32(p.y) / 80.0), 0.0);
+    return mix(in_at(q), past(p), soft(p / 4).x * u);
+}
+```
+
+Every plane is one `fn pixel`; what stands above the first plane is shared by all of them (functions of your own). A plane or a
+picture NAME is read by `NAME(ivec2)` (its edge repeated), `NAME_at(vec2)` (between pixels), `NAME_in(vec2)` (nothing past its
+edge) and `NAME_size()`; the picture given is `in_`. Colours are the frame's own, 0 to 1, not linear light. Besides its values a
+formula has `t` (clip seconds), `u` (0 to 1 through the span), `n` and `left` (frames since its first and to its last), `w`,
+`h`, `px` (a pixel at 1080), and with `times` or a `lane` (`min_db`, `every`) `since` (seconds since the last hit, huge
+before the first) and `count` (hits so far). `strength` mixes the whole effect in.
+
+| In the entry | |
+|---|---|
+| `values` | a number, 2 to 4 numbers or a colour, as the file's default is; `[[t, value], ...]` keys over clip seconds; for 2 numbers `{ point = "<expression>" }`, a point of the scene as fractions of the frame |
+| `reads` | a clip second (the cut's frame there), `{ at }`, `{ start }` or `{ end }` (frames after the span's first frame, or after the frame that follows it; round the clip's ends as a loop), these with `play` (frames it runs on for every frame, negative: backwards); `{ back }` (frames before this one); any of them with `figure = true`: the coverage of `objects` there. In a word: `"before"`, `"after"` (the frames either side of the span), `"figure"` (the figure now). A frame is read as it reached the formula: the entries before it in the table are drawn on it (clips, stickers, other formulas), the later ones not. Or a PNG of any size, or `{ value = "at", frames = 40 }`: the last 40 frames of a value, a pixel each, the newest first |
+
+```toml
+[[fx]]                        # the last picture hangs on behind her and goes in half a second
+kind = "formula"
+file = "fx/wave.wgsl"
+from = 12.0
+to = 12.5
+objects = "Rin_*"
+values = { amp = [[12.0, 14.0], [12.5, 0.0]] }
+```
+
+Numbers that change from frame to frame belong in `values`, never in the text: each text is compiled once.
+
 #### Each output its own: aspect
 
 Any `[[fx]]` entry may give `[fx.aspect.<output>]` tables of its own keys for one output: a footage `focus`, a grid's `cells`, a
-figure's `keys`, a booth's `layout`, a `rect`. Each is checked as the entry is, merged over it (`mkmmd.core.framefx.for_output`),
+figure's `keys`, a booth's `layout`, a `rect`. Each is checked as the entry is, merged over it,
 and `mk look` and `mk post` draw every output with its own. It may not set `kind`, `from`, `to` or `objects` (every output draws
 one span of one figure), nor read frames, scene points or a figure the entry does not: the layers `mk render` draws are planned
 from the entry, so the keys that choose them (a `delay`, a `center` point, a pivot found on the figure) belong to the entry.
@@ -8082,7 +7744,7 @@ from the entry, so the keys that choose them (a `delay`, a `center` point, a piv
 geometry-nodes modifier (String to Curves, Fill Curve, Extrude Mesh for `depth`) and a palette-coloured emissive material, parented to
 the owner's root (or to the surface's `object`), so it rides a moving car and sits `lift` (2 mm) in front of the surface. Whatever
 changes over time is a key on a node input (the number, the typewriter's ramp, the emission gain), never a frame handler, so
-`mk render` needs nothing but the saved `.blend`; the fonts are packed into it. The text frame is the card's: x right (`up x normal`),
+`mk render` needs nothing but the built scene: the letters are shapes in it. The text frame is the card's: x right (`up x normal`),
 y up, z out of the surface. The stage runs after `lights` and before `keys`, so `[[key]]` can toggle a text's `hide_render` or move it.
 The same entry also makes lyric type (`lyrics`), handwriting (`ink`) and type of the picture (`screen`); the rows below say where.
 
@@ -8092,7 +7754,7 @@ The same entry also makes lyric type (`lyrics`), handwriting (`ink`) and type of
 | `on` | `"<set or prop>:<surface>"`, a card `use.surface` (center, normal, up, size); the surface name may go when the owner has just one. A list of surfaces is for `lyrics` only |
 | `mount`, `at`, `facing`, `up`, `box` | free placement instead of `on` (`facing` is then required): panel centre `at` (default `[0, 0, 0]`), the direction it `facing`, and `up` (default +Z) for its top edge, in the frame of `mount` (a set, prop or object; a camera `<shot>@<output>` carries the text with the shot; default the world). `box = [w, h]` (m) is the panel to fit and align in; without it text is placed around `at` and needs a `size`. `box` also narrows a surface's panel |
 | `text`, `value` | exactly one of them. `text` is the string (`\n`, or a list of lines, for several lines). `value = {keys = [[t, v], ...], format = "{:.0f}", interp = "BEZIER"}` is a number keyed over clip seconds, `interp` `CONSTANT`, `LINEAR` or `BEZIER`, formatted with literal text around one `{:[0][width][.decimals][f\|d]}` field (`"{:03d}"`, `"{:.1f} MPH"`; `d` takes no decimals); zero padding is for non-negative numbers |
-| `font` | asset registry slug (kind `font`) or a font file; default Blender's built-in font ([Fonts](#fonts)) |
+| `font` | asset registry slug (kind `font`) or a font file; required ([Fonts](#fonts)) |
 | `size`, `fit` | `size` is the cap height (m). `fit`, in (0, 1], is the share of the panel the ink of the widest string the text will ever show may fill (a keyed number is measured at every string it can show), also the margin text aligns in. With neither, `fit` is 0.9; with both, `size` is the largest cap height `fit` allows; `size` alone does not shrink to fit |
 | `align`, `valign` | `left` / `center` / `right` and `top` / `middle` / `bottom` (`align = "left top"` works too; default `center`, `middle`): the ink block of the widest string meets that edge of the margin, or the centre; lines align inside the block by `align` |
 | `offset` | `[u, v]` metres along the panel's right and up |
@@ -8103,7 +7765,7 @@ The same entry also makes lyric type (`lyrics`), handwriting (`ink`) and type of
 | `reveal` | `{from, to}` clip seconds, both required, `to` after `from`: typewriter, the first character appears at `from`, the last at `to`; spaces cost no time |
 | `blink`, `flicker`, `fade` | multipliers on the emission, all needing `glow` > 0. `blink = {period, duty, low, phase, from, to}`: on for `duty` of each `period` seconds, `low` otherwise (defaults 1.0, 0.5, 0.0, 0.0). `flicker = {amount, rate, dips, seed, from, to}`: every 1/`rate` s a new level, mostly near 1, with random dips up to `amount` deep (0..1) in a share `dips` of the steps (defaults 0.5, 12 Hz, 0.25, 1). Both step, only between `from` and `to` (default the whole build range; the gain is 1 outside). `fade = [[t, gain], ...]` (or `{keys, interp}`, default `LINEAR`) is a keyed ramp, e.g. a dash waking up |
 | `ghost` | `true`, a number or `{strength, text, color}`: for display fonts, the unlit segments behind the lit ones (the widest string with every letter and digit as an 8, or `text`), added as light so they stay a faint hint. `strength` is their brightness as a share of the lit segments' as displayed (default 0.10; the emission is that share to the 2.2), `color` defaults to the text's pulled halfway to the palette's `muted` |
-| `halo` | `true` or `{strength, size}`: a slight glow past the lit edges (copies of the lit shapes on three rings, additive, just behind them); `strength` the share of the lit emission it adds (default 0.3), `size` its reach in cap heights (default 0.04). EEVEE has no bloom; `mk post` halation comes on top |
+| `halo` | `true` or `{strength, size}`: a slight glow past the lit edges (copies of the lit shapes on three rings, additive, just behind them); `strength` the share of the lit emission it adds (default 0.3), `size` its reach in cap heights (default 0.04). `mk post` halation comes on top |
 | `haze` | `false`, `true` or `{distance, cap}`: aerial perspective, a mix toward the horizon colour of `1 - exp(-d / distance)` at most `cap` (defaults 450 m, 1.0; `true` is those). Text on a `highway` set fades into the road's haze like its signs (with that set's `haze`; `false` turns it off); text anywhere else has none unless given |
 | `back` | `true`: the text goes on the other side of a card surface (its normal reversed, `up` kept: a pane read from outside); with `on` only |
 | `backing` | `true` or `{color, pattern, pattern_color, pad, height, torn, dz, glow, scale, seed, slant}`: a strip of tape behind the text, the ink box plus `pad` `[x, y]` (em; default 0.55, 0.3) or a fixed `height` em, `color` (default `surface`), ends torn by `torn` x its height (default 0.1, below 0.5), `pattern` `plain` (default) / `stripe` / `dots` / `check` in `pattern_color` (default `surface`) drawn from the strip's own UV, `scale` its pitch factor (1.0), `glow` the strip's own emission (default 0.3; 1.0 in screen type, which has no lights), `dz` metres behind the text (default 0.0006), `seed` of the tearing (1), `slant` degrees its ends lean, to the right going up (default 0; -60 .. 60: with `torn = 0` a clean parallelogram, Persona's slab under a heavy italic); it moves, rotates and fades with the word |
@@ -8148,9 +7810,7 @@ halo = true
 fade = [[5.4, 0.0], [5.9, 1.0]]
 ```
 
-Blender only measures: the ink box of every string the text can show is taken from the same String to Curves node at em size 1, and
-`mkmmd/core/typeset.py` (numpy only, tested) does the rest: size and fit, alignment, number formats, the typewriter's keys and
-character count, blink and flicker keys, the surface frame. The build reports each text's cap height (`cap_mm`), ink size and whether
+The build reports each text's cap height (`cap_mm`), ink size and whether
 it fits, and logs a WARNING when a given `size` overflows its panel. Read a keyed number with `mk q
 'bpy.data.node_groups["mk_text_<name>"].nodes["Value"].outputs[0].default_value' --frames ...`.
 
@@ -8166,8 +7826,7 @@ or draws nothing for a string), a number format the node tree cannot rebuild, an
 ### Fonts
 
 `font = "<slug>"` names an entry of the [asset registry](#asset-registry) (kind `font`); a value with a path separator, `~` or a font
-extension (`.ttf` `.otf` `.ttc` `.pfb` `.pfm`) is a file, project-relative, absolute or `~/...`. Without `font` Blender's built-in font
-is used. Fonts are packed into the `.blend`, so `mk render` needs the file no more. Which fonts a project can use is local state, not
+extension (`.ttf` `.otf` `.ttc` `.pfb` `.pfm`) is a file, project-relative, absolute or `~/...`. A text without `font` is refused. Which fonts a project can use is local state, not
 a fact of this repository: it is whatever the project registered (`mk assets list --kind font`).
 
 ```sh
@@ -8175,18 +7834,12 @@ mk assets add ~/fonts/Sign-Bold.ttf --kind font --slug sign_bold --author NAME
 mk assets set sign_bold license=LICENCE credit="Sign Bold: NAME"       # read the font's terms first; mk never guesses a licence
 ```
 
-List the slug in `[credits] assets` so `mk assets credits` prints its credit. Use static fonts: Blender reads a variable font's
-default instance. `python -m mkmmd.fontinst SRC.ttf OUT.ttf wght=420 opsz=72` pins a variable font's axes into a static font (every
-other axis at its default; the family name carries the axes, so instances register side by side) and `--axes` lists them with their
-minimum, default and maximum; it needs fontTools (`pip install fonttools`). Register the output like any font. Blender measures the
-font for fit and alignment, so size and fit are exact for any font.
+List the slug in `[credits] assets` so `mk assets credits` prints its credit. A variable font takes its axes behind its name, after an `@`: `font = "fraunces@wght=640,opsz=72"` (a file too: `"fonts/Fraunces.ttf@wght=640"`); an axis left out stands at the font's default, and one the font does not have is refused with those it has. This holds wherever a font is named: `[[text]]`, craft type, and the `font` of an effect.
 
 ### Lyrics
 
 A `[[text]]` with `lyrics = {...}` is lyric type: one text per sung word, read from the timeline ([Timeline](#timeline)) and keyed so
-that every word lands on its onset. `mkmmd/core/wordtype.py` (numpy only, tested on synthetic timelines) selects the words and decides
-when each lands, arrives, spreads, weighs, leaves and where it stands; `mkmmd/blender/build/wordtype.py` reads the file and hands one
-ordinary text per word to the stage, each with a `kinetic` table of keys. The entry's other keys (`on`, `mount` / `at` / `facing` /
+that every word lands on its onset. The entry's other keys (`on`, `mount` / `at` / `facing` /
 `box`, `font`, `size` / `fit`, `color`, `glow`, `lit`, `depth`, `lift`, `offset`, `outline`, `backing`, `screen`, `negative`, ...) go to every
 word (`negative = true` with `screen` makes each a photographic negative of the picture under it: [Screen type](#screen-type), where it is refused with `backing` and `outline`); the words take their text from the timeline, so `text`, `value`, `kinetic`, `reveal` and `lyric` are errors, and so are the
 looks of a kinetic text that need a material of their own (`ghost`, `halo`, `blink`, `flicker`, `fade`). `on` may be a list of
@@ -8199,7 +7852,7 @@ The words never leave the local files: the log, the stage report, errors, object
 properties (`mk_lyric = [line, word]`) carry numbers only; the string lives in the object's String to Curves input and nowhere
 else. Lines and words are numbered from 1 as everywhere.
 
-**Timing.** A word or a line is in place when it is sung. A word lands on the Blender frame `frame0 + floor(start * fps + 0.4)`
+**Timing.** A word or a line is in place when it is sung. A word lands on the scene frame `frame0 + floor(start * fps + 0.4)`
 (`start` in clip seconds), never before the frame of `from`, and is at its place on that frame: a style that travels plays
 its travel in the frames before it (`drop`'s fall, 0.115 s; `slide`'s run in, its `dur`; `slam`'s descent, its `dur`), never
 starting before the frame of `from` or the clip's first frame (cut short there: the word is drawn where its motion has got
@@ -8267,8 +7920,7 @@ and out over `tail` s (0.15) after the note: a slow sway of position (`amount` 0
 angle (`tilt` 2.5 degrees) and a fast flutter (`flutter` 0.03 em at `flutter_rate` 9 Hz), added to the arrival. With `style = "slide"`
 and `backing` this is the cassette look ([Cassette type](#cassette-type)).
 
-**Wobble.** `wobble = {amount, sway, tilt, rate, wave, follow, attack, release, min_hold}` (`true` or `{}` is all defaults;
-`mkmmd/core/typewobble.py`): while a word is sung its letters bob on a wave that travels along it from the first letter to the last,
+**Wobble.** `wobble = {amount, sway, tilt, rate, wave, follow, attack, release, min_hold}` (`true` or `{}` is all defaults): while a word is sung its letters bob on a wave that travels along it from the first letter to the last,
 `wave` letters to a cycle (4.5) at `rate` cycles a second (2.2 Hz), each rising and falling by up to `amount` em (0.08), swaying
 sideways `sway` times that (0.35) a quarter cycle apart and turning up to `tilt` degrees (7) with the slope of the wave under it,
 about its own middle: jelly letters, not a shake. How far they go follows the voice: the smoothed level of the timeline's
@@ -8298,8 +7950,7 @@ band's side) sets each row against a margin of the panel. `stack` (`rows`, `pitc
 cycled by row, `tilt` per row): word k on row `k mod rows`, the first on top (`down`) or at the bottom (`up`). `slots` (`slots =
 [{at, box, align, tilt, size}]`, `assign`): `at = [u, v]` and `box = [w, h]` are shares of the panel (u right, v up from its centre),
 the word is fitted into its box and aligned there, `size` is a cap height in m; word k takes slot `assign[k]` (default k mod len).
-`flow`, `stack`, `slots` and `ring` need a panel (`on`, `box` or `screen`; `flow` and `stack` also work with a `size`). The words are measured in
-Blender with the node the text is drawn with; the rest is `core/wordtype.py`.
+`flow`, `stack`, `slots` and `ring` need a panel (`on`, `box` or `screen`; `flow` and `stack` also work with a `size`). 
 
 **Bleed.** `layout = {kind = "bleed", width, height, rows, align, at, yaw, pitch, persp, swing, tilt, inset}` sets huge
 words that run off the panel's edges, a motion-design reel's type (`wordtype.layout_bleed`): each word as large as makes its
@@ -8314,7 +7965,7 @@ to a `fit`) and a slot per band, so `recycle = true` makes each new word take it
 slammed in on their onsets: `font = "fira_sans_heavy"`, `lyrics = {style = "slam", recycle = true, layout = {kind =
 "bleed", rows = 2, yaw = [-26, 20, -14, 24], pitch = [10, -8, 6, -12], swing = 30}}`.
 
-**Rings.** `layout = {kind = "ring", center, radius, pitch, gap, turn, start, rings, face, even, bend}` (`mkmmd/core/typering.py`)
+**Rings.** `layout = {kind = "ring", center, radius, pitch, gap, turn, start, rings, face, even, bend}`
 sets the words round circles about a point, reading round them, the letters following the curve: `face = "out"` (default) reads
 clockwise with the tops away from the centre (type round the top of a badge), `"in"` counter-clockwise with the tops toward it
 (along its bottom); `bend = false` sets each word straight on its tangent instead. Each word takes an arc as long as its ink (with
@@ -8378,7 +8029,7 @@ whose values are all one number just sets the node):
 | `wobble` | `{amp, phase, amount, sway, tilt, wave}` (`amp` and `phase` required): every letter bobs by `amount` em x `amp` on a wave that travels along the word, `wave` letters to a cycle at the keyed `phase` (cycles), sways `sway` times that and turns up to `tilt` degrees about its own middle (`WobAmp`, `WobPhase`; `lyrics.wobble` writes them) |
 | `yaw`, `pitch`, `persp` | the word turned in depth about its pivot, `yaw` degrees its right side away and `pitch` its top away (keyed, `Yaw`, `Pitch`), seen in perspective from `persp` em in front of it (a number, default 8; nearer is stronger) and laid flat in its plane again: a 2D projective warp of the word, its strip and its outline (a `bleed` layout writes them) |
 
-They become keys on Value nodes of the text's node group, so a render needs no Python (read one with `mk q
+They become keys on Value nodes of the text's node group (read one with `mk q
 'bpy.data.node_groups["mk_text_<name>"].nodes["Pop"].outputs[0].default_value' --frames ...`). Letters stay filled shapes of the
 String to Curves instances: the drip scales and moves each character about its own top, opacity and tint travel as the attributes
 `mk_alpha` and `mk_tint` that the shared material reads (hashed alpha: a word fades without sorting against the glass), the weight is
@@ -8440,7 +8091,7 @@ layout = { kind = "ring", rings = "line", radius = 0.3, turn = [6, -9] }
 ```
 
 The stage report has one entry per `lyrics` text, `{words, lines, style, layout, skipped, first_frame, last_frame, cut_frame,
-drip_from, rewind_from, carried, punch, write, wobble}` (Blender frames; seconds for `drip_from` and `rewind_from`; `skipped`, `carried`,
+drip_from, rewind_from, carried, punch, write, wobble}` (scene frames; seconds for `drip_from` and `rewind_from`; `skipped`, `carried`,
 `punch` and `write` as `[line, word]` pairs; `wobble` how many words wobble) and, with `zones`, `blocks` (`{shot, words, style, layout,
 first_frame, last_frame}` per shot), with a ring `rings` and `ring_track` (Rings, above); and per word the usual text numbers with
 `lyric` `[line, word]`, `chars`, `kinetic_keys` and `frames` [on, off). The string itself (`widest`) is not reported.
@@ -8449,7 +8100,7 @@ first_frame, last_frame}` per shot), with a ring `rings` and `ring_track` (Rings
 
 `calls = {...}` on a `[[text]]` sets words of the entry's own, written in mk.toml, one on each hit: the shouts idol fans
 yell at a show (a MIX, "ハイ！"), a hype word, an onomatopoeia; never the song's words (those are `lyrics`). Each call is an
-ordinary text made by the lyric machinery (`mkmmd/core/calltype.py`, `mkmmd/blender/build/calltype.py`): it lands on its
+ordinary text made by the lyric machinery: it lands on its
 hit's frame in a lyric `style`, stands where `layout` puts it and leaves when the next call takes its slot (`recycle`),
 when its `hold` is over or at `to`. A call has no sung note, so the styles and keys that follow one (`type`, spreading,
 breathing) do not apply. The object of hit k (from 1) is `<name>_c<k>`; the report lists each call's string.
@@ -8477,11 +8128,10 @@ calls = { words = ["ハイ！", "オイ！"], lane = "chug", from = 4.96, to = 7
 A `[[text]]` with `screen = ...` is type of the picture, not of the scene. The text stage builds it as an ordinary text object on the
 plane z = 0 of the world, one unit per FRAME HEIGHT (1 is the height of the picture, x right and y up from its centre; a 16:9 frame is
 1.78 wide, a 9:16 one 0.56), hidden from every scene render. A frame that has any of it on screen gets a second pass from `mk render`
-and `mk look` (`Looks.render` in `mkmmd/blender/styles.py`): the type alone, as its emission shows it (lights off, black world, the
+and `mk look` (`Looks.render` in `styles`): the type alone, as its emission shows it (lights off, black world, the
 plain view transform: a palette colour is that colour), through an orthographic camera one frame height tall. The pass is kept off
 the frame, in a file of its own beside it, `<frames>/screen/<frame>.png` (straight RGBA, written first, so a frame on disk always has
-its layer); `mk post` lays it over the cut's frame AFTER the cut effects and before the grade (`mkmmd.core.screentype.composite`,
-tested without Blender), so a slash, an expanding figure or a growing bubble passes under the words and the grade covers them like the
+its layer); `mk post` lays it over the cut's frame AFTER the cut effects and before the grade, so a slash, an expanding figure or a growing bubble passes under the words and the grade covers them like the
 rest, and `mk look` does the same for the images it shows. The loop's wrap turns the frame with its words: they ride the page, and
 frame 0's lie under it ([Transitions and inserts](#transitions-and-inserts), `page`). It stays where it is put whichever camera is
 cutting, whatever stands in front of it and however the shot is lit.
@@ -8503,7 +8153,7 @@ lens far from the origin: a graphic layer has none of that. Text that belongs to
 
 `at` and `box` (frame heights from the picture's centre) win over the band; `size` (the cap height) and `offset` are in frame heights
 too, and `fit` is a share of the panel as always. Because the unit is the picture, a size, a margin or a band means the same in every
-shot; the outputs differ only in the frame's width, so `aspect.<output>` (`mkmmd.core.screentype.deep_merge` of its table over the
+shot; the outputs differ only in the frame's width, so `aspect.<output>` (`screentype.deep_merge` of its table over the
 entry's) gives each its version. An entry with `screen` or `aspect` is built once per output; with several outputs the objects are
 named `<name>@<output>` and carry `mk_aspect`, and `mk render` and `mk look` hide the other outputs' objects (screen type is left to
 the screen layer, which asks for the output it is drawing). A screen text is on screen on every frame unless `kinetic = {show = [on,
@@ -8522,7 +8172,7 @@ layer of its own, `<frames>/negative/<frame>.png` (RGBA, only its alpha is read)
 (which a frame with negative type has too, fully transparent when it has no ordinary type there), so a screen layer on disk says its
 negative one is there as well. `mk post` and `mk look` lay the ordinary layer first and invert the picture with the negative one
 last, at the same place: after the cut effects and before the grade, or after the grade with `[post] screen = "over"`
-(`mkmmd.core.screentype.composite` on the CPU, the `negate` kernel of mkr-post on the GPU; the two agree within a level, tested).
+(the two agree within a level, tested).
 Negative and ordinary type therefore live in one frame without touching each other, and negative type inverts whatever ordinary type
 it lies over too. Negative type that overlaps (two words, or the overlapping letters of one) is one coverage, `1 - (1 - a1)(1 - a2)`,
 and inverts once: a second inversion would hand the picture back and punch the type full of holes. Over a kept eye (`[post] keep`)
@@ -8531,8 +8181,7 @@ one. The key needs `screen`, and is refused (`text '<name>': negative and knocko
 reversal: out of a silhouette's figure; the two do not combine, pick one), `backing` and `outline` (a strip or ring is a plate of its
 own: it would be inverted as a block with the word cut out of it) and `blocks`; a value that is not true or false is an error too.
 Lyric entries (`lyrics = {...}` with `screen`) take it as any entry key does, one negative word each, and `lyrics.zones` can turn it
-on or off per shot (`zones = { <shot> = { negative = true } }`). `mk render` draws the negative layer in Blender and, where the bake
-holds the words, in mkr; frames with none have no file.
+on or off per shot (`zones = { <shot> = { negative = true } }`). Frames with none have no file.
 
 ```toml
 [[text]]                              # a title in a band at the bottom left, up from 2 to 5 s; 9x16 centres it
@@ -8547,16 +8196,15 @@ aspect.9x16 = { size = 0.05, screen = { side = "center" } }
 
 Limits. The words are one more layer over the whole frame: a transition or an insert never hides them (a `slash` band passes under
 them), but for the loop's wrap, whose page carries them. What belongs to a figure is the exception: a silhouette's `knockout` type
-is part of that shot's picture. `mk render --no-styles` and `mk look --no-styles` leave screen type out (it is part of the looks).
-The layer files are small (the type is mostly transparent) and a frame with nothing on screen has none. The pass is one more EEVEE
-render of a frame that has any type on it (two, with negative type: one for each layer). A stale `screen/` or `negative/` folder of an
+is part of that shot's picture. `mk look --no-styles` leaves screen type out (it is part of the looks).
+The layer files are small (the type is mostly transparent) and a frame with nothing on screen has none. A stale `screen/` or `negative/` folder of an
 earlier build stays on disk with the frames it belongs to: delete `renders/<preset>` when the type changes, as for any frame.
 
 ### Cassette type
 
 A mixtape look: lyrics hand-lettered on strips of label tape, the loud words in a tape-brand face. Nothing is special to it; each part
-is a general key of [Lyrics](#lyrics) (`mkmmd/core/tapefx.py` is the motion and the row breaks, `mkmmd/core/typezones.py` decides who
-stands in which shot, `mkmmd/core/wordtype.py` assembles them), and the example below uses them like this:
+is a general key of [Lyrics](#lyrics) (`tapefx` is the motion and the row breaks, `typezones` decides who
+stands in which shot, `wordtype` assembles them), and the example below uses them like this:
 
 - Strips: a `backing` list cycled over the words (plain paper in palette colours; `pattern = "stripe"` stripes it), ink in `base`, a
   hand-lettering font. Screen type is unlit, so the paper is its colour exactly.
@@ -8596,15 +8244,13 @@ extends = "ly"
 lyrics = { line = 3, to = 11.57 }          # the line, and where it is let go: only what differs
 ```
 
-Preview a word landing with `mk look --frames F --output 9x16` (frames are Blender frames: the report's `first_frame` and the words'
+Preview a word landing with `mk look --frames F --output 9x16` (frames are scene frames: the report's `first_frame` and the words'
 `frames`), a stretch with its motion with `mk render --preset draft --frames t=8:18.7` then `mk post --preset draft --allow-gaps`.
 
 ### Craft type
 
 Lyric lines as things made at a craft desk, each line arriving whole or in two or three chunks. A `[[text]]` with
-`screen`, `lyrics` and `craft = {kind, ...}` is not built in Blender (the text stage passes it by): `mk post` draws it
-(`mkmmd/crafttype.py`, the pictures), from `mkmmd/core/crafttype.py` (bpy-free, tested: the keys, the units and their
-timing, the layout, the motion). Each unit is drawn once at rest, at the output's size, and carried onto every frame by one
+`screen`, `lyrics` and `craft = {kind, ...}` is passed by by the text stage: `mk post` draws it. Each unit is drawn once at rest, at the output's size, and carried onto every frame by one
 affine map, so its letters keep their places relative to each other while it lands, sits and leaves. Every unit wears a soft
 drop shadow (`shadow = {color, offset, blur, alpha}`, default `text` at 0.3, offset `[0.004, 0.007]` frame heights, blur 6 px
 at 1080; `false` for none) that goes farther out and softer while the unit is in the air.
@@ -8663,10 +8309,7 @@ tall 9:16 frame two rows (`craft = { rows = 2 }`) set a line twice as large.
 a melt drags its ink with the picture; `under = "<name>"` lays it just before the `[[fx]]` of that `name` (any `[[fx]]`
 takes a `name`, unique), so the effects listed before that one act on it and that one and those after it lie over it
 (a hand that slaps the tape on over the smears); on a frame that effect is not on, the type goes where it would be in
-the chain. By default (`false`) craft type is laid over the frame effects with the screen type (one layer: the craft
-over Blender's screen type, so `[post] screen = "over"` and a kept eye treat it as screen type). With `--gpu` the under
-units are drawn into the picture mkr-post starts from and the over units into the frame's screen layer it reads; a
-frame with type under a named effect is finished on the CPU. Inside a cut effect's window, where the `[[fx]]` with their own
+the chain. By default (`false`) craft type is laid over the frame effects with the screen type (one layer: the craft over the other screen type, so `[post] screen = "over"` and a kept eye treat it as screen type). Inside a cut effect's window, where the `[[fx]]` with their own
 `under = true` are drawn on the cut's own frame before the cut effect ([Frame effects](#frame-effects)), type laid `under =
 true` goes under them there, and type laid under one of them goes in with it: both leave with the outgoing shot.
 
@@ -8709,9 +8352,7 @@ A `[[text]]` set in toy alphabet blocks: one wooden cube per letter or digit, it
 palette colours, the letter raised (or printed) on its front inside a rim, and another letter, a digit or a little picture on each of
 the other faces. The sung words are lyric type with `lyrics = {style = "blocks", ...}` (`timeline`, `line` / `lines`, `words`, `case`,
 `clean`, `from` and `to` as in [Lyrics](#lyrics); its other keys are errors); a label is `text = "..."` (`\n` or a list of strings for
-rows) with `blocks = {...}`. The look, the layout and the motion are in `blocks` (`true` is all defaults). `mkmmd/core/blocktype.py`
-(numpy only, tested on synthetic timelines) decides the blocks, what their faces show, where they stand, how big they are and how each
-moves, and makes each block's mesh; `mkmmd/blender/build/blocktype.py` builds them. A block gets no character but letters and digits:
+rows) with `blocks = {...}`. The look, the layout and the motion are in `blocks` (`true` is all defaults). A block gets no character but letters and digits:
 an apostrophe or a hyphen leaves no gap.
 
 The entry's own keys that apply: the placement (`on`, `mount`, `at`, `facing`, `up`, `box`, `back`, `lift`, `screen`, `aspect`,
@@ -8724,9 +8365,8 @@ shrink), aligned in that margin. They stand in front of the panel, their back fa
 panel, turned by `view` and scaled by the edge, so `[[key]]` can move a whole entry; under it one mesh object per block,
 `<name>_l<line>w<word>c<letter>` (a label's `<name>_c<k>`, numbered in reading order), keyed on whole frames: location, rotation
 (quaternion) and scale where it moves (LINEAR; straight runs dropped, so linear keys still give every frame exactly), its scale 0 until
-its fall begins and from the frame it is gone (CONSTANT steps): `mk render` needs no Python. Blocks with the same letter share a mesh,
-each object links its own colours (OBJECT material slots). Each glyph is read once per font off a throwaway String to Curves / Fill
-Curve object and becomes geometry, so no string is left in the .blend; the objects carry `mk_lyric = [line, word]` and `mk_block` (the
+its fall begins and from the frame it is gone (CONSTANT steps). Blocks with the same letter share a mesh,
+each object links its own colours (OBJECT material slots). Each glyph is geometry, so no string is left in the scene; the objects carry `mk_lyric = [line, word]` and `mk_block` (the
 letter's place in its word), screen type `mk_screen` and `mk_show` as any screen text. The paint shades itself from the camera's side
 (a fixed light over the viewer's left shoulder in camera space, with a gloss highlight) as emission times `glow`, so screen type, drawn
 with the lights off, still shows solid blocks; in the scene `lit` adds that share of a Principled surface the scene lights. Defaults:
@@ -8817,20 +8457,18 @@ blocks = { land = 0.5, sides = "pictures", hits = { lane = "snare", move = "jump
 ```
 
 The stage report has per entry `{style, label, blocks, words, lines, layout, rows, next, edge, view, fits, skipped, first_frame,
-last_frame, cut_frame, hits, moves, tumbles, crash, meshes, on, font, panel, object, per_word}`: Blender frames (`first_frame` the first
+last_frame, cut_frame, hits, moves, tumbles, crash, meshes, on, font, panel, object, per_word}`: scene frames (`first_frame` the first
 landing), `hits` the hits picked per move and `moves` the blocks that made them, `tumbles` `{t, blocks}`, `per_word` each word's
 `lyric`, `blocks`, `land` and `frames` [on, off); never a letter. Look at a landing with `mk look --frames F --sheet` at the words'
 `land` frames, and at a hit on its frame.
 
 ### Ink
 
-A `[[text]]` with `ink = {...}` is handwriting: the strokes of a pen, drawn on a surface, that appear exactly behind the nib with no
-Python at render time. `mkmmd/core/ink.py` (numpy only, tested) makes ONE ribbon mesh of all strokes in the surface frame (x right,
-y up, z out): per pen-down stroke a strip of quads `width` wide, `lift` above the paper, with a square cap half a width long at both
+A `[[text]]` with `ink = {...}` is handwriting: the strokes of a pen, drawn on a surface, that appear exactly behind the nib. Per pen-down stroke a strip of quads `width` wide, `lift` above the paper, with a square cap half a width long at both
 ends, bends mitred (up to two half widths: sharp turns thin out, they never spike), repeated points merged and a one-point stroke made
 a dot. Every vertex carries the time the nib is on its cross-section as the point attribute `tw`. The material (dithered alpha,
 exactly 0 or 1) shows a fragment once the ink object's clock has passed its `tw`; the clock is the object's custom property `clip_t`,
-KEYED linearly over the frames to clip seconds (no driver, no handler: `mk q 'bpy.data.objects["ink"]["clip_t"]' --frames ...`).
+KEYED linearly over the frames to clip seconds  (`mk q 'bpy.data.objects["ink"]["clip_t"]' --frames ...`).
 Attributes interpolate along every quad, so the front sits at the nib between points and between frames, and a nib that moves 3-10 mm
 per frame still leaves legible letters. Fresh ink is glossy (coat, low roughness) and 18 % deeper in colour, and dries matte over
 `dry` seconds. Like any text the object is parented to the owner's root, so it follows the page; it casts no shadow and takes `[[key]]`
@@ -8867,8 +8505,7 @@ strokes file can. The build reports `strokes`, `points`, `verts`, `faces`, the l
 
 Thin capitals drawn as single strokes of even width, widely spaced, a ruled line under every row (a record sleeve's
 lettering made one clean line), written in the wake of something that moves: a toe in dust, a hand or a ribbon's tip in
-the air. `mkmmd/core/linecaps.py` (numpy only, tested in `tests/test_linecaps.py`) is the geometry; a project script reads
-the words from the timeline (never printing them), sets the rows, times the passes and writes the strokes as data.
+the air. 
 
 - The alphabet (`GLYPHS`): A to Z on a cap height of 1, geometric, each letter one to three polylines in pen order (arcs
   sampled every 6 degrees); a letter outside it is refused with its word and place, never drawn in a fallback.
@@ -8909,94 +8546,51 @@ slots = { gold = "#f2c46d" }        # one slot overridden for this project
 ### Rendering
 
 `mk render --preset draft|preview|final` renders each output's cut to `<project>/renders/<preset>/<output>/<frame>.png`
-(`<frame>` is the Blender frame, five digits):
+(`<frame>` is the scene's frame, five digits):
 
 | Preset | Resolution | Samples | Motion blur |
 |---|---|---|---|
 | `draft` | 50 % | 16 | off |
 | `preview` | 50 % | 32 | on |
-| `final` | 100 % | 64 | on |
+| `final` | 100 % | 36, each with twice the scene's shadow rays | on |
 
-With `engine = "mkr"` the final preset's own 64 samples are drawn as 36 of twice the scene's shadow rays ([mkr](#mkr): its samples).
+`[render]` (all optional) overrides the preset: `samples`, `shutter` (the motion blur shutter, 0.35) and `fast_look` (true;
+`false` draws the vector look's passes the exact way: [Looks](#how-looks-are-drawn)). `--samples` and `--percent` override both
+for one run; `--output NAME` renders some outputs, `--frames SPEC` some frames (default the whole clip). What cannot be drawn is
+refused before anything is: the error names the shots, the frames and the reason. A disk check refuses to start when the
+frames would not fit (it keeps 1.5 GB spare).
 
-`[render]` (all optional) overrides the preset: `samples`, `shutter` (the motion blur shutter, 0.35), `engine` (`eevee`,
-`cycles`, `workbench`, `mk` or `mkr`, below; without it the scene's own: a .blend's, EEVEE Next, and mkr for a scene built
-natively, which has no Blender engine) and `fast_look` (true; `false` has mkr draw the vector look's
-passes the exact way: [mkr's looks](#mkrs-looks)). A fisheye shot ([Fisheye shots](#fisheye-shots)) needs `cycles`:
-under another engine the render stops before it starts, naming the frame and the camera. `--samples`, `--percent` and `--engine` override both for one run; `--output NAME` renders some
-outputs, `--frames SPEC` some frames (default the whole clip), `--jobs N` runs N Blender processes per output that share the frames.
-Frames are claimed with an empty file first, so a stopped render resumes; frames and layers on disk that are older than the built
-scene show the scene of an earlier build, so they are drawn again (the report's `stale` counts them; `--keep` takes them as they
-are), except the ones an mkr render can tell the rebuild left as they were (the report's `reused`). mkr draws the same picture
-from the same input, bit for bit (but for the speck the driver's colour compression leaves in a frame now and then:
-[mkr](#mkr); a check of kept frames against a render from nothing runs both with `RADV_DEBUG=nodcc`), so every frame
-it draws whole (the frame and each layer of it: none left to Blender, none in a look composed on the CPU) gets a key,
-stored in `keys.json` beside the frames: a digest of the run's settings (mkr's binary, its samples and tunables, the size,
-the shutter, the output), of the frame's own layers, of the looks mkr finishes it and its layers in itself (the cut-out
-paper: each look job but for the run's numbering of jobs and sets, its look set and its finish record, the tones, the
-cut-out's keys and the `nearer` of each rule among them), of the styles of the shots it and its layers are seen in (each
-shot's looks and their rules), of what it shows, and of the rows of the frames its shutter can reach (two either side;
-the bake's `per_frame`). What a frame shows is read thing by thing (`mkmmd/render/reuse.py`): each mesh a frame in its
-shutter's reach shows (the bake's `shown` flags), with its record, its arrays, its materials (node trees, animated values,
-Workbench records) and its rows (matrix, shape keys, the by-frame geometry it has on that frame); each armature that
-bends one of them, with its bones' rows; each camera the frame and its layers are seen through, with its rows. What
-belongs to no one thing is every frame's: the world, the lights, node groups, the images by their bytes, the render's and
-the view's settings, the cut, the type on screen, the names and order of every mesh, camera and material, and any byte
-of `bake.bin` or `lit.bin` no record reads. A record's offset into those files counts as the bytes it points at (each
-record's length rule: attributes by vertices, components and type, triangles, matrices, a light's values, an animated
-socket's, the bend tables), wherever the build put them, so a rebuild that rewrote one character's arrays and moved
-everyone else's keeps the frames that do not show her. Left out as what no picture reads: the self-check's measurements,
-the site viewer's records (`nodes`, `shown`, `morphs`, `by_frame`, `scene.glb`) and mmd_tools' bind node names
-(numbered in the order they come: a build names them after a hash). A frame whose key is what it was stays, however old
-its file. So a rebuild after a change draws what the change reaches: a character's frames from where her motion changes
-to where she leaves the cut (her hair and skirt carry the change on), the frames that show a mesh, a material or a
-by-frame geometry that changed, the whole of a shot whose camera was moved (a camera's clip range follows what its shot
-shows), and every frame after a change to the world, a light, the cut or the type on screen. A change to a shot's look
-draws that shot's frames (and the layers seen through it) and no others; on the bench, a cut-out video of 2741 frames,
-a rebuild that changed nothing keeps every frame, and a pose nudged on five frames draws those and the two either side
-(9 of 41: the same bytes as a render from nothing), with the fast look as without. The report's `by_shot` says, a line a
-shot, how many frames were kept and drawn and, for those drawn, what of their key changed (`statics of mesh:NAME`,
-`rows`, `styles of SHOT`, `layers`, `settings`, `statics: bake.json`...; `new` where none was stored). A mesh counts on
-every frame that shows it, in view or not: no test of where she stands can do it soundly: a shadow ray's steps read the
-light's map in directions far wider than the way to the light, and every step's caster, near or far, takes part in
-deciding whether a later step is a hit, so a caster counts wherever it is the nearest on a texel a step reads, out of
-view and past the light's reach included (measured: a character moved 35 m from the other scene's lights, past their
-reach and out of view, changed 32 pixels of that scene's frame by one level, through those lights' maps). When no frame
-can be kept the report's `stale` says what changed for all of them (`every_frame_because`: `bake.json`, `bake.bin` or
-`lit.bin` for bytes no record reads, a view table, `images`, or `settings`). It all rests on a build that gives the same
-bake for the same scene, which a builder has to
-see to: bmesh hands over the faces and the edges that `create_uvsphere` and `extrude_face_region` make in an order that
-differs from run to run (the edges in a direction that does too), an exact Boolean its faces, and a bevel after them
-then gives another mesh each time. A builder that calls the first puts them in the order of their vertices after it
-(`mkmmd.blender.library.mesh.steady_order`: the sort moves the faces, so one held from before names another afterwards),
-as a shell baked into a plain mesh does after its Boolean (`shell.bake`); the tech props' `pocket` pushes its region in by
-hand instead of the second. So built, the library's 74 props in one scene, 1 105 meshes, are the same three times over
-(before, a cassette player's body differed every time and a car's every other time). A `lit.bin` named there after a
-build that changed nothing is a builder that is not steady: its scene's frames are all drawn again, never kept wrongly.
-A frame drawn by a render that was stopped has no key and is drawn again after
-the next build. Delete `keys.json` (or the frames) to have all of them drawn again. A disk check refuses to start when the
-frames would not fit
-(it keeps 1.5 GB spare). Shots with a render-time look ([Shots](#looks-silhouette-and-reflection): silhouette, reflection) are finished
-flat frames on disk, composed inside the render job; `--no-styles` renders them as lit, and leaves out the cut effects and the screen type too (they are part of the looks). `[[transition]]` and `[[insert]]`
-([Shots](#transitions-and-inserts)) add the layers they need next to the frames (`plate/`, `matte/`, `back/`, `point/`; `--no-transitions`
-leaves them out). Screen type ([Text](#screen-type)) is `screen/<frame>.png`, straight RGBA, for the frames that have any (with
-`negative = true` type also `negative/<frame>.png`, whose alpha is the coverage that inverts the picture, written before it). With
-`[post] keep` ([Post](#post)) each frame gets `keep/<frame>.png` too, the mask of where the kept materials are seen, drawn before
-the frame (a frame already on disk without one gets it).
+`--post` makes each output's video in the same process while it draws, with no picture kept on the disk; the frames in
+`renders/` stay as they are ([In one process](#in-one-process)).
+
+**What is drawn again.** The same picture comes from the same input, bit for bit, so every frame has a key, kept in
+`keys.json` beside the frames: a digest of the run's settings, of what the frame shows (each mesh with its materials and its
+rows over the frames its shutter reaches, each armature that bends one, each camera), of its layers and of the looks it is seen
+in, and of what is every frame's (world, lights, view, the cut, type on screen). A frame whose key is what it was stays,
+however old its file. So a stopped render resumes, and a rebuild draws what the change reaches: a character's frames from where
+her motion changes, the whole of a shot whose camera moved, a shot whose look changed, and every frame after a change to the
+world, a light or the cut. A mesh counts on every frame that shows it, in view or not, since it may cast a shadow into it.
+The report's `by_shot` says, a line a shot, how many frames were kept and drawn and why; `stale` what changed for all of them.
+`--keep` takes the frames on disk as they are. Delete `keys.json` to have all of them drawn again.
+
+`[[transition]]`, `[[insert]]`, `[[glitch]]` and `[[fx]]` ([Shots](#transitions-and-inserts)) add the layers they need next to
+the frames (`plate/`, `matte/`, `back/`, `figure/`, `bare/`, `point/`; `--no-transitions` leaves them out). Screen type
+([Text](#screen-type)) is `screen/<frame>.png`, straight RGBA, for the frames that have any (with `negative = true` type also
+`negative/<frame>.png`, whose alpha is the coverage that inverts the picture). With `[post] keep` ([Post](#post)) each frame gets
+`keep/<frame>.png`, the mask of where the kept materials are seen.
 
 #### The round
 
-`mk round [--project P] [--preset final] [--output NAME] [--expect SHOT[,SHOT...]] [--no-build] [--no-post] [--strict] [--accept]`
-(`mkmmd/cli/round.py`) is a round of a video as one command, so that a fix that moves the picture somewhere nobody looks
+`mk round [--project P] [--preset final] [--output NAME] [--expect SHOT[,SHOT...]] [--no-build] [--no-post] [--strict] [--accept]` is a round of a video as one command, so that a fix that moves the picture somewhere nobody looks
 is seen before the inspector's eyes are spent: it does not judge whether a look reads right, it makes sure the eyes look
 at the frames that moved and that nothing moves unseen. In order, each step in its own process, its seconds in the report:
 
 1. `mk build` as it is (nothing, a look, a camera, one member, whole). `--no-build`: the round on what is built (the
    report says so).
-2. `mk render --engine mkr --no-blender` of the output's whole clip: its frames whose keys did not change stay, the others
+2. `mk render` of the output's whole clip: its frames whose keys did not change stay, the others
    are drawn; the report's `render.by_shot` (kept, drawn, why).
 3. The diff against the baseline, `renders/<preset>/<output>.accepted/`: the frames of the last accepted round (no
-   baseline: the diff is skipped and said so). Keys first (`mkmmd/render/rounddiff.py`): a frame whose key is the
+   baseline: the diff is skipped and said so). Keys first: a frame whose key is the
    baseline's is the same picture, its layers too, and none of its files is opened; when every key agrees the folders are
    not even walked. The files of the other frames (the frame and its layers below the folder) are compared by one native
    process, `mkr diff` (`mkr/mkr/src/diff.rs`, on rayon's pool): the same bytes are the same file; a PNG that differs is
@@ -9018,12 +8612,7 @@ at the frames that moved and that nothing moves unseen. In order, each step in i
    under its own heading with both values (a round that can never pass is one nobody runs; the trade it stands for is
    in plain sight in every packet). `--strict` fails on any failing check; with no baseline (or one accepted without
    checks) every failing check fails the round.
-5. On a pass: `mk post --preset PRESET --gpu --output NAME` (not with `--no-post`), then the packet
-   `out/round/<stamp>/`: `report.json` (the whole report), `report.md` (the steps' seconds; by shot: kept, drawn, what
-   changed against the baseline, frames, pixels, where; the checks' lines) and `sheets/<shot>__<layer>.png`, for each
-   changed shot and layer a before|after sheet of its four most changed frames, each side labelled with its frame,
-   cropped to the union of their changed boxes (padded by a twentieth of the frame) and scaled by a whole step up to
-   3x, or down to fit. The sheets are drawn by `mkr diff --sheets` over those frames alone. A failed round posts nothing
+5. The sheets are drawn by `mkr diff --sheets` over those frames alone. A failed round posts nothing
    and makes no packet: its JSON names what failed (`failed`: `unexpected shots ...`, `checks`, or the step that broke).
 
 `mk round --accept` makes the frames as they stand the baseline: a reflink copy of the frames folder (`cp -a
@@ -9035,652 +8624,66 @@ two candidates' frames: their keys agree on 1384 frames, the 31 063 files of the
 bytes, 1 149 decoded) in 7 s, where a byte compare of every file took 31 s; the frames and plate runs it finds are the
 byte compare's exactly.
 
-#### mk's own renderer
+#### The renderer
 
-`engine = "mk"` draws the vector look ([Looks](#looks-silhouette-and-reflection)) without Blender: headless Chromium
-(`chromium` on the PATH, or `$MK_CHROMIUM`; it reports the GPU it ran on, and SwiftShader means none was found) draws the
-passes the look is composed from on the GPU, from the scene's bake (the bake stage of [Building](#building): `mk build`
-bakes it, `mk build --bake` again after the .blend was saved by hand), and worker processes finish them with the same
-`compose_vector` and rings as Blender's frames, while the page draws the next (`mkmmd/render`, the page in
-`mkmmd/site/web/js/render/`). The passes follow Workbench's own rules, read from its shaders: the material ids without
-antialiasing (a material under half opaque only hides what is behind it; of two surfaces at one depth the one drawn first
-stays) and the depth of the same draw; the studio light of the scene's shading on white, times Workbench's shadow factor,
-and nothing inside the stencil shadow volumes the look's `light` casts, extruded from every mesh's outline; the texture
-colour where a tone is drawn or cel (a material without an image: its viewport colour, as Workbench draws it); Workbench's
-16 jittered samples, spread with its Blackman-Harris filter and summed in log2, on the light and texture passes. A sketch
-boils on the clip second of each frame, as Blender's does.
+The crate `mkr` (wgpu on Vulkan) draws the lit frames from the bake, shaded as Blender's EEVEE Next shades them. Per frame: the
+scene posed (with motion blur on the shutter's middle, open and close), then the shadow maps of the lights that cast shadows (a
+cube of faces round each light, five for area and spot lights, four orthographic maps for a sun; finer windows laid over the
+receivers that ask for more). Then per sample, the camera jittered by the film filter: a depth prepass, the G-buffer of the
+opaque and dithered surfaces (each material its own small shader, made from its node graph by `mkr-shade`), one lighting pass
+(each light integrated over its shape, shadowed by a ray traced through its maps), the blended surfaces back to front, motion
+blur, the film. Then the view's table, the dither and 8 bits.
 
-A shot it cannot draw renders in Blender, whole, with the scene's own engine: another look (silhouette, reflection, lit by
-the scene), type over the picture (the text stage's in-scene type), an object the bake cannot hold (a curves or point-cloud
-object, particles, a collection instance, a volume, a mesh too big to bake frame by frame), a drawn or cel tone whose texture
-the bake lacks, a ring whose centre failed; and so does every frame of a [[medium]] window with a look of its own for the
-output (the bake carries the windows; a bake from before them, version 2, is refused: `mk build --bake`). Blender also draws
-every frame's layers beside mk's (screen type, the cut effects' plates and mattes), all outputs at once. The report adds per
-output `engines` (frames per engine), `shots` (each shot's, or `medium <i>`'s, engine and, for Blender's, why) and
-`screen_layers`, and `mk` (`frames`, `seconds`, `gpu_seconds`, `renderer`). A page that
-sends no frame for a minute (five while it loads the bake) has stopped: the render fails naming the frame.
+- **Materials.** Dithered or blended; backface culling, `show_transparent_back`, transparent shadows. A material whose PMX flag
+  "self shadow" is off takes no light's shadow, as MMD draws it: the whites of an anime character's eyes lie behind the lids,
+  whose shadow left them grey and grainy.
+- **The world** is seen by the camera where no surface is, and lights surfaces through a probe: glossy lobes read its blurred
+  mips, diffuse ones its spherical harmonics. It casts no shadow without ray tracing. A world with a sun in it needs `[look]`
+  or the set to leave the sun threshold at 0 (mk's own do).
+- **Ray tracing** (`use_raytracing`, set by a set or prop with a wet or mirroring surface) follows glossy rays through the
+  sample's own depth: what is off the screen is not mirrored and the world's probe stands in for it. Fast GI darkens corners and
+  carries one bounce of light between surfaces the camera sees.
+- **Depth of field** (`[[shot]] dof`) draws every sample through its own point of the aperture.
+- **Motion blur** smears each sample along the velocity of what it shows; a move of 300 px smears over 300 px.
 
-What still differs from Blender's frames: an MMD model's custom normals ride its bones where Blender recomputes them on the
-deformed mesh, so on a bent limb the line where light turns to shadow can move a pixel or two. On Hello Brooklyn's draft
-(690 frames of two characters, a boombox, a cable, rings, a freeze) 0.2 % of the pixels of a 9:16 frame differ by more than
-8 levels on average (1.2 % at worst, a square frame), and the screen layers are the same files. That draft took 2 min 31 s
-with `mk` (its own frames in under two of them, about 0.1 s of GPU each; Blender's share, the lit orbit, the screen type and
-the effects' layers, alongside) against 14 min 7 s in Blender, one job per output.
 
-#### mkr
+What is keyed where the bake holds one value (a colour ramp's stops, a node's setting) is refused with its path. So are a
+refraction traced through a pane, a volume and a probe-traced scene.
 
-mkr (`mkr/mkr`, Rust and wgpu on Vulkan) draws EEVEE Next's lit frames from the bake, deferred the way EEVEE draws them
-(`mkr render --bake BAKE --output NAME --frames SPEC --out DIR`, with `--samples`, `--percent`, `--motion-blur`,
-`--shutter`, `--params FILE.json`; `mkr/mkr/src/render.rs`). Per frame: the scene posed on the frame's own time (with
-motion blur on the shutter's middle, and on its open and close too: skinning, morphs, the bend normals) and the shadow
-maps of the lights that cast
-shadows, drawn once (`shadows.rs`: a cube of faces around each light, five for area and spot lights, or for a sun four
-orthographic maps, as EEVEE's sun reads the clipmap level around the camera that holds the receiver: three over slices
-of the view from the camera out to 3, 24 and 192 m, one over every caster, each receiver reading the finest that holds
-it and its shadow ray running eight times that map's width, or across the last one's depth). EEVEE draws each face at
-the level its receivers on screen ask for (their pixel
-footprint, bounded by the light's `shadow_maximum_resolution` and scaled by the scene's `shadow_resolution_scale`; 8192
-texels across a face at the finest; `shaders/shadow_lod.wgsl` has the rules measured): mkr keeps every face whole at a
-coarse level (`shadow_face_size`, 1024 texels, halved while the faces would take more than 1 GB) and lays a pool of
-finer windows (`shadow_windows`, 8 of `shadow_map_size`, 2048 texels) over the receivers that ask for more, placed after
-the first sample's depth prepass (`shaders/shadow_setup.wgsl`). Then per sample (the camera jittered by EEVEE's film
-filter): a depth prepass, where dithered materials test a
-hashed threshold (a hash of the surface's position on grids a quarter of a pixel wide, turned by the sample's offset:
-coplanar layers cover together and the noise left is EEVEE's); the G-buffer of the opaque and dithered surfaces, each
-material its own small module from `mkr-shade`; one lighting compute pass over it, compiled once (`shaders/light.wgsl`,
-`ltc.wgsl`, `shadow_map.wgsl`: each light's lobes integrated over its shape with linearly transformed cosines and
-EEVEE's sphere approximation of the horizon, faded out at EEVEE's influence radius (the light's own when it has one:
-`use_custom_distance`, `cutoff_distance`), and shadowed by tracing a ray toward
-a random point of the light through its maps in the scene's shadow steps, by the hit rule measured on EEVEE's frames:
-the steps near the receiver read the level it asks for, the farther ones the face's, and the ray's offsets off the
-surface and its depth tolerance are counted in that level's texels, as EEVEE's are; the ray is lifted along the shading
-normal and its point of the light kept above that normal's horizon, as EEVEE's developer docs say its biases are: with
-the geometric normal Crimson's figure was 0.03 levels and lab `mmd_model` 0.01-0.04 further from EEVEE's frames); the
-blended surfaces lit forward, back to front; with motion blur, EEVEE's post process smearing the sample's picture
-(below); and the film taking the
-samples four at a time. A frame's commands go to the GPU a sample a submission: the driver gives up on a submission that
-runs for a couple of seconds and resets the device (amdgpu's ring timeout: a pane of beaded glass across the whole
-picture, 12 lights, took six seconds for a final frame's 36 samples and lost it), and no sample takes that long; the
-frames are the same bytes and take the same time as in one submission. Then the view transform's table, EEVEE's dither and 8
-bits, read back and written while the next frame draws. Dithered materials whose shadows follow their alpha cast
-EEVEE's hashed shadow, a texel stopping the light with the probability of the caster's opacity per sample: the maps hold
-their nearest partly transparent layer over the opaque casters and the product of the layers' transparencies.
-`shadow_mode: "rays"` traces ray queries toward the light instead of the maps: converged soft shadows, as EEVEE's
-jittered shadows and Cycles draw them.
+A 1920 x 1080 frame of a night scene with 79 materials takes 50 ms at `final` on an RX 7700 XT (75 ms for 1080 x 1920, mostly
+her); one with ray tracing and many lights 260 to 280 ms. Pipelines are compiled in parallel and kept in `~/.cache/mkr`: 3.5 s
+from cold for those 79 materials, 0.3 s after. Threads: at most one per 1.5 GB of free memory, 4 by default
+(`MKR_COMPILE_THREADS`).
 
-Of a material's own settings mkr reads its render method (DITHERED, BLENDED), `use_backface_culling`,
-`show_transparent_back`, `use_transparent_shadow`, its pass index and thickness mode (without nodes, its viewport
-colour, metallic, roughness and specular too), and the bake's `receives_shadow`: false for an MMD material whose PMX
-flag "self shadow" is off (mmd_tools' `mmd_material.enabled_self_shadow`). No light's shadow falls on such a material,
-as MMD draws it: the whites of an anime character's eyes lie behind the lids, whose shadow left them grey and grainy
-(a face's eye white, #ffffff in its texture, drawn #939092 with a grain of 4.3 levels; #f8f6f8 and 0.7 without the
-shadow). Its draws carry the flag (`render.wgsl` `Draw.flags`), the G-buffer keeps it per pixel, and every light's
-visibility there is 1 (`light.wgsl` `light_visibility`): shadow maps and rays, every kind of light, the lighting pass,
-the blended pass and Shader to RGB alike. It is lit and shaded as before and casts its shadow as before; fast GI's
-occlusion of the world's light and the traced reflections still reach it (no light casts them). Blender's engines do
-not honour the flag (neither EEVEE nor Cycles has a material that receives no shadow, and mmd_tools' shader ignores
-it), so Blender's frames keep that shadow. A bake from before the field reads as receiving, and a scene without such a
-material draws the same bytes as before (Crimson, jwin and the lab's sun, point, spot, area, `mmd_model` and
-`rt_rough` cases, with maps and rays, `RADV_DEBUG=nodcc`).
+Every constant measured against EEVEE's frames is a tunable: `cargo run --release -p mkr --example mkr -- params` (in `mkr/`)
+lists them with their defaults.
 
-mkr lights no refraction closure (a Refraction or Glass BSDF, a Principled BSDF's transmission): what comes through
-such a surface is black in its frames. A material with Raytraced Transmission (`use_raytrace_refraction`), dithered, in
-a scene that traces the screen is therefore Blender's (`mkr info`: "raytraced refraction"; `mk render --no-blender`
-refuses its frames): EEVEE draws it after every other surface, a layer of its own, and traces each refracted ray
-through the opaque surfaces' lit picture of the same sample (their depth alone, so the surface never finds itself),
-the world's probe where a ray leaves the screen; a ray that starts behind everything finds nothing and takes the probe
-(black without a world). EEVEE models the two sides of a pane by the material's thickness (`thickness_mode` SLAB: a
-slab that deep, the light leaving as it came, shifted; SPHERE: a sphere that wide) and lights the closure's colour
-twice over. That thickness is the Material Output's Thickness only when something is linked into it: its value alone
-is ignored and the object's own stands, the smallest world dimension of its texture space's box (a flat pane's: the
-smaller of its sides and 2 m, as an axis without extent gets a texture space 2 m across). On a probe (a pane at 40
-degrees before an emissive checker, SLAB, IOR 1.45, EEVEE's ray tracing) the Thickness unlinked at 0.004, at 1 and at
-0 renders the same frame as 2 linked (0.00 levels apart; 0.004 linked is 32.6 levels from it): the checker seen
-shifted along the pane (by about half a metre at that slant, by the slab's geometry) and the rays of the pane's far
-half lost off the screen, black.
+#### Layers
 
-Keyed and driven colours (a [breathing palette](#lights-and-the-look), a material morph's tint, a keyed lamp) are
-mkr's like any frame: every driven node socket value and every light's colour and strength come per frame from the
-bake. What is keyed where the bake holds one value (a colour ramp's stops, a node's setting, a material's or a world's own
-colour when it draws without nodes: bake.json's `keyed`) makes the frames that show it Blender's, and `mkr info` lists
-the material (or the world, for the whole scene) with those paths.
-
-Motion blur (`--motion-blur`, `motion_blur.rs`, `shaders/motion_blur.wgsl`) is EEVEE Next's at `motion_blur_steps` 1:
-every sample drawn at the shutter's middle (the frame itself, a half shutter later when the scene's
-`motion_blur_position` is START, earlier when END), the G-buffer keeping each pixel's velocity to where the shutter's open
-and its close show it (the bake's poses on those times: bones, object matrices, shape keys, frame-by-frame meshes, the
-camera; where nothing is drawn, the camera's turn alone), then per sample, before the film takes it, the post process:
-the longest velocity toward each end per 32 px tile, spread along its line over the tiles it reaches (a tile taking the
-other end's longest too: on the lab that halves the error), and per pixel 6 taps along its tile's longest velocity and 6
-along its own for each half of the shutter (`mb_taps`; EEVEE takes 8; over a frame's 64 samples 6 leave mkr's frames as
-close to its, and final frames' 36 samples take 8: below), the tile picked a random quarter tile off and the taps a
-random offset per pixel and sample, each counted as background or foreground by a soft depth test (the scene's
-`motion_blur_depth_scale`)
-and by whether its blur reaches, the background's mean standing for what the taps leave uncovered (the weights
-Jimenez 2014 describes, after McGuire et al. 2012 and Guertin et al. 2014). EEVEE Next has no `motion_blur_max`: it
-smears a 300 px move over 300 px. `motion_blur: "quality"` draws each sample at its own time in the shutter instead
-(true motion blur, as Cycles draws it); a scene of more than one step gets that too until mkr draws EEVEE's segments.
-Over the moving pixels (where Blender's frame differs from the one before by more than 8 levels, dilated 4 px; in the
-lab, where the blur changes the frame), mean |error| with the post process against the time samples (Vega Tables
-measured with 8 taps):
-
-| Frames | Moving | Post process | Time samples |
-|---|---|---|---|
-| lab `mb_translate`, `mb_start`, `mb_end`, `mb_shutter1` | 11-15 % | 1.56, 1.36, 1.50, 1.78 | 2.74, 2.50, 2.65, 3.90 |
-| lab `mb_spin`, `mb_arm`, `mb_pan` | 9-71 % | 3.07, 2.13, 0.65 | 3.31, 3.18, 2.39 |
-| lab `mb_steps3` (3 steps: both on time samples) | 11 % | 2.37 | 2.37 |
-| Playing Possum final, 16:9 and 9:16 (20 frames each) | 14, 32 % | 2.72, 2.85 | 3.05, 3.36 |
-| Vega Tables final, 16:9 and 9:16 (20 each) | 13, 25 % | 1.60, 1.68 | 1.96, 2.48 |
-| Crimson and Clover final, 16:9 and 9:16 (21 each) | 11, 22 % | 3.77, 3.47 | 4.58, 4.13 |
-
-The post process costs 7-24 ms of a 64-sample 1080p frame's GPU time (Crimson 9.9, 7.0 and 15.4 ms for 16:9, 1:1
-and 9:16, 1-2 ms less than with 8 taps; Playing Possum 15 and 24 for 16:9 and 9:16). Blurring the film of a group of
-samples at a time instead (the blur is linear in colour) would cost a tenth of that (once on the whole film, averaging
-8 draws of its noise: Crimson 1.2, 0.9 and 2.0 ms), but the depth and velocity it blurs by are one sample's, which
-leaves the film's soft edges of what moves partly sharp: 0.07-0.15 levels more error over the moving pixels (Crimson
-3.88 and 3.57, Playing Possum 2.79 and 2.96, the lab's mb cases 1.95 on average against 1.80), so mkr blurs each
-sample as EEVEE does.
-
-Every constant that matches Blender only by measurement is a tunable: `mkr params` lists them with their defaults (the
-best values measured), `--params FILE.json` changes some, and `mk parity tune` climbs them (below). Each material's
-pipelines compile in parallel threads (at most one per 1.5 GB of free memory, 4 by default, `MKR_COMPILE_THREADS`)
-through the driver's pipeline cache, kept per adapter and driver in `$XDG_CACHE_HOME/mkr` (else `~/.cache/mkr`): Crimson
-and Clover's 79 materials compile in about 3.5 s from cold (1.2 GB peak) and in 0.3 s warm. The report on stdout times
-every frame: `gpu_ms_per_frame` and `gpu_ms_phases` (pose, shadow maps, prepass, gbuffer, lighting, blended, motion
-blur, film, dof,
-resolve; GPU timestamps), `cpu_ms_encode` (recording and submitting a frame, of which `cpu_ms_stage` poses it and
-`cpu_ms_submit` is wgpu finishing and submitting its commands), `cpu_ms_wait` (blocked on the GPU), `cpu_ms_collect`
-(the readback and the PNG writers' queue), `setup_seconds`, `compile_seconds` and `peak_rss_mb`.
-
-On Crimson and Clover (64 samples, motion blur, 100 frames across the clip on an RX 7700 XT) a 1920 x 1080 frame takes
-70 ms (GPU 66: prepass 8.8, G-buffer 14.3, lighting 17.4, blended 4.9, motion blur 9.9, film 6.2, shadow maps 4.0)
-against Blender's 1.9 s, a 1080 x 1080 one 60 ms (GPU 56) and a 1080 x 1920 one 97 ms (GPU 93, lighting 31: the
-portrait frame is mostly her); the CPU's 16 ms a frame overlap the GPU's. The lighting is the shadow tracing (each
-step about 3 ms of the portrait frame's); the
-geometry passes are bound by vertex work, run twice per sample, and the swarm's 144 butterflies (88 % of the triangles)
-take about a third of them. Per-draw overhead, varyings, rasterisation and the map lookups' memory are not what costs
-(measured: doubling the draws, halving the varyings or culling back faces leave the time within noise, and testing
-coarse blocks of the maps before their texels gains 2 % at most). A G-buffer without the depth prepass would save
-7 ms, but its extras are storage writes, which need the single surface per pixel the prepass leaves. With the extras
-in two more colour targets, the butterflies drawn straight into the G-buffer save 3-5 ms of the geometry passes, but
-they add to what makes frames differ from run to run. RADV's colour compression (DCC) of the G-buffer's colour targets
-now and then gives one pixel of one sample another value: a 1-2 level speck in one or two of every 300 9:16 frames, in
-today's frames as in the earliest build measured (none in 680 frames with those targets uncompressed, none with
-`RADV_DEBUG=nodcc`, which leaves every other frame byte for byte as it is); the two extra targets triple it.
-Uncompressed G-buffer targets would cost 3 ms of a 1:1 frame and 9 ms of a 9:16 one, so mkr keeps them compressed, and
-the prepass; byte-identity checks between two builds run both with `RADV_DEBUG=nodcc`.
-
-Measured against EEVEE's frames: Crimson's 90 test frames (30 per output, no motion blur) at a pooled mean |error| of
-0.82 levels (0.66, 0.80 and 1.00 for 16:9, 1:1 and 9:16; 2.78, 2.60 and 2.36 over her figure alone, 11.9, 10.8 and 9.4 %
-of its pixels off by more than 8), from 5.1 (18.0, 14.8, 13.9) before; the lab's cases between 0.03 and 1.75 (`mk parity
-lab`). The shadow tunables' defaults are `mk parity tune`'s best over Crimson's figure and the lab's cases together, the
-lab weighted 3 to 1 so that no setting buys the figure with the lab. EEVEE's glossy light is an LTC table fitted
-the way Heitz et al. fit theirs (normalised over the whole sphere, so the part of a rough lobe under the horizon is
-lost), times the split-sum albedo, faded out as the light's bounding sphere sinks under the lobe's horizon
-(`ltc_glossy: "eevee"`, measured on probes; `"mkr"` integrates true GGX). What still differs: EEVEE's shadow tracing is
-known by measurement only (`shadow_rule`: the default rule matches Crimson's frames and the MMD lab cases best; `"v2"`,
-fitted on EEVEE's probes, the lab's plates and square or disk lights), and its dithered alpha leaves per-pixel noise mkr
-reproduces only statistically; and on purpose, mkr leaves the lights' shadows off a material whose "self shadow" is
-off (above). Her eyes are the largest share of what is left in the close-ups (5.0 levels over the eyes, mkr darker by
-3.9): the eye white (白目) is the floor of a socket 2-3.5 cm deep, its walls the same material, the iris a lens
-floating 2 cm in front of it and the highlight 1-2 mm in front of that, all opaque but the iris's rim. Under
-the key light Cycles leaves that floor 4 % of its light, EEVEE 27 % and mkr 23 % (lab `mmd_model` face: the eye white
-0.83 times EEVEE's under the key, 0.91 under the fill, its unshadowed light within 0.3 %); jwin's eyes, the same
-model's sockets, are 0.86 times EEVEE's. Neither the casters' alpha, the normals, the levels the steps read nor the
-biases move it; the steps' placement does (12 steps: 0.26, step power 2.5: 0.26), but every such setting costs the
-lab's area, penumbra and `shadow_close` cases more than it gains. EEVEE's own frames at other `shadow_step_count`s show
-where the trace parts from its rule: its eye white keeps 0.40, 0.62, 0.47, 0.27, 0.19, 0.14 and 0.13 of its light at
-2, 3, 4, 6, 8, 12 and 16 steps, mkr's (`shadow_steps`) 0.19, 0.23, 0.24, 0.23, 0.23, 0.26 and 0.28; on
-`shadow_close` mkr's leak falls with the steps as EEVEE's does (the 5 mm card at 35 degrees, 6 to 16 steps: 0.34,
-0.26, 0.17, 0.14 against 0.48, 0.37, 0.21, 0.12) but not below 6 (2 steps: 0.45 against 0.58; overhead 0.67 against
-0.38). mkr meets the scene's 6 steps by its tuning, not by EEVEE's rule. Fitted apart from the hit rule, the steps
-spread over the whole ray (`shadow_trace` 1, fine reads along it: `shadow_lod_reach` 1000) follow EEVEE's curves on
-`shadow_close` best (mean |V - EEVEE| over 2-16 steps 0.094 -> 0.059; at 6 steps the 35-degree cards 0.45, 0.54,
-0.68, 0.86 against EEVEE's 0.48, 0.54, 0.66, 0.83), and `shadow_trace` 1 alone takes Crimson's figure from 2.78, 2.60
-and 2.36 to 2.61, 2.46 and 2.28 (her eyes 5.0 -> 4.0 levels); but it doubles the plain area cases' error (lab
-`area_square` 1.64 -> 2.85, the lab's mean 0.85 -> 1.06), so the default stays. No placement makes the eye white's
-curve peak and fall as EEVEE's does (0.16-0.28 at every step count): that part is the hit rule's.
-
-Its samples. Fewer samples leave more of mkr's own noise in its frames, so their error against EEVEE's grows (Crimson's
-90 frames at 64, 48 and 32 samples: 0.833, 0.855 and 0.889 levels; the figure 2.56, 2.63 and 2.73). Split by giving one
-source of noise its own sample count (the others repeating each draw twice), the shadows' rays are most of it: alone at
-32 they cost 0.025 levels of the 0.055 (the figure 0.076 of 0.170), the film's jitter 0.003 (0.008), hashed alpha
-0.0002, the materials' closure picks nothing (no depth of field, ray tracing or motion blur in those frames). So a
-sample can trace several shadow rays per light (`shadow_rays`, a multiple of the scene's `shadow_ray_count`, EEVEE's
-own rays per sample: ray r of sample s draws point s K + r of the sequences, so two rays at 32 samples are bit for bit
-64 samples whose pairs share a G-buffer), and draw them from a better sequence (`shadow_sequence: "sobol"`: one point
-of Sobol's sequence in five dimensions per ray, its index shuffled among the frame's rays and its numbers
-Owen-scrambled per pixel and light, where the default R2 draws the light's point and the filter disk's from one
-sequence turned two ways; Sobol's alone takes 64 samples from 0.833 to 0.828). `mk render --preset final` with mkr
-draws 36 samples of twice the scene's shadow rays from Sobol's sequence with 8 motion blur taps (`mkmmd/render/mkr.py`
-FINAL, when the preset's own samples apply: no `--samples`, no `[render] samples`; `mk parity frames --preset final`
-draws the same; the defaults stay the scene's rays from R2 and 6 taps). Against EEVEE's frames (Crimson without motion
-blur; Vega Tables and Playing Possum final, 20 frames per output, whole frame and moving pixels; the lab's 51 case
-outputs, mean of their means, scored as the shadow tune scores: the figure plus 3 times the lab) and GPU ms per frame
-with motion blur (Crimson 100 frames, both in one hold):
-
-| | 64 samples | final: 36 x 2 rays, Sobol, 8 taps |
-|---|---|---|
-| Crimson whole: 16:9, 1:1, 9:16 (pooled) | 0.664, 0.804, 1.019 (0.8334, 3.376 % over 8) | 0.661, 0.801, 1.012 (0.8290, 3.373 %) |
-| Crimson figure (pooled) | 2.815, 2.626, 2.397 (2.5624, 10.384 %) | 2.803, 2.616, 2.381 (2.5489, 10.373 %) |
-| Vega whole / moving, 16:9 and 9:16 | 0.564 / 1.598, 0.701 / 1.684 | 0.563 / 1.598, 0.700 / 1.682 |
-| Possum whole / moving, 16:9 and 9:16 | 0.535 / 2.715, 1.216 / 2.853 | 0.534 / 2.712, 1.213 / 2.849 |
-| lab mean (over 8), shadow tune score | 1.2478 (4.45 %), 6.306 | 1.2456 (4.50 %), 6.286 |
-| GPU ms: Crimson, Vega, Possum | 67.8 / 57.2 / 96.1, 331 / 322, 100 / 124 | 49.8 / 42.3 / 74.9, 283 / 277, 75 / 101 |
-
-The lab's areas, penumbra and ggx gain 0.03-0.11, `dof_psf` 0.17; `alpha_hashed` loses 0.27 (11.1 % over 8 against
-8.2: hashed alpha's own noise, which smaller hash cells only raise), `dof` 0.19 (36 points of the aperture), `mb_steps3`
-0.04 (time samples). Vega's 16:9 moving pixels are 0.0004 levels worse (1.5982 against 1.5978), its 9:16 ones 0.002
-better; with 6 taps they were 0.003 worse on both. Scenes whose lighting is most of a frame gain least (Vega's 14
-shadowed lights: 14 %); jwin's, its lighting mostly lobes and ray tracing per sample, 38 % (419 -> 259 ms). Its 36
-depth-of-field frames per output (final settings, against Blender's): whole frame 4.586 -> 4.586 and 3.681 -> 3.676,
-the error depth of field adds (DepthOfField's measure) +0.665 -> +0.668 and +0.498 -> +0.498, but the blur itself
-against Blender's (both frames less their DOF-off ones) 1.508 -> 1.527 and 1.117 -> 1.127: 36 aperture points are a
-little noisier, which the shadows' gain covers on the whole frame; the lab's `dof` loses 0.19, `dof_psf` gains 0.17.
-
-The world (`mkr/mkr/src/world.rs`, `shaders/world*.wgsl`): mkr-shade compiles the world's node tree like a material
-(`mat_world`, its animated values and images in the scene's buffers); the camera sees it where no surface is (a pass
-after the lighting, per sample, through the sample's jittered camera; not with the film transparent), and surfaces are
-lit by its probe as EEVEE Next lights them without ray tracing (measured on the lab's world_* cases): the world drawn
-once a frame (again only when its animated values change) into a cube map as half the World's `probe_resolution`
-across, the Light Path seeing no camera ray there (world_lightpath), its mips box-averaged; glossy lobes read it along
-the reflection at the mip whose texels are `world_glossy_blur` (4) GGX alphas across, blending into the harmonics'
-light from roughness 0.7 to 0.9; diffuse and translucent closures read its L1 spherical harmonics, projected from the
-32-texel mip, band 1 at `world_band1` (0.675) of the cosine lobe's weight: EEVEE's diffuse world light fits that to
-0.2-0.5 % on a lab ball (band 1 at full weight is 10-20 % off), band 0 at 0.991. EEVEE leaves world light unshadowed
-without ray tracing (no contact darkening at all in world_uniform) and ignores the world's ray visibility flags
-(Cycles' own: world_visibility), so mkr does too. Against EEVEE (64 samples), mean |error| in levels: world_uniform
-0.20, world_lightpath 0.15, world_transparent 1.13, world_visibility 1.20, world_sky 1.49, world_stripes 2.79 (the
-rough balls' blur: EEVEE's probe filter is not a box pyramid). A scene without a world draws byte for byte as before
-(no pass runs, the lighting adds nothing). What mkr still leaves to Blender, every lit frame and plate (`mkr info`:
-`unsupported.scene`): EEVEE's ray tracing by light probes (`ray_tracing_method` PROBE), a world mkr-shade cannot draw
-(a volume, node types it lacks), a bake older than the world's settings, and a world over a non-zero sun threshold
-(EEVEE takes that light out into a sun light: world_sun) unless it is one colour under it; mk's own worlds
-(night_sky, photo_world) set the threshold to 0. The look passes, drawn with a black world and no ray tracing, stay
-mkr's.
-
-EEVEE's ray tracing (`use_raytracing`, method SCREEN: `mkr/mkr/src/raytrace.rs`, `shaders/raytrace.wgsl`), measured
-on the lab's rt_* cases against EEVEE's frames, its frames without ray tracing (`noraytrace`) and Cycles with bounces
-(`cycles_gi`): each glossy lobe (reflection, coat) up to the scene's `trace_max_roughness` sends a ray per
-sample, drawn from its GGX distribution of visible normals, through the sample's depth buffer (`trace_steps` 32,
-denser near the surface, then a bisection; a ray going away from the camera hits a surface it crossed since its last
-step, with `trace_cross` (0.25) of the scene's `screen_trace_thickness` to spare past it, one coming back toward the
-camera a surface it is less than that thickness behind: below). A ray that finds a surface takes the light the
-previous sample left there (the lighting pass keeps its lit picture, so light bounces from sample to sample as EEVEE's
-radiance feedback does; the first sample's comes from a lighting pass of its own before it); one that finds nothing
-takes the world's probe along the ray, blurred as a lobe half as rough (`trace_miss` 0.5: EEVEE's traced rough floors
-are darker where they mirror the sky than its probe alone, by 1-5 levels at roughness 0.25-0.4; read along the mirror
-direction mkr's were 2-3 levels too bright). The film's samples average what EEVEE's temporal accumulation leaves of
-the rays' light (`rt_temporal`, below). Lobes rougher than `trace_max_roughness` fade from their ray into fast GI as
-EEVEE's do (progressively), wholly fast GI's
-from roughness `gi_rough` (1): EEVEE's open rough floor (lab `gi_rough`) keeps 0.75-0.81 of its probe-lit light at
-roughness 0.5-0.6, 0.82-0.96 at 0.7-0.8 and 0.97 at 0.9-1. Blended surfaces are lit forward with the probe, as EEVEE
-lights them. Fast GI (`fast_gi`, on: as the scene sets it; `raytrace.wgsl` `rt_scan`) is EEVEE's horizon scan: per
-sample `fast_gi_ray_count` / `fast_gi_resolution`² slices of the directions round the view vector (at least one; a
-sample's screen direction the same for every pixel, stratified over the samples, so neighbours read neighbouring
-texels), each scanned both ways in `fast_gi_step_count` depth samples out to the screen's edge (or
-`fast_gi_distance`), denser near the pixel; every sample hides the directions from its front to its back
-(`fast_gi_thickness_near` farther along its camera ray, and at least `fast_gi_thickness_far` of angle past its front),
-in 32 sectors of equal cosine-weighted measure (a visibility bitmask, after Therrien et al. 2023), the normal leaning
-`fast_gi_bias` toward the camera. What stays open passes the world's diffuse light; the GLOBAL_ILLUMINATION method adds
-what a sample hides first, lit as the previous sample left it, `gi_bounce` of it (1: the scene's method): one bounce of
-each sample's direct and reflected light (the lighting pass keeps its picture without that bounce for the next sample's
-rays; fed back, a closed space lit itself over the samples), and only off the side of a sample the camera sees when
-that side faces the pixel (the G-buffer's true normal there), its light clamped by `clamp_surface_indirect` as a traced
-ray's is (below). EEVEE draws both: the wall behind thin red strands gets none of their lit fronts' light (lab
-`gi_strands`: 0.002 where mkr's bounce gave 0.057 without the facing rule, 0.005 with it), and the floor round
-`rt_clamp`'s strips glows 6.5 times as much without the clamp, as the strips' 2.5, 10, 40 and 160 against 2.5, 10, 10
-and 10 add up. Measured on the lab's white-world cases with their fastgi_ao, noraytrace and cycles_gi variants: a floor
-2.5, 5.5 and 10.5 m from a 2.5 m wall keeps 0.78, 0.88 and 0.96 of its light under EEVEE's occlusion alone, its bounce
-brings it to 1.05, 1.02 and 0.99 (Cycles' bounces: 0.89, 0.98, 1.0), a body 10 cm off the wall up to 1.4 times Cycles'
-light; in the open cabin EEVEE's occlusion blackens the seat back yet leaves 0.19-0.27 on the walls and roof, where
-Cycles leaves 0.04-0.09 (the screen does not show what closes the cabin). How EEVEE's fast GI depends on its settings
-and the scene (the lit cases `gi_seat` and `gi_strands` and their `fastgi_*` variants, scene-linear, the bounce being
-GLOBAL_ILLUMINATION's frame less AMBIENT_OCCLUSION_ONLY's): its picture's resolution moves neither the occlusion
-anywhere nor the bounce of large surfaces (the seats' within 5 % at full, half and quarter resolution), but takes thin
-strands' bounce off the wall to 0.35 of full resolution's at half and 0.28 at a quarter; the near thickness at 2 cm
-(mk's 25) or the far one at 0.1 rad (pi / 4) move it by less than 10 %; the lights' shadows, the camera's clip range,
-the picture's size, motion and the material (Diffuse, Principled, MMD's Diffuse-Glossy mix, a Transparent mix) not at
-all. A strand's bounce falls with its distance from the wall (0.040, 0.032, 0.020 and 0.008 at 1, 3, 10 and 30 cm).
-The seats gather 36 % of their own light near (1.4 times Cycles' bounce), and EEVEE's bounce off large surfaces is
-1.1-2.1 times mkr's, more as the camera nears (the seats 1.8 at 1.3 m and 1.15 at 3.5 m, gi_wall 1.4-1.6, gi_cabin
-1.1-1.6, rt_corner 2.1); yet on jwin's own frames (the same frames with and without the bounce, at 1080p and 540p, the
-car's interior lights alone too) EEVEE's bounce is about 1 % of the picture (median 0.2-1.4 %, 95th percentile 4-9 %),
-on the faces, hair and seats alike: what keeps it that low there is not found (not the settings above, which jwin
-shares; EEVEE's full-resolution frames of jwin draw squares of other light and are no measure). mkr's bounce against
-EEVEE's (mean over the pixels it lights), before the two rules -> with them: the lab's boxes 0.5-0.9 -> 0.4-0.55, the
-strands 5-7 -> 1.5-2, the wall behind them 30 -> 3-4, two of jwin's interior frames 4.6 and 14 -> 0.9 and 2.1. Mean
-\|error\| against EEVEE (levels, % of pixels over 8), the occlusion alone -> the bounce before -> the bounce now:
-gi_seat 5.43 (31.7) -> 4.20 -> 2.59 (16.2), gi_strands 0.41 -> 0.72 -> 0.40, gi_wall 8.21 -> 3.23 -> 3.67 (11.2),
-gi_cabin 17.04 -> 6.02 -> 7.66 (35.6), gi_rough 7.52 -> 5.68 -> 5.40 (31.3), rt_corner 14.44 -> 6.01 -> 6.54 (49.8),
-rt_corner_ao 0.38, rt_world 3.29 -> 3.41 -> 2.41 (8.3), rt_rough 2.95 -> 2.86 -> 2.58 (8.8), rt_mirror 1.76 -> 1.33 ->
-1.37 (3.7), rt_clamp 4.63 -> 13.70 -> 3.81 (18.0): the eleven's mean 6.00 -> 4.32 -> 3.35 (fast GI off, before the
-scan: gi_wall 3.58, gi_cabin 22.69, gi_rough 10.18, rt_corner 13.75, rt_world 6.03, rt_rough 2.72, rt_mirror 1.44).
-EEVEE itself is 2.6, 8.8, 7.4, 2.3 levels from Cycles on rt_mirror, rt_rough, rt_world, rt_corner; mkr still misses
-EEVEE's 2-7 % darker open floor under the sky (rt_world) and half of its bounce off large surfaces. On jwin's frames
-(26 per output, two a lit shot, 64 samples, motion blur), the same three: 16:9 2.53 (8.1 % over 8) -> 4.43 (20.5) ->
-2.55 (7.6), over the figure 2.57 -> 4.49 -> 2.59; 9:16 2.06 (6.4) -> 3.88 (19.0) -> 2.15 (6.5), figure 2.09 -> 3.93 ->
-2.18. Against the occlusion alone on the same tree the bounce costs jwin 0.02 and 0.09 levels (16:9's pixels over 8
-fall from 8.1 to 7.6 %, 9:16's rise from 6.4 to 6.5 %), which the lab's gain outweighs: `gi_bounce` is 1 (the bounce
-before was measured on the tree just before EEVEE's temporal accumulation came in, whose occlusion alone was 2.75 and
-2.31). The bounce costs 10 and 7 ms of a jwin frame (GPU 489 -> 499 and 473 -> 480 ms); the scan itself 70 and 61 ms
-of a frame of 64 samples (GPU 416 -> 486 and 408 -> 469 ms when it came in; two slices a sample were 107 and 95), the
-rough lobes' rays included. A scene without ray tracing compiles none of it (`pipelines.rs`
-`RT_TRACED`): Crimson's frames are the same bytes as before (10 frames, `RADV_DEBUG=nodcc`). A ray's light, found or
-the probe's, is clamped as the scene's `clamp_surface_indirect` says (10 by Blender's default, jwin's too): scaled down
-until its largest channel is the clamp (lab `rt_clamp`, strips glowing at 2.5-160 over a mirror and a wet asphalt: 7.70
-levels unclamped, 4.61 with that rule, 4.99 by luminance, 4.84 per channel; no other rt_* or gi_* case moves). A point
-or spot light is lit as EEVEE lights it, as a disk as wide as its sphere through its centre facing the point (on its
-axis P / (4 pi (d² + r²)), where the sphere's own silhouette gives P / (4 pi d²): lab `point_near`, lights of radius
-5 cm 0.1-0.8 m over a diffuse and a glossy floor, EEVEE within 0.2-2 % of Cycles there, mkr 22 % too bright under
-the nearest before and within 1 % after; `point` 0.263 -> 0.246, `spot` 0.292 -> 0.288); one narrower than 1e-4 of
-its distance (`shadow_soft_size` 0: jwin's headlights) is a disk that wide with its radiance spread to match, so it
-falls off with the square of the distance (it lit jwin's whole road before: 14.7 levels on 16:9, 4.6 after).
-
-jwin split by EEVEE's own frames per component (6 frames per output, no motion blur: the world, the moon with and
-without its shadow, each light group, the emission alone, all rendered by EEVEE and by mkr from the same bake, both
-scene-linear, per surface class from mkr's material indices): EEVEE's components add up to its frame within 0.2 %.
-Before these two changes the frames were 2.70 levels off (bias +1.5): the wet asphalt 6.4 (+6.3, 8 % of the pixels),
-the car's interior 3.6 (+2.8, 16 %), the seats 2.8 (+2.3), car paint 2.5 (+1.1), the eyes -2.4; skin, hair and clothes
-within 1.3. The interior's excess was the dash glow (a point light of radius 5 cm about 0.2 m from the wheel's hub:
-x2.65 there, x1.81 over the frame, the four interior area lights within 1 %); the asphalt's the wet coat's traced
-reflections of the lamps', cars' and signs' emission (x1.5-2.6, in the emission alone; EEVEE's clamp takes its own
-down by up to x1.58 there). Still open then: mkr's traced reflections of bright emitters 1.25-1.4 times EEVEE's on
-`rt_clamp` (split below), the world on the seats x1.2-2.6 (fast GI's occlusion), the eyes x0.86, and the mixed
-pixels (edges, depth of field, hashed alpha).
-Over jwin's 26 frames per output (two a lit shot, 64 samples, motion blur): 16:9 3.05 (10.2 % over 8) -> 2.96 (10.0)
-with the clamp -> 2.75 (9.3) with the disk, over the figure 3.09 -> 3.01 -> 2.80; 9:16 2.64 (8.7) -> 2.50 (8.5) ->
-2.31 (7.7), figure 2.67 -> 2.54 -> 2.34; GPU 484 and 467 ms a frame either way. Crimson's frames are the same bytes.
-
-Reflections of emitters, measured on the lab's `rt_emit` (one width of white card a frame, 2, 6, 20 and 60 cm across,
-under the clamp, over a black dielectric floor and a Glossy one at roughness 0, 0.1, 0.2 and 0.4) with EEVEE's
-denoiser stages and trace settings changed one at a time (variants `nodenoise`, `notemporal`, `nobilateral`,
-`trace_thin`, `trace_thick`, `trace_coarse`, `trace_fine`) and Cycles with bounces, each card's light summed over the
-floor. Three things make EEVEE's darker than mkr's were. The hit: EEVEE draws the same reflections at thicknesses 0.05
-and 0.2 (more at 1), on the mirror within 5 % of Cycles' for the 20 and 60 cm cards; mkr counted every ray whose
-stretch since its last step overlapped the whole thickness, so rays passing under and behind a card took its light,
-11-15 % more than EEVEE's undenoised frames on the 20 and 60 cm cards and up to 1.6 times on the thin ones. With
-`trace_cross` (rays going away from the camera keep a quarter of the thickness past a surface they crossed; rays
-coming back toward it, a ball's lower half mirroring the floor, the whole thickness: a quarter took `rt_world` from
-3.23 to 3.51) the wide cards' light is within 1.5 % of EEVEE's undenoised frames up to roughness 0.2. The denoiser:
-its temporal accumulation (off, the frames are the undenoised ones, the bilateral filter then changing nothing) and
-its bilateral filter take light away where few rays find the emitter, the edges and tails of a reflection and narrow
-ones: at roughness 0.1-0.2, 6-17 % of the 20 and 60 cm cards' light and 26-47 % of the 2 and 6 cm cards', 1-8 % on the
-mirror. The trace of rough lobes misses thin emitters: at roughness 0.4 EEVEE's undenoised frames find none of the
-2 cm card's light and a third to a half of the 6 cm card's (Cycles all of it, mkr most of it), more at precision 1
-(`trace_fine`) and less at 0 (`trace_coarse`).
-On `rt_clamp`'s mirror the white strips' reflections were within 2 % of EEVEE's; the excess was the red strips hidden
-behind them (mkr's rays took the white strips' light through the thickness) and, on the rough floors, the denoiser's
-loss; the glow round the strips is fast GI's bounce on the floor's diffuse base (none with `fastgi_ao`, 6 times
-brighter with `noclamp`: EEVEE clamps the bounce too). Mean \|error\| before -> after `trace_cross`: rt_emit 1.50 ->
-1.31, rt_clamp 4.61 -> 4.29, rt_mirror 1.96 -> 1.73, rt_rough 3.29 -> 3.19, gi_rough 7.61 -> 7.59, rt_world 3.23 ->
-3.25, the other rt_* and gi_* cases the same; jwin's 26 frames per output 16:9 2.75 (9.3 % over 8) -> 2.70 (9.0),
-figure 2.80 -> 2.74, 9:16 2.31 (7.7) -> 2.26 (7.5), figure 2.34 -> 2.29, GPU 483 -> 487 and 466 -> 469 ms a frame;
-Crimson's frames the same bytes. EEVEE's temporal accumulation (`raytrace.wgsl` `rt_temporal`, when the scene's
-`use_denoise` and `denoise_temporal` are on, as Blender sets them): the lighting pass keeps the traced lobes' light
-apart and blends it per pixel into a history over the frame's samples (two more pictures beside the traced light's:
-the result and the raw light's luminance), the history clamped in luminance to the range of the previous sample's raw
-light over the 3 x 3 pixels round it and of this sample's own, at 1 / (n + 1) on sample n; the next sample's rays still
-find the raw light. Where few rays find an emitter that range is often dark and the history loses its light, as
-EEVEE's does: rt_emit's 6-60 cm cards' light within 2 % of EEVEE's frames without its bilateral filter (`nobilateral`)
-at roughness 0.2, the 2 and 6 cm cards 8-15 % brighter at 0.1, the thin cards at 0.4 mostly gone as in EEVEE's. Mean
-\|error\| before -> after: rt_emit 1.31 -> 0.55, rt_rough 3.19 -> 2.95, rt_mirror 1.73 -> 1.76 and rt_world 3.25 ->
-3.29 (a little darker where the mirror and the balls reflect the box and the sky), rt_clamp 4.29 -> 4.63: its floor
-lacked fast GI's bounce glow (`gi_bounce` was 0 then), which mkr's brighter reflections hid: against EEVEE's frames
-without the bounce (`fastgi_ao`) it goes 1.57 -> 1.03, and with the clamped bounce on since (`gi_bounce` 1) it is 3.81
-against EEVEE's own; gi_rough 7.59 -> 7.52, the other rt_* and gi_* cases the same.
-jwin's 26 frames per output: 16:9 2.70 (9.0 % over 8) -> 2.53 (8.1), figure 2.74 -> 2.57, 9:16 2.26 (7.5) -> 2.06
-(6.4), figure 2.29 -> 2.09, GPU 487 -> 489-491 and 469 -> 471-474 ms a frame (two runs); Crimson's frames the same
-bytes (`RADV_DEBUG=nodcc`). Still open: the bilateral filter's further loss (EEVEE's frames 3-22 % darker than
-`nobilateral` at roughness 0.1-0.2) and the rough lobes' missed thin emitters in the trace itself.
-
-Many lights (jwin_mv: 74, a road lamp every 50 m, tunnel lights, cars' beams): a frame of more than eight
-(`pipelines.rs` `TILED_FROM`) culls them per 8 x 8 tile first (`shaders/deferred.wgsl` `light_pass_tiled`): the tile
-bounds its pixels' surface points and keeps, a bit per light, the lights that may reach that box (inside the influence
-radius, in front of a one-sided area light, inside a spot's cone: `light.wgsl` `light_reaches_box`, each test with a
-margin over its rounding); its pixels run only those, in the order every light runs, so the picture is the same to the
-bit. Closures no light lights (emission and transparency alone: jwin's glows and halos) skip the lights altogether, in
-the lighting pass and the blended one. On jwin (7 frames per output, 64 samples, motion blur) the lighting pass went
-from 272 to 250 ms a frame on 16:9 and from 265 to 246 on 9:16, the blended pass from 55 to 14 and 52 to 12.5 (GPU 466
--> 404 and 448 -> 390 ms); what is left of the lighting is the lights each pixel does reach (their lobes over a 32-gon
-for spot and point lights) and the per-pixel rest (the moon's shadow, the world, the traced reflections: 134 ms with
-the moon alone). Crimson's six lights keep the plain pass: its frames are the same bytes, its lighting the same 21 and
-35 ms. With the lights' own distances (the road lamps reach 90 m, not the threshold's 66; the tunnel lights 45, not 29)
-jwin's tunnel shots on 16:9 went from 4.7-4.8 to 3.2-3.4 levels; over 26 frames, two a lit shot: 16:9 4.69 -> 4.53
-(21.1 -> 20.2 % over 8; over the figure 4.75 -> 4.59), 9:16 3.95 -> 3.96 (18.1 %; figure 3.99 -> 4.01). Split by drawing
-the frames again without each group of lights, the world's diffuse light or the shadows, mkr's frames were 3.3-3.6
-levels too bright on average, and the error fit (regressed on each group's share of the picture) as: the moon (the
-scene's sun) where EEVEE shows none of it, 1.2 levels: its one map was fitted to every caster, a 24 km ground plane
-among them (17 m texels), and its shadow ray sampled that map's depth span of kilometres, its nearest steps hundreds of
-metres from the receiver, so the car kept no shadow of its own (`shadow_mode: "rays"`: 16:9 4.53 -> 4.09, 9:16 3.96 ->
-3.53). The sun's clipmaps above bring it to 4.16 and 3.60 (18.1 and 15.5 % over 8; over the figure 4.21 and 3.64) for
-24 ms of GPU a frame (lighting 250 -> 273 ms, shadow maps 0.3 -> 1.7); the lab's `sun` 0.28 -> 0.26, `rt_mirror` and
-`rt_rough` unchanged, a scene without a shadowed sun compiles the code of one map (Crimson: the same bytes and times).
-What is left: the world's diffuse light where it alone lights a pixel, a quarter too bright (EEVEE's horizon scan
-occludes it in the car: fast GI, above, now draws that scan; its occlusion alone takes these frames to 3.05 and 2.64,
-the scene's GLOBAL_ILLUMINATION bounce on top first to 4.83 and 4.30, then, off camera-facing sides and clamped, within
-0.02 and 0.09 of the occlusion alone),
-and 1.4-1.7 levels over every pixel that no group explains: not the view, film, render or compositor settings (jwin's are
-Crimson's but for ray tracing, and its compositor tree has no nodes), not the glows' emission (scaling it only adds
-error). The car's interior lights, the road lamps, the tunnel lights and the beams fit within 2-25 % of their own
-light.
-
-Depth of field (a shot's `dof`; `mkr/mkr/src/dof.rs`, `camera.rs`): by default each sample looks from its own point of
-the aperture through the focus plane (the camera moved there and its frame sheared so the focus plane keeps its place:
-a thin lens, what EEVEE's jittered camera and Cycles converge on), the aperture's points a sunflower over the disk
-mapped area-evenly onto the blades' polygon (turned by the rotation, narrowed across by the ratio), ordered over the
-samples apart from their jitter and shutter time; the rigid-mesh cull widens each frustum side by the aperture.
-`--params` `dof: "eevee"` follows the scene's EEVEE scheme instead: its post process (an emulation, `shaders/dof.wgsl`:
-the half-resolution copy that favours the widest blur and dark colours, gathered layers, slight focus, run once on the
-film), or with `use_bokeh_jittered` the jittered camera over most of the aperture and the post process over the rest;
-`dof: "off"` draws the pinhole. An orthographic camera's depth of field stays Blender's (`mkr info`), and so do a
-look's EEVEE passes through a camera with depth of field. EEVEE's own post process is far from a lens: on the lab's
-`dof` case it is 3.66 levels mean \|error\| (11.0 % of pixels over 8) from Cycles' and 4.19 (17.3 %) from its own
-jittered camera; it drops small bright highlights and thin details beside a wider blur and darkens what it blurs.
-mkr's lens is 1.03 (1.6 %) from Cycles and 3.79 (11.1 %) from EEVEE's default frames, the emulation 3.41 (11.5 %);
-on `dof_psf` the lens 3.06 (8.5 %), the emulation 3.70 (9.4 %). On
-a lit MV's DOF shots (36 frames per output, 16:9 and 9:16, final settings; Blender's frames again with every camera's
-depth of field off isolate it from the scene's other gaps) the error the depth of field adds is 0.43 and 0.27 levels
-with the lens, 0.51 and 0.31 with the emulation, 0.98 and 0.80 drawing none: the lens is the default. It costs nothing
-measurable per frame (the samples are there anyway); the emulation 1.2-1.3 ms of GPU at 1080p (`gpu_ms_phases` "dof").
-
-#### mkr's layers
-
-With `engine = "mkr"` mkr (`mkr/`, mk-mmd's renderer of the lit scene from the bake) draws the layers beside its own
-frames too, so a frame needs no Blender at all: `mk render` resolves the layers' object patterns on the bake's records
-(`mkmmd/render/mkr.py`), `mkr info --layers` sorts every layer of the frames between mkr and Blender, and `mkr render
---layers` draws mkr's share into the same files Blender would write (`mkr/mkr/src/layers.rs`, `layers_gpu.rs`):
-
-| Layer | How mkr draws it |
+| Layer | What it is |
 |---|---|
 | `plate/<shot>/`, `bare/<key>/` | a lit frame like the cut's, through the other shot's camera, or with the glitch's objects hidden from the camera and from the shadows |
-| `figure/<key>/` | the objects' coverage as Workbench antialiases it: its 16 sample points and their weights, measured on probe scenes Blender rendered (a sample counts for a pixel by the Blackman-Harris weight of twice its offset), and the curve its film bends the weighted coverage through (an edge loses about 0.13 px) |
-| `point/<key>/` | the bake's world point (`lit.points`) through the shot's camera, `world_to_camera_view`'s numbers |
-| `keep/` | EEVEE's flat emission pass: kept materials white, the others black, an MMD material transparent by its own alpha (hashed or blended as in the frame), everything else opaque |
-| `screen/` | the screen type's meshes through the screen camera, lights off, the Standard view's LUT on the straight colour; the GPU holds only the words on screen on the frame being drawn (a project's whole screen type can run to tens of millions of vertices) |
+| `figure/<key>/` | the objects' coverage, antialiased |
+| `point/<key>/` | the world point through the shot's camera: `(x, y, depth)`, x and y in 0..1 from the bottom left |
+| `keep/` | kept materials white, the others black, transparent where they are |
+| `screen/`, `negative/` | the screen type's meshes through the screen camera, unlit; only the words on screen on that frame are held on the GPU |
 
-Blender keeps what mkr cannot draw: anything seen through a reflection, a fisheye, and what the bake could not hold
-(screen type over the bake's cap: `lit.screen.left_out`); `mkr info` names each such layer and why (`unsupported.layers`
-lists the kinds). A Blender job starts only when something is left for it: frames mkr cannot draw, layers it cannot
-draw, the screen type and keep masks of its frames it leaves (`mk_screen`, `mk_keep` tell the job which mkr draws). The
-report adds per output `blender_layers` (items and screen layers left to Blender) and `blender_jobs`, and mkr's own
-report counts its `layers` and `looks`. `mk render --engine mkr --no-blender` starts no Blender job at all: when
-anything would be left to one it draws nothing and exits 1, its report's `blender_would_draw` counting, per output,
-the `frames`, `layers`, `keep` masks and `screen` type by the reason mkr gave (`mkmmd.render.mkr.blender_share`).
+#### How looks are drawn
 
-On Crimson and Clover (900 frames, three outputs, with a `[post] keep` and a glitch added for the test) `mk render
---engine mkr --preset final` left Blender one job per output, for the eight silhouette frames and their own layers, and
-wrote every file Blender would have (900 frames, 1921 transition and effect layers, 900 keep masks, 861 screen layers per
-output) in 409, 311 and 376 s for 16:9, 1:1 and 9:16 (the draft: 119, 137 and 214 s). Against Blender's own files, all
-three outputs: figures (3702) 0.006 to 0.010 levels mean |error|, 0.009 to 0.014 % of pixels off by more than 8; points
-(1635) the same numbers to the files' six decimals; screen type (2583) 0.04 to 0.09 levels, 0.18 to 0.34 % over 8 (the
-edges of the letters); plates (408) 0.10 to 0.18 levels, 0.31 to 0.61 % over 8, and bare frames (6 of 16:9, against a
-Blender render of the same glitch) 0.18 levels and 0.78 %, as close as mkr's lit frames; keep masks (15 frames of 16:9)
-0.002 levels, 0.006 % over 8. Each pass draws its samples into the layers of a texture array and one compute pass spreads
-them with the pass's filter, in order, and resolves them to the file's bytes (`shaders/layer_film.wgsl`; a grey byte per
-pixel for a figure or keep mask, widened to the file's channels by the PNG writers), read back through a ring of eight
-buffers while the GPU draws the next passes; the screen type's words of a frame are rebuilt in parallel. On Crimson
-and Clover's whole clip (1230 figures and 853 screen layers per output) the flat passes take 7.5, 6.0 and 7.6 s for 16:9,
-1:1 and 9:16 (28.1, 20.9 and 27.9 s when each sample had a film pass of its own), every file the same pixels; a keep mask
-takes about 9 ms.
+A frame or layer in a silhouette or vector look (a shot's or a `[[medium]]` window's) is drawn as passes and finished on the
+GPU:
 
-#### mkr's looks
-
-A frame or layer in a silhouette or vector look (a shot's or a [[medium]] window's: the cut's frames, plates and bare
-frames seen through one, mattes and their backs) is mkr's too. `mk render` sorts each look's objects on the bake's
-records as styles.Looks sorts the scene's (`mkmmd/render/mkr.py`: `look_jobs`, a figure seen through a look loses what
-the look hides) and hands mkr one job per picture; mkr draws the passes Blender's job renders (`mkr/mkr/src/looks.rs`,
-`looks_gpu.rs`) into a spool in memory, and worker processes compose them with the same `compose_silhouette` /
-`compose_vector`, rings and type as Blender's frames (`mkmmd/render/compose.py`: `finish_look`) while mkr draws the next:
-
-| Pass | How mkr draws it |
+| Pass | What it holds |
 |---|---|
-| `flat`, `matte` | Workbench's flat light: the subject and hard accents in their colours (linear, as the look sets `Object.color`), depth-tested; a matte the subject's coverage at twice the frame's size (in a vector look too). Workbench's antialiasing exactly: its 16 sample points (BLI_jitter_init), the Blackman-Harris weight of twice each one's offset, summed in log2 in half floats rounded toward zero (what gives a whole pixel 254 of 255 and a flat #1f1d2e 32 30 47), through the Standard view the bake captures (`looks.lut`) |
-| `soft`, `type`, `knock` | EEVEE with the lights off: the soft accents' coverage and the opaque share of their Mix Shader (each soft material compiled once more with styles.add_weight_aov's AOV), the type's emission held out by the subject and hard accents, the knock-out objects; the look's samples and EEVEE's film filter |
-| `screen_knock` | a silhouette frame's knock-out screen type, reversed out of its figure: drawn as the screen layer draws the rest of the screen type (through the screen camera, lights off), at the screen layer's samples |
-| `id`, `depth`, `shade`, `tex` | the vector look at twice the frame's size, as the Chromium engine draws them: the material ids and planar depth without antialiasing, the studio light with the stencil shadow volumes of the look's light, the texture colour, the last two through Workbench's antialiasing |
+| `flat`, `matte` | the subject and hard accents in their colours, depth-tested; a matte is the subject's coverage at twice the frame's size |
+| `soft`, `type`, `knock` | the soft accents' coverage, the type's emission held out by the subject, the knock-out objects |
+| `id`, `depth`, `shade`, `tex` | the vector look at twice the frame's size: material ids and depth without antialiasing, the studio light with its stencil shadow, the texture's colour |
 
-The bake adds what the looks read: each object's `soft` flag, the image of each material's Workbench texture, the tint
-holders' values on every frame (`looks.tints`) and the Standard view (`looks_lut.bin`). Blender keeps a reflection, a
-silhouette frame whose look's samples differ from the screen layer's while knock-out screen type is on it, screen type the
-bake could not hold, a soft accent drawn BLENDED, instances in a silhouette's flat colours, and a look's EEVEE passes
-through a camera with depth of field. Against Blender's own frames: Crimson's two silhouettes (24 final frames, three
-outputs) 0.003 to 0.004 levels mean |error|, under 0.01 % of pixels off by more than 8; Samurai's draft (60 frames, three
-outputs) silhouettes 0.01 to 0.02 levels, vector close-ups with drawn tones 0.08 to 0.11 levels (0.11 to 0.14 % over 8),
-medium windows (sketch and cel) 0.20 to 0.34 levels (0.10 to 0.30 %); Playing Possum's final 16:9 silhouettes and
-sketches 0.002 levels. A silhouette frame costs about 0.3 s of wall time with eight workers composing.
+`fast_look` (on by default) draws `shade` with shadow maps instead of shadow volumes and only where a tone reads it. It can lose a
+thin cast shadow the exact way draws (a keyboard's on its desk): set `[render] fast_look = false` when a look hangs on one.
+`mk look` follows the same setting, so a still is what the film shows.
 
-A vector look cut out of paper (`cutout`) is finished in mkr itself, on the GPU, straight after its passes are drawn
-(`mkr/mkr/src/cutout.rs`, `cutout_gpu.rs`, `shaders/cutout.wgsl`): `mk render` gives each such job a record in the
-request's looks (`finish`: mkmmd.render.compose.gpu_finish, the job's file, its boil step, the lit threshold as a shade
-byte, the piece and tone of every material id, the tones' colours and steps, each piece's `nearer` when a rule gives one)
-and mkr writes the frame's PNG itself.
-mkmmd.core.cutout stays the reference and the GPU follows it step for step: the same random fields, from numpy's own
-generator ported bit for bit (`nprng.rs`: SeedSequence and PCG64; the scissors' wander, both sheets' fibres, each
-piece's paper and lift), the lit mask opened and closed, the drawn tones' brightness steps as numpy takes them in
-float64 (a table per step of the least blue byte per red and green), the pieces far to near by the median depth of
-each less its `nearer`, each grown by dilate_round's square and cross steps, its colours carried out by `_spread`'s own
-sub-steps, lifted,
-its shadow cast and boxed in its own window with the window's edges held, then the rim, the drop shadow, the papers'
-grain, the box down to the frame in numpy's order and the type laid over it. Every float step is numpy's float32 one, a
-product kept apart from the sum it goes into (the driver would fuse them into one fma, and a scissors' cut that falls
-exactly between two pixels went the other way). What it does not port is composed on the CPU as before, chosen per job,
-and the report's `looks` says how many went which way (`gpu` {finished, seconds}, `cpu_because` {why: jobs}, and `mkr`:
-mkr's own count of its looks with their `phases`, so that `mk render`'s report is mkr's profile too): a
-silhouette look, a crayon's sketch, a matte, a frame with a ring live on it, a `seed` past what mkr carries exactly in 64 bits (seed x 104729 + 3 under 2^64; a sketch's under 2^64); a pass id the job's tables do not hold stops mkr
-as it stops the CPU, and a shadow offset past every window casts nothing, as on the CPU;
-`MK_MKR_LOOKS=cpu` composes them all on the CPU (to check the GPU's against). On a paper theatre of some 25 pieces (final,
-three outputs, 77 frames each: 1200 to 1260 and 16 spread over its four shots, boil steps and a cut-out [[medium]]
-window) the GPU's frames are the CPU's to within one level: 0.000006 to 0.000008 levels mean |difference|, 0.0016 to
-0.0023 % of pixels off by one (where the boxed shadows round the other way: a box sum against numpy's cumulative sums,
-3e-5 at most before rounding), none by more but two pixels of one 9:16 frame, 8 levels, where mkr's passes themselves
-came out otherwise on that run (drawn again, the frame matched; the CPU's frames show the same now and then). A final
-theatre frame's look went from 3.1 s (1:1), 4.2 s (9:16) and 4.7 s (16:9) of wall time with four workers composing to
-0.4 to 0.6 s, its passes included; the cut-out itself takes 0.07 to 0.15 s.
-
-A job mkr finishes itself keeps its passes on the GPU: compute passes (`shaders/look_pack.wgsl`) lay the id, shade,
-texture and type passes out in the bytes a pass file holds (ids u16, shade one byte, texture three, type RGBA) where
-the cut-out reads them, and find what its plan needs of them: the largest id, the figure's box and each piece's median
-depth, exactly as np.median takes it (the two middle depths found by four rounds of radix selection on the depth's
-bits in f32::total_cmp's order, their float32 mean for an even count). Only those numbers and the finished frame are
-read back; nothing is composed or scanned on the CPU (`mkr finish` hands a pass file's passes over the same way). The
-look's shadow volumes are uploaded once per look (every casting mesh's edges and caps; a frame-by-frame shape's each
-frame), and once a frame a compute pass lists the edges that can be a silhouette and the caps of the meshes that cast
-on it, which every sample draws indirectly: the stencil wraps, so the order changes nothing, and an edge is left out
-only where both faces surely face the light the same way (a margin over another compilation's rounding). The report's
-`looks.phases` gives the wall seconds of each phase (`stage`, `id`, `shade`, `tex`, `type`; the cut-out's waits,
-`finish_stats` for the passes' numbers, `finish_boxes` for the pieces' boxes and `finish_out` for the frame, and its CPU
-work, `finish_plan` the plan and `finish_gpu` the rest; `write`, waiting while twice as many pictures as PNG writers
-are queued); `MKR_LOOK_TIMES=1` adds each part's GPU time (`gpu_ms.*`: on stars_calling's café shot, 120
-final frames, the shadow volumes are 304 ms of a frame's 500). That shot went from 113 to 70 s, its 120 frames the same
-bytes as before.
-
-A vector look drawn in pencil (`sketch`, the pencil pen) is finished in mkr the same way (`mkr/mkr/src/sketch.rs`,
-`sketch_gpu.rs`, `shaders/sketch.wgsl`): its record (`gpu_finish`) holds the sketch's numbers, the drawing its clip second
-shows (`_sketch`'s step), the line widths, the lit threshold as a shade byte, per material id its line group and its
-hatch (dense, bare), and numpy's float32 cosine and sine of each dense stroke's angle. shotstyle's `_vector_slots` and
-`_sketch` stay the reference and the GPU follows them step for step: the outline and the inner lines (edges of the cover
-and of the line groups, the depth's breaks, worked in float64 there and as exact float32 pairs here), dilate_round's disc
-as one windowed dilation, `_lit` opened and closed, the dense material's page left by its lines, then stroke by stroke the
-wobble (`_smooth_noise`: its grids drawn by `nprng` from the stroke's own generator, `[seed, stroke, step]`, blended as
-the CPU's BLAS blends them, two fused products), the warp, the hatch (a float32 division rounded as numpy's, the driver's
-is not), the pressure and the paper's grain. The grain is a float32 a pixel of numpy's PCG64 stream: mkr finds the
-generator's state before each run of 64 draws (one 128-bit multiply-add a run) and each GPU thread steps its run in 32-bit
-words. A vector look of flat fills and lines (neither `sketch` nor `cutout`) takes the same record with `fill` for
-`sketch` (the background's and the lines' colours, the tones as the cut-out's record gives them, [group, tone] per material
-id) and the same lines; its fills are the cut-out's (flat, lit or in shadow, drawn by the texture's brightness, cel times
-the texture). On the pencil span of a music video (frames 0 to 1325 at `--preset final`, 1325 frames and 355 plates),
-`mk render` took 1663 s (12694 CPU-seconds, 1660 look jobs composed on the CPU) and takes 57 s (860 CPU-seconds, mostly
-the PNG writers; all 1680 jobs finished on the GPU in 42 s); of its 2660 pictures 2201 are the same bytes and one pixel in three frames differs by more than 2 levels (a dense stroke's edge: the CPU's BLAS rounds some
-columns of the wobble's product apart, the GPU fuses them all, and one ulp moved one pass pixel across the stroke's test).
-`mk render` says before it starts how many look jobs the CPU will compose and why (`cpu_because`), and `mkr finish --look
-FILE.look --finish FILE.json` finishes one pass file with either record (the GPU tests' way in).
-
-A job mkr finishes itself whose whole input is an earlier job's of the run is not drawn: its file is a copy of that
-job's bytes once they land (`job_digest`: each mesh of its look the camera sees, whether the frame shows it and if so
-its posing, records and draws; the camera; the job's look and role; the picture's size; its finish record but for its
-files; with type, soft or knock-out objects in the look also the materials' values and the frame's random seed). The
-report's `looks.linked` counts the copies: a held pose drawn again through a camera that stands still, a plate shot
-frozen over its frames. The jobs it finishes are pipelined two deep, each job's passes handed over in a slot of their
-own: a job's passes are drawn while the cut-out of the job before is on the GPU and the frame of the one before that is
-read back (`cutout_gpu.rs`: plan_hand, lay_hand, out_hand). With those, the z-fail volumes counted where a fragment
-passes "less or equal" (the complement of "greater": the same stencil, and the hardware's coarse depth drops what
-counts nothing) and Workbench's film a vec4 a pixel (it had two), stars_calling's whole cut (2741 frames and 1279
-plates: 4020 looks, 653 of them copies) took 846 to 852 s of mkr at `--preset final` (1835 s before the passes were
-handed over on the GPU, 1271 s after) and 348 s at draft (1011 to 1225 s, then 696 s). The pictures a compute pass reads
-straight after their draws (the look's sample, normals, ids and planar depth, `look_targets`; the layers' samples,
-`layers_gpu.rs` layer_targets) are textures of two layers and two mip levels of which only the first level is used: RADV
-never colour-compresses such a texture (DCC), and compressed, a block came out otherwise now and then: specks of 1 to 15
-levels in a few pixels (in some frames and figure masks in a thousand; the original binary has them too), and under the
-fast look whole plates, its shadow map being fitted to what the normals and the planar depth show: a stale block there
-moved the map and with it every shadow edge of the picture (lit and shade swapped in up to 5900 pixels; 0 to 4 plates
-of each whole run of the cut, with every binary before the normals, ids and planar depth were made so). Two runs of the
-whole cut are the same bytes, and of its 97489 files (frames, plates, figures, points) all but 15 frames are the
-original binary's bytes; those 15 are specks of the original binary's own run (it draws them as the new one does when
-run again). Under the fast look, five whole runs of the cut are the same 97489 files.
-
-`MKR_LOOK_TIMES=1` also times the id pass's numbers for the plan (`id.stats`), the hand-over (`pack`) and the cut-out's
-stages (`cut.lit`, `cut.sheet`, `cut.warp`, `cut.pic`, `lay.figure`, `lay.grow`, `lay.cast`, `lay.compose`,
-`lay.frame`), each its own compute pass; the plan's numbers are added up per 16 x 16 tile before the global counters
-(the same integers, without a frame's pixels contending for one address), and so are the pieces' boxes after the
-scissors' cut (`cut.warp`: 18.9 to 1.5 ms of GPU a café look, 11.8 to 0.9 on the theatre's), which also notes which
-pieces each tile holds. The pieces are laid all at once (`cutout_gpu.rs` lay_tables): every piece's mask grown and its
-colours carried out a 16 x 16 tile at a time (`lay.grow`), then every piece's shadow a tile at a time (`lay.cast`), each
-in one dispatch for all pieces (a tile a piece fills, or that no step of its growth reaches, is done at once; the
-colours are carried only in a tile with a pixel grown past the piece's own, each step only over the pixels that can
-still reach the tile, and a shadow's last two box passes only over what the tile reads of them), then
-every pixel of the figure's box walks the pieces over its tile far to near (`lay.compose`); a plan whose growth or
-shadow reaches past what a tile's region holds is laid piece by piece (`lay.pieces`), and the figure's mask is grown a
-bit a pixel. The same bytes; the cut-out 29 to 19.5 ms of GPU a café look and 46 to 24 on the theatre's (with `tuck`:
-65 to 24.7 and 108 to 30). At start-up each image file is decoded once (Blender's copies of one image share its
-texture: stars_calling's 128 images are 93 files) and the files on all the CPU's threads at once, while the pipelines
-are made on threads of their own; a file's decoded levels are kept between runs in `$XDG_CACHE_HOME/mkr/images` (else
-`~/.cache/mkr/images`), named by the file's path, size and modification time, its colour space and how mkr converts
-images, and removed once no run has read them for 30 days.
-
-`[render] fast_look` (true by default; `false` draws the passes as above, which is also what mkr does by itself and what
-`mk parity` compares with Blender; read by `mkmmd.render.mkr.fast_look`, in mkr's tunables as `look_fast` and so in every
-frame's key: frames drawn the other way are drawn again) draws the vector look's shade and texture passes the fast way (`looks_gpu.rs`
-shade_encode_fast, tex_encode_fast; `shaders/look_fast.wgsl`, `look_shadow.wgsl`): one unjittered sample at twice the
-frame's size (the id pass's raster, whose planar depth places each pixel in the world), the look's light's shadow from
-a depth map along it instead of the stencil volumes (8192 texels across each axis's power-of-two extent of metres
-over the receivers the sample shows, its origin on the texel grid so the texels hold still in the world; reaching 100 m
-toward the light; looked up a texel along the normal and a texel toward the light, filtered over 2 x 2 texels), and
-each pass's sample through Workbench's film with the 16 samples' 3 x 3 weights summed (their jitters' average kernel)
-in place of 16 jittered samples: the paper's frayed edges, which the texture's antialiasing gives the drawn tones, stay
-(one sample without the kernel cut them clean and doubled the difference). On stars_calling's café shot (120 final
-frames) a look's passes take 8 ms of GPU instead of 360 (the shade 4 ms instead of 333, its volumes 296), the cut-out
-50 ms, the looks 6.0 s of wall time instead of 45.4 (mkr 15.6 s instead of 52.8); against the exact frames 0.27 levels
-mean |difference|, under 1 % of pixels off by more than 8 (along the paper's edges and in drawn eyes), and the same to
-the eye at three times their size. The street sample (120 frames and their plates): 10.9 s instead of 22.4 s. The
-whole cut (2741 frames, 4020 looks of which 653 copies, 4240 figure masks): 133 s of mkr instead of 846 to 852, a drawn
-look 6 ms of GPU for its passes and 20 ms for its cut-out (15 of them laying the pieces); between consecutive frames
-the share of pixels the fast look moves by more than 6 levels where the exact one stays within 1 is about that of the
-reverse (0.02 to 0.13 % on the café, the strings close to the lens, a fast pull-back and a two-shot's plate). The cut
-as posted (its close shots' cut-outs tucked, the strings laid inside the neck's piece): `mk render` 108 s instead of 872
-to 947; a frame's pixels off by more than 8 levels 0.5 to 3.2 % (most in the wide shots of the room, along every paper
-edge), a plate's 0.2 to 0.7 %, by more than 48 levels 0.03 %, the figure masks the same bytes; the same to the eye at
-three times the size on the frets and strings, an ear's tuft and the drawn eyes.
+A look with a `seed` past 64 bits (seed x 104729 + 3) is refused.
 
 ### Post
 
@@ -9689,191 +8692,37 @@ composites the cut effects over the cut's frames, lays the craft type that goes 
 ([Craft type](#craft-type)), draws the `[[fx]]` and the lens streaks (`streaks`, below) from the result, lays the screen
 type over it (with the rest of the craft type), turns the frames of the loop's wrap over frame 0 as finished, then grades the frames and encodes
 `<project>/out/<name>_<output>[_<preset>].mp4` (the preset is left out of the name for `final`) with `[audio]` (`file`, `start` = song
-seconds at clip time 0): H.264 (x264, `--crf` 15, yuv420p converted with the BT.709 matrix to limited range and tagged so, as players
-take HD video; even size) and AAC 320k with a 60 ms fade-out, at 44.1 or 48 kHz,
+seconds at clip time 0): H.264, yuv420p converted with the BT.709 matrix to limited range and tagged so, as players
+take HD video; even size; and AAC 320k with a 60 ms fade-out, at 44.1 or 48 kHz,
 the nearer to the file's own rate (a 96 kHz master is resampled: players and platforms take those two). A clip of one frame
 (`[project] duration` of one frame) is a still: each output's graded frame is written as `<name>_<output>[_<preset>].png`, at
-its own size, with no sound (the sim and cloth reports then measure its frame and the two before). A missing frame or layer is an error
+its own size, with no sound. A missing frame or layer is an error
 unless `--allow-gaps` (the previous frame repeats; the plain cut shows where a layer is missing); `--to DIR` also copies the videos;
-`mk look` composes the same way for the images it shows. The report has each video's frames, size, `screen_type_frames`, and the darkest luma
-after the grade (`min_luma`), the encoder, the processes (`jobs`) and whether the GPU finished frames (`gpu`: true, or why not).
+`mk look` composes the same way for the images it shows. The report has each video's frames, size, `screen_type_frames`, the
+darkest luma after the grade (`min_luma`) and the encoder.
 
 With `[look] breathe` ([Lights and the look](#lights-and-the-look)) every colour post takes from the palette is resolved
-with both palettes and mixed by each frame's mix (`mkmmd.post.Breath`): the cut's plan is made with each palette and on
-every frame each of its entries (a transition, an insert, a glitch, an `[[fx]]` entry, the loop's wrap) is the first's
-with whatever differs mixed that far toward the second's (`mkmmd.core.breathe.Pair`: colours as display-space floats,
-as `"a:b:t"` mixes them in sRGB; the same object at mix 0 and 1, copied only where it differs between them), and the
-grade's colours with it: the floor mixed between the two palettes' floors (their darkest slots), the split toning's
-colours, the halation's and the streaks' tints (`mkmmd.post.Mixed`). Footage and photographs keep their own colours.
-What an effect keeps from frame to frame is kept by the colours it was drawn in; mkr-post gets each frame's grade in its
-job, and a mandala's shape tiles in colours strictly between the two palettes' are written for their frame alone and
-removed by mkr-post once read (`FrameFx.passing`, Tile::File `once`), so however long a breath, the scratch folder holds
-the two ends' tiles and those of the frames in flight. An entry that is not the same thing with both palettes (a
+with both palettes and mixed by each frame's mix: the cut's plan is made with each palette and on every frame each of its
+entries (a transition, an insert, a glitch, an `[[fx]]` entry, the loop's wrap) is the first's with whatever differs mixed that
+far toward the second's, and the grade's colours with it: the floor, the split toning's colours, the halation's and the
+streaks' tints. Footage and photographs keep their own colours. An entry that is not the same thing with both palettes (a
 string, a count or a key only one of them has) is a usage error that names it, before anything is drawn. `mk look`
 previews the effects in the same colours.
-
-The frames are finished by worker processes over chunks of about a dozen consecutive frames and handed to the encoder in
-order (`mkmmd/postframes.py`): `--jobs N` or `[post] jobs` (default: up to 4, fewer when half the memory available would
-not hold them at a worker's peak, about 1.7 GB at 1920 x 1080; one process for a little work), counted as each output
-starts: an output's workers are its own and stop with it, so the next one is not counted against the memory idle
-workers of the outputs before still hold (which left the last of a 22 s show's three final outputs one worker, against
-three for the others). They are the frames one
-process makes in order: a missing frame repeats the last one rendered before it in any chunk, the wrap's frame 0 as
-finished is finished afresh by a worker that needs it, and a chunk only starts on a frame where no effect holds a picture
-of the frames before (a film's frame over its step, a booth's captures, an eraser's frame, a mosh with a flow:
-`FrameFx.safe`). Two things remain that can move a level here and there: OpenCV and numpy round a pixel differently when
-a picture's memory is aligned otherwise (the same pass started at another frame shows it too), and footage relies on
-OpenCV seeking to the exact frame (checked on every clip frame Crimson and Clover shows). On Crimson and Clover's final
-16:9 cut (900 frames, four workers) 883 frames are byte for byte today's; of the 17 others, those checked differ in one
-pixel by one level.
 
 The encoder is `[post] encoder` or `--encoder`: `vaapi`, the default for every preset (the card's H.264 encoder on the
 config's `vaapi_device`, constant QP `--crf`: 10 for the final preset, 18 for the others), or `x264` only when asked
 (libx264 at `[post] x264_preset` or `--x264-preset`, CRF `--crf` 15; without a preset `slow` for the final preset and
-`veryfast` for the others). QP 10 is visually lossless where x264 slow at CRF 15 was not quite: on 600 final frames of
-Stars Keep On Calling (1080 x 1920), against the same frames converted losslessly, its luma is 51.0 dB on the mean frame
-and 49.3 on the worst (x264 slow: 51.7 and 44.2), no pixel off by more than 8 levels (x264 slow: 49) and 0.07 % of them
-by more than 2 (2.3 %), at 2.7 times the file (the file is uploaded and encoded again anyway); QP 18 is 45.8 dB, x264
-slow's size. x264 slow took 26 s for those frames on the machine's CPU, the card 11 s with the frames' YUV still made on
-the CPU.
+`veryfast` for the others). QP 10 is visually lossless where x264 slow at CRF 15 was not quite: on 600 frames of
+1080 x 1920, against the same frames converted losslessly, its luma is 51.0 dB on the mean frame
+and 49.3 on the worst (x264 slow: 51.7 and 44.2), no pixel off by more than 8 levels (x264 slow: 49), at 2.7 times the file; QP 18
+is 45.8 dB, x264 slow's size.
 
-By default (`--no-gpu` or `[post] gpu = false` turns it off: every frame is then finished by the worker processes on
-the CPU, within a level of the GPU's; so is an output when no `mkr-post` is built, the report's `gpu` saying why)
-`mk post` hands what mkr-post can do of each frame to the GPU (`mkr/mkr-post`, driven by
-`mkmmd/postgpu.py`): the frame effects it draws, the screen type (the ordinary layer over the picture, then a frame's negative
-layer, `negative/<frame>.png`, inverting it: the job's `layer` and `negative`, kernels `composite` and `negate`), the keep mask, the grade and the bytes for the encoder,
-the rest of a frame (cut effects, the other kinds, entries before the last one it
-cannot draw) worked out by the workers and handed on as a picture; the loop's wrap, `halation`, `streaks`,
-`[[post.span]]` and a frame with an `[[fx]]` marked `under` inside a cut effect's window stay on the CPU (with any of
-`halation`, `streaks` or spans, the whole output does). Each kind it draws has a module in `mkmmd/gpufx/` that works the frame's
-numbers out with the same `FrameFx` methods the CPU path uses, and `mkr/mkr-post/src/fx/<kind>.rs` with
-`shaders/fx_<kind>.wgsl` draws the pixels; what an effect keeps from frame to frame (a mosh's picture, a film's print)
-stays on the GPU, and a frame whose keeping started on the CPU stays there. A picture or layer that is not an 8-bit PNG
-of the output's size (the CPU path resamples it) leaves its entry to the CPU. mkr-post writes each finished frame
-straight into the encoder's pipe (`serve --stats FD`: its index and darkest luma come back on a pipe of their own), a
-frame finished on the CPU handed through it in order (`finished` jobs). The worker processes (`--jobs`, default up to
-3 on this path) only plan the frames (reading a frame's picture where they work on it, not its screen type or keep
-mask, which mkr-post reads), up to 32 ahead of mkr-post, and plan a heavy frame (one whose picture they work
-out whole: the entries before a pixel sort, some fifty times a plain frame's work) long before its turn, from the
-output's start, on one worker fewer than `--jobs` at most and with 512 MB of such pictures waiting at most
-(`postframes.EARLY_BYTES`), so the frames round it never wait for it; a group of consecutive heavy frames is cut into
-one run for each of those workers, so each reads its clips on from frame to frame rather than seeking them afresh. A
-thread of mk post's own sends mkr-post the jobs in order, a footage op's clip frame decoded and fitted there first (one
-decoder a clip, read in order, as the CPU path reads them), while the main thread takes the planned frames from the
-workers and mkr-post's answers. A clip frame decoded for one output is fitted on a thread of its own for the outputs
-after it whose entry shows the same clip on the same frames (once their first frame says their size), into rgb24 files
-under `.mk/cache/post/` (on disk, a quarter of its free space at most) that mkr-post reads and leaves until the run
-ends, so a run decodes each clip frame once, not once an output (`gpufx.footage.Kept`). A scope's stems are read once a
-process, not once an output. mkr-post reads the files a frame needs on eight threads, twelve jobs ahead of the one on
-the GPU (`postgpu.THREADS`; with four, stars_calling's frames waited 11.6 ms each for theirs), each PNG row packed into
-the words the GPU takes as it comes out of the decoder (a figure layer's luma as one byte a pixel, widened on the GPU),
-and those threads write the frame, its screen layer and its keep mask into buffers the GPU copies from and upload what
-the ops read (a plate, a clip frame, a cut frame before; not a figure layer, nor a file kept for many frames), so the
-thread that hands the frames' work to the GPU copies none of them (`engine::Layers`, its `engine::Files`; `fx::stage`).
-A frame's input layers come through `engine::Layers`, the PNG reader its first implementation, and the engine runs on a
-device and queue its caller made (`gpu::Gpu::from_device`): the renderer's frames are to come in on the device that drew
-them, with no file between. The outputs go one after another (one mkr-post on
-the card at a time: `mkmmd/gpulock.py`); each output's setup (its pipeline built, its files
-checked) is worked out on a thread while the output before it is finished (the first one's while the GPU is waited
-for), and each encoder writes its last frames while the next output starts. The kinds, and what else of them stays on
-the CPU:
-
-| Kinds | On the CPU |
-|---|---|
-| `zoom`, `lens`, `push`, `shock`, `split`, `slab`, `melt`, `kaleido`, `tunnel` (with a `mask` too: the hole filled, the figure laid back as a sticker) | |
-| `echo`, `slitscan`, `trails`, `scope` (its trace drawn on the CPU) | a slit scan whose ages do not run one way |
-| `mosh` (the cut's motion, or a flow's moves, worked out on the CPU) | a frame the cut has not rendered; a flow whose frame before went the CPU's way |
-| `pixelsort` | lines over 4096 px; and it is always the first op of its frame (below) |
-| `footage` (the clip decoded and fitted by OpenCV as the CPU path reads it, in the planning process, and handed over as rgb24: an enlarging fit's bicubic is IPP's, which no kernel would match) | a pattern round a contained clip |
-| `liquid`, `flood`, `spiral`, `tint`, `invert`, `halftone` | |
-| `shapes` (the cells, their deal and each pixel's cell worked out by the workers, the box blur at each cell's middle and the shapes drawn by mkr-post; the layout before too while a new one pops in), `key` (a `burn`'s frames read from the cut's PNGs and keyed again at their own tolerance, a `clip` back decoded and fitted as `footage`'s is, a `delay` frame read as an echo's; a grown key's front, blocks, noise and ember, blocks round a figure a `ground` mask keeps read pixel by pixel (its nearest body pixel an exact Euclidean one, not OpenCV's chamfer), a sky's picture or a clip seen through a view and graded behind it, as [Keys pushed too far](#keys-pushed-too-far) says; a picked colour, or colours that move without a `burn` trail, as each frame's colour, the pick read once off the picture as it reached the key: the frames picks are read on are rendered as the key's sources, `mkmmd.core.colorkey.sources`, so `mk look` and a `--frames` run have them) | a figure layer, or a cut frame a `burn` or `delay` reads, that is not an 8-bit PNG of the output's size; a mend, colours that move under a `burn` trail, a `view` without its `grade` or a grade without a view, blocks round a figure a `ground` mask keeps (not in luma) on a `burn`'s trail frames, blocks over 128 px or an ember reaching over 256 of them, a sky that stays on the CPU (the key stays there, whole) |
-| `mandala` (sprite, shape and figure rings, the centre figure, pattern backs, googly eyes and smiles) | a figure moved by `keys`, `at` or `height`; a silkscreen fill |
-| `paintapp` that is only stamps (`ui = false`, `cursor = false`, no `bucket`, `eraser` or `undo`: each stamp a sticker in the order it landed, popping, turning, drifting and fading, with its die-cut edge, shadow, googly eyes and smile; the pupils' and sparkles' coverages drawn by the workers, as the CPU path draws them; an `aspect` table's own `at` too) | a paint app with the chrome, a cursor, a `bucket`, an `eraser` or an `undo` (the entry stays on the CPU, every frame of it) |
-| `grid` (colour and picture backs, silkscreen fills) | pattern backs |
-| `stack` | wallpaper bands, era looks, squash, silkscreen and copies under 0.75 |
-| `doodle`, `label`, `camcorder` (strokes, text, leaders, the tape's random parts and its stamp drawn by the workers), `film` (in a `rect` too: its box printed as a picture of its own) | |
-| `star` (its rays, core and glow worked out over the box it reaches, the mask and the burn), `mist` (its blurs made as `mkmmd.haze.blur` makes them: shrunk by area, OpenCV's Gaussian with the edge repeated, enlarged back) | a `mask` whose figure layer is not an 8-bit PNG of the output's size |
-| `sheet` (its live sticker: the figure cut from its plate `shot` or from the picture, laid by the map the workers work out with `SheetFx`'s own methods (`at`, `height`, `pivot`, `keys`, a slap's lift and squash, the desk's `drift`), its rim grown round it or round its core opened by `thin` (live_rim's bounds on the exact distances, whole px squared), its shadow lifted as the slap lifts it, mixed in by the strength) | paper, hollows, doodles, tapes and scribbles; a table (`clip`); a peel from its `t` on; the frames a slap's dust flies on; a sheet a zap or a trail follows |
-| `fuse`, `thread` (their masks drawn by mkr-post as OpenCV 5's antialiased lines draw them, byte for byte: the workers work out each `cv2.line` and `cv2.polylines` call, `mkmmd.fuse.segment`, `mkmmd.thread.outline`; mkr-post works each segment out into OpenCV's own primitives in its integers and doubles, numbers a segment: the quad and round caps of a thick line, each walk's clipped ends and steps, each fill's edges by scanline band, `fx/lines.rs`; every pixel is the GPU's, run through the primitives that reach it in OpenCV's order; then the fuse's glow, embers, sparks, flares, burn and screen, the thread's area shrink, blur and lay, as the CPU path's numpy) | a fuse's `mask` whose figure layer is not an 8-bit PNG of the output's size |
-| `sky` (a clip layer through its `view` and a true-colour grade, its frames decoded by mkr-post itself as the true read decodes them: the clip's own planes, clip index i the frame on screen at (i + 0.5) / fps by the frames' own timestamps (its packets', probed once: the same frame wherever a reader started; ffmpeg's own cut after a seek is a frame early now and then, so a run keeps the timestamps, seeks four frames early and cuts by timestamp), from ffmpeg runs read on in order and started again only on a jump back or 120 frames ahead, each decoding three frames past the furthest asked on a thread of its own (twelve kept behind it) and started before it is needed (mkr-post reads 240 jobs ahead of the GPU to name the frames they will ask; three runs a clip, a want never letting go of one; a clip's runs let go of once nothing has asked for it in 3000 asks), on the card (`-hwaccel vaapi` on the config's `vaapi_device`) for an H.264 clip, whose planes it gives byte for byte as the software decoder does; the planes made RGB, carried, warped (OpenCV 5's bilinear and bicubic warps) and graded on the GPU (`fx/clip.rs`, `fx/sky.rs`); the melts; a smear, its held picture kept by mkr-post from frame to frame and worked out again from the smear's start when the frame before went another way, along a made-up motion as the CPU carries it or along the new clip's own: OpenCV's Farneback flow worked out on the GPU in float32, `fx/farneback.rs`, so a block now and then moves a pixel otherwise than the CPU's; a key that names a sky draws it, the entry itself nothing; a grade by warmth, each pixel's stretched luma and warmth through the cool and warm ramps' tables on the GPU (`fx/sky.rs` `Ramps`), the clip decoded through OpenCV's matrix as the CPU's grade reads it, not the true read) | the clear sky's `paper`, a segment of `layers`, a clip's `trails`, a table's segment, a smear out of a table |
-| `pixels`, `screens` (mkr-post only, [Pixels and screens](#pixels-and-screens-the-canvass-pixel-look): the grid, the pop's squash and sparkles, the wall's tiles and each set's clip frame worked out by the workers; the cells sampled, outlined, dithered and drawn by mkr-post, the clips decoded by it as a sky's are, a dithered ground held by it from frame to frame) | everything: there is no CPU path (`mk post` without `--gpu` cannot draw them) |
-
-Before the first frame `mk post` checks that no entry mkr-post alone draws (`mkmmd.core.framefx.native_only`: a sleeve, dust, pixels, screens, a paint app's grid, a mosh holding a picture, clearing or adding to a flow) comes before one in the table the CPU alone draws on the same frames (a kind mkr-post lacks or draws only first, or its kind module's `cpu_frames`): the CPU would have to draw the first, so the run stops before it starts with one sentence naming both entries, their frames and seconds (`mkmmd.postgpu.clash`): put the second before the first or make it one mkr-post draws.
-
-An entry limited to a `rect` goes to mkr-post whatever its kind: its ops are bracketed by two generic `rect` ops
-(`mkr/mkr-post/src/fx/rect.rs`, `shaders/fx_rect.wgsl`; `mkmmd.postgpu.ops`): `begin` keeps the picture as it reaches the entry,
-`end` puts it back outside the rect, `before + (after - before) * m` with `m` the rect's ramps (`picturefx.rect_ramps`, rows
-then columns over the whole frame, written once to a file named by their bytes and kept), as `FrameFx._apply` keeps it. A
-`film` still prints the rect's box itself. The frames' clips (a `footage` entry's, a `key`'s) are decoded and fitted by OpenCV
-in the process that sends the jobs, one thread, as the CPU path reads them; `mkmmd.footage.source` keeps as many decoders
-open as fit 600 MB (`OPEN_BYTES`: a clip counts 36 bytes a pixel, 75 MB at 1080p, 300 MB at 4K; the last two always), so that
-four clips shown together (a peak of four keys, each over a clip of its own) are not reopened, and seeked from a key frame,
-on every frame: that thrash was 1.5 s a frame, the whole of a 243 s post of bros' 773 draft frames, which now takes 20 s.
-
-Its kernels follow the numpy and OpenCV code they replace: warps and remaps sample at float coordinates with fused
-multiply-adds as OpenCV 5 does (bit for bit), antialiased lines are blended as its drawing.cpp blends them (bit for bit:
-`tests/test_gpu_fuse.py` draws thousands of random lines and polylines both ways), sorts pack their keys as numpy does,
-the vignette, the grain and the 1/255 table come from numpy. Each kind matches the CPU path within a level on every frame
-of the projects that use it (Crimson and Clover, Samurai, Vega, Playing Possum), and `tests/test_gpu_*.py` hold every
-path to it on synthetic pictures. Over Crimson and Clover's 900 final 16:9 frames, every entry but those before its
-pixel sort drawn by mkr-post, no pixel is
-off by more than one level from the CPU path (at most 16,609 pixels a frame off by one, 671 on the median frame). A pixel
-sort is chaotic in its input: a key a float's last bits higher can land in the next of its 16-bit steps, or a pixel cross
-a run's threshold, and pixels move along their runs (1e-6 of noise in the picture moved thousands of pixels of a Crimson
-frame by up to 99 levels). Effects drawn on the GPU before it, each within a level, would hand it another picture, so
-on a frame it sorts the entries before it are worked out by the workers and mkr-post sorts exactly the CPU path's
-picture (`postgpu.first`). Each frame's bytes are taken back and written out on a thread of their own while the GPU goes
-on with the next (six frames in flight); a pass's parameters are a uniform buffer made once for the same bytes and kept
-(`Gpu::uniform`). Nothing of a frame is read back while it is drawn but the box of a figure
-mask's sticker (the figure as the remap left it, which only the GPU has) and the support of a stack's figure warped by a
-map that turns: a figure layer's coverage is summarised as it is read (each row's and column's largest byte, a bit per
-covered pixel: `fx::Cover`, on the reader threads), and the boxes a masked remap fills, a footage lays its figure over
-and a stack cuts its layers from come from it, through a map that keeps the axes exactly as the warp kernel samples
-(`figure::carried_support`); a fill's pushpull runs only when the GPU finds a hole pixel no ground mirrors into (its
-passes dispatched indirectly, all or none of their workgroups), a masked melt that moves nothing is put back on the
-GPU, and a film's grain spread is folded in 64-bit floats on the GPU where the device has them (the row sums read back
-and folded on the CPU otherwise). Coverages, rings and shadows are single-float planes (`fx/plane.rs`), worked out over
-the box they reach with the frame's coordinates and borders (a pasted figure's: every pixel as over the whole frame),
-and a Gaussian blur reads each run of a row into a workgroup's memory once, the same taps summed in the same order.
-With `MKR_POST_PROFILE=1` mkr-post logs each frame's time waiting for its files, drawing and handing it on, each op's
-CPU time and each file read, and GPU timestamps after every op and its stages (`profile gpu frame K step=ms ...`,
-without holding the frames back), as `profile ...` lines on its stderr, which mk post keeps in `mkr-post.log` in the
-run's scratch folder until it ends; `MKR_POST_PROFILE=passes` adds a timestamp after every pass, `k_<kernel>`.
-
-On Crimson and Clover's three outputs (900 final frames each, VAAPI encode) `mk post --gpu` took 76 to 82 s on this
-machine while other jobs kept its load at 6 to 21 (31 to 33, 16 and 24 to 26 s for 16:9, 1:1 and 9:16; every frame
-within a level of the build before, 883 to 894 of each output's 900 identical), against 90 and 102 s for that build in
-the same GPU turns, once each clip frame was decoded once a run, consecutive heavy frames planned in one run a worker,
-figure layers sent to the card at a byte a pixel, the frames' files staged for the card by the threads that read them
-and each output's setup worked out while the output before it was finished; 187 s with the first mkr-post on a quiet
-machine. The CPU sets the pace, not the card (busy 49 to 52 %): about 200 s in mkr-post (most of it decoding PNGs: some
-3,100 an output, and its one thread that hands each frame's work to the card, some 20 ms a frame), 80 s in mk post's
-own process (most of it decoding the clips' frames, 698 an output, once for the three), 150 s in the workers (about
-half of it the 18 heavy frames an output) and 46 s in ffmpeg (the encoder's YUV made from the RGB frames). With the
-final sampling ([mkr](#mkr): its samples), `mk render --engine mkr --preset final --post --post-args "--gpu --encoder
-vaapi"` finishes the three videos in 227 s on a quiet machine, against 5508 s in Blender and numpy (3292 s of render,
-2216 of post); run one after the other, the render takes 197 s (60, 50 and 83 s for 16:9, 1:1 and 9:16; 47, 39 and
-68 ms of GPU a lit frame) and `mk post --gpu` 64 s (30, 13 and 21 s).
-
-`--follow` takes the frames as a running `mk render` writes them. Before it draws, mk render writes each output folder's
-manifest, `render.json` (`mkmmd/core/progress.py`): its process, the clip frames it leaves there and, when the engine can
-say (mkr's can), the files every frame gets: the frame, its layers (the cut effects' and the collages' items), its screen
-type where the frame has any, its keep mask. It marks the manifest done when it stops, with the error that stopped it.
-mk post then plans each frame once every file promised for it and for the frames before it is all there: a PNG once it
-ends with its IEND chunk (Blender writes a frame over its claim in place, mkr renames a finished file into place), a
-point once it parses (a heavy frame is planned before its turn only once its files are there). A cut effect that
-settles its scale over its window (an expand, a collapse, a slice) waits for the whole window first. A render that
-stops without a promised file is an error naming it, and a manifest whose process is gone counts as stopped. Without a
-manifest (another engine, no render running) it waits a minute for one, then takes the folder as it is. `mk render
---post` starts `mk post --preset P --follow` for the same outputs alongside the render, inside the render's own hold of
-the GPU lock (the two are one job: mkr and one mkr-post on the card; a `mk post --follow` started on its own waits for
-the render's hold to end), `--post-args "..."` adding its flags (e.g. `--gpu --encoder vaapi`), and adds its report
-under `post`. mkr draws an output 48 frames at a time (`mkr/mkr/src/main.rs`): those frames' lit frames, then their
-flat layers and their looks' passes (`Renderer::draw_flats` with the layer kit made once), so a frame's files land a
-chunk after it is drawn, the files the same bytes as when every lit frame came first.
+Every pixel is made on the GPU (`mkr-post`): the clips decoded by ffmpeg, on the card for H.264, the cut effects, the
+frame effects in the table's order, type, grade and the encoder's bytes. What an effect keeps from frame to frame (a mosh's
+picture, a film's print) stays there; a run that starts in the middle draws the frames before that it needs.
 
 `[audio.master]` (or `master = true` in `[audio]` for the defaults) masters the clip's audio for small speakers before it is
-encoded (`mkmmd/master.py`, numpy only). A phone's speakers play little below about 250 Hz, so a mix whose kick or 808 lives
+encoded. A phone's speakers play little below about 250 Hz, so a mix whose kick or 808 lives
 at 50-150 Hz loses its booms there (Hello Brooklyn's 808s: 94 % of their energy under 150 Hz) while big speakers thump. The
 booms are a lane of `[audio] hits` (clip seconds), and everything happens on them: the low band under `split` around each
 boom is saturated into overtones a phone can play (the ear hears the missing fundamental from its harmonics) and mixed in,
@@ -9916,7 +8765,7 @@ inverted picture is graded) or, with `"over"`, the finished, graded one.
 |---|---|
 | `halation` | `{strength 0.22, radius 0.012, threshold 0.72, tint "rose"}`: glow around highlights (radius as a fraction of the frame height), tinted like film halation; off unless the table has a key |
 | `saturation` | 1.06 |
-| `keep` | `{cast, materials, saturation 1.0}`: those materials of a cast member (PMX names; her irises: `["瞳"]`) keep their colour where they are seen, at `saturation` of the frame's own instead of the grade's (a black-and-white picture with only her eyes in colour: `saturation = 0.0` beside it). `mk render` draws the mask beside each frame, `keep/<frame>.png`: an EEVEE pass with every material a flat emission, white for the kept ones and black for the rest, so what stands in front hides them as in the picture (MMD materials see-through by their own alpha, texture included; anything else opaque), linear, antialiased. Screen type laid on under the grade is graded as type; inside a cut effect's window or an `[[fx]]` the frame is graded whole, and at the loop's wrap the masks of the page and of frame 0 under it turn with the page; a missing mask is an error unless `--allow-gaps`; the report counts `keep_frames`. An unknown member, key or material is an error that lists what there is |
+| `keep` | `{cast, materials, saturation 1.0}`: those materials of a cast member (PMX names; her irises: `["瞳"]`) keep their colour where they are seen, at `saturation` of the frame's own instead of the grade's (a black-and-white picture with only her eyes in colour: `saturation = 0.0` beside it). `mk render` draws the mask beside each frame, `keep/<frame>.png`: a pass with every material a flat emission, white for the kept ones and black for the rest, so what stands in front hides them as in the picture (MMD materials see-through by their own alpha, texture included; anything else opaque), linear, antialiased. Screen type laid on under the grade is graded as type; inside a cut effect's window or an `[[fx]]` the frame is graded whole, and at the loop's wrap the masks of the page and of frame 0 under it turn with the page; a missing mask is an error unless `--allow-gaps`; the report counts `keep_frames`. An unknown member, key or material is an error that lists what there is |
 | `contrast`, `pivot` | 1.10 around the pivot 0.60: midtone contrast |
 | `split` | `{shadows "iris", highlights "gold", amount 0.06}`: split toning toward palette slots; off unless the table has a key |
 | `vignette` | 0.12: corner darkening (a fraction) |
@@ -9933,7 +8782,7 @@ grain = { amount = 0.01 }
 
 #### Spans
 
-`[[post.span]]` grades a part of the clip its own way (`mkmmd.post.Spans`): a neon room at night that wants a pink
+`[[post.span]]` grades a part of the clip its own way: a neon room at night that wants a pink
 halation and a heavy vignette, then a bright collage that wants neither. A span's grade is `[post]`'s grade keys with
 the span's laid over them: a key it gives replaces that key's whole value (`halation = false`, `split = false` or
 `floor = false` turns that part off in the span) and what it leaves out is `[post]`'s; everything else of `[post]`
@@ -9941,7 +8790,7 @@ the span's laid over them: a key it gives replaces that key's whole value (`hala
 
 | Key | Meaning |
 |---|---|
-| `from`, `to` | clip seconds (required): the span holds the frames a `[[shot]]` with the same numbers holds, `round(frame0 + from x fps)` up to, not with, `round(frame0 + to x fps)` (the shots stage's rounding, `mkmmd.core.transition.frame_of`), so its grade switches on the cut |
+| `from`, `to` | clip seconds (required): the span holds the frames a `[[shot]]` with the same numbers holds, `round(frame0 + from x fps)` up to, not with, `round(frame0 + to x fps)` (the shots stage's rounding, `transition.frame_of`), so its grade switches on the cut |
 | `fade` | the seconds its grade takes to come in after `from` and to go out before `to`: one number for both ends or `[in, out]` (default 0: the span's grade whole from its first frame to its last) |
 | `contrast`, `pivot`, `saturation`, `split`, `floor`, `toe`, `halation`, `vignette`, `grain` | the grade's keys (above), for the span |
 
@@ -9953,8 +8802,7 @@ copies of either), so a fade does not thin the grain; one with another `size` or
 `[look] breathe` a span's colours breathe as `[post]`'s do. A key a span does not give, `from` not before `to`, a span
 with a frame outside the clip, a fade longer than the span (`in + out` over `to - from`) or two spans with a frame in
 common is an error before anything is drawn that names the span, counted from 0 in the file's order (`post span 1
-(12.0-20.0 s): ...`). mkr-post takes an output's vignette and grain once and mixes no two grades, so `--gpu` leaves a
-project with spans to the CPU (the report's `gpu` says why). `mk look` composes the cut as mk post does before the
+(12.0-20.0 s): ...`). `mk look` composes the cut as mk post does before the
 grade, so neither `[post]` nor a span shows in its images.
 
 ```toml
@@ -9977,11 +8825,29 @@ fade = [0.5, 0.0]
 vignette = 0.0
 ```
 
+#### In one process
+
+`mk render --post` draws, finishes and encodes in one process, and no picture is a file: a frame or a layer is handed to the
+effects on the GPU as it was drawn, and the finished picture is the one `mk render` and then `mk post` make, byte for byte. It is
+kept there until the last frame that reads it is finished (an echo's for its delay); past 2 GB of them the renderer waits,
+and the oldest go to the project's cache and come back from there.
+
+**A part of the clip.** `mk render --post --frames 481:600` makes a video of those frames alone, with their part of the
+song: `out/<name>_<output>_481-600[_<preset>].mp4`. They come out as in the whole clip: the frames before them that their
+effects read are drawn too and left out of the video.
+
+**What stays.** The video itself keeps the finished frames. A group of 120 of them, from one IDR frame to the next, is known
+by a digest of all it is made from: its frames' keys, their effects, the grade, the encoder's settings, and for an effect that
+carries something on from frame to frame the frames before. The digests are written down in
+`.mk/cache/film/<preset>_<output>.json`. The next `mk render --post` draws and encodes only the groups whose digest changed and
+puts them and the others, taken from the file as they are, together with the song. The report's `kept` counts the frames that
+stayed; `--fresh` makes them all anew.
+
 #### Excerpts
 
 `[[excerpt]]` is a span of the clip that `mk post` also writes as a video of its own beside each output, a loop for a
 feed or a teaser: `out/<name>_<output>_<excerpt>[_<preset>].mp4`. The encoder that takes the output's finished frames
-writes the span's to a second file as they pass (`mkmmd/core/excerpt.py` checks the entries and names the frames,
+writes the span's to a second file as they pass (`excerpt` checks the entries and names the frames,
 tested; `mk post`'s ffmpeg cuts them out with `trim` and `atrim`), so nothing is finished or decoded twice and an
 excerpt is the output's own frames, encoded with the same settings. It holds the frames a shot or an effect over the
 same span holds, round(`from` x fps) up to, not with, round(`to` x fps): one cut on a bar line starts on that bar's
@@ -10023,162 +8889,6 @@ player = "tern-video-block --split right --chapters {chapters} --first-frame {fr
 you are in, focused: every output side by side, in sync, with the song, the shots as chapters (PgUp / PgDn) and the
 project's frame numbers in its status line. `player = "mpv --chapters-file={chapters}"` plays them one after another.
 
-### Parity
-
-`mk parity` measures how close mkr's frames are to Blender's (`mkmmd/render/parity.py`; the lab in `mkmmd/render/lab.py` and
-the Blender ops `lab_build` and `lab_variant`, `mkmmd/blender/ops_lab.py`). Every number is in 8-bit levels over the pixels
-measured (a 16-bit PNG counts as levels with fractions, value x 255 / 65535):
-
-| Metric | Meaning |
-|---|---|
-| `mean_abs` | mean \|test - reference\| over pixels and channels |
-| `bias` | per channel, the mean of test - reference (positive: the test is brighter) |
-| `over8`, `over32` | % of pixels whose largest channel is off by more than 8 (32) levels |
-| `p99`, `max` | the 99th percentile and the largest per-pixel error (its largest channel's), in 1/8-level steps |
-| `rmse`, `psnr` | root mean square error over pixels and channels; 10 log10(255² / MSE) dB (null when identical) |
-
-Over several frames the pixels pool (a frame weighs its pixel count). "1:1" is a pooled `mean_abs` <= 1.0 and `over8` <=
-0.5 % (`pass` in every report; `--gate` exits 1 without it). Two 8-bit frames are measured in integers, exactly. Contact
-sheets (`sheet_NN.png`, six frames each) put Blender's frame, the test's and the error as heat side by side (`--gain`, 8:
-32 levels saturate; `--signed` adds the signed luma error, red where the test is brighter), for at most 60 frames: the
-worst half and an even spread of the rest. `--mask FILE|DIR` (white counts; a folder holds one per frame) and `--region
-X0,Y0,X1,Y1` (fractions of the frame when all are <= 1, else pixels) limit the pixels, and `--figure [LEVELS]` keeps only
-the figure: the pixels where either frame has a channel above LEVELS (4), so the black void around a character does not
-dilute the numbers (`tune --figure` scores the same way). Frames are read and measured in parallel threads: 30 frames of
-1080p in about 1.4 s, 3 s more for their sheets.
-
-| Subcommand | Does |
-|---|---|
-| `compare REF_DIR TEST_DIR` | any two folders of frames, matched by name (`00091.png` and `91.png` are frame 91; an empty claim file is no frame); `--frames` limits them; `summary.json` (with every frame's metrics and the frames only one folder has) and the sheets go to `--out` (default `TEST_DIR-compare` beside it) |
-| `frames` | renders frames with `mkr render` from the project's bake into `.mk/parity/<run>/<output>/frames/` and compares them with Blender's (`renders/<preset>/<output>`, or `--refs` DIR: a folder of frames, or of `<output>/` folders) in `compare/` beside them, every output unless `--output`; by default every frame of the clip the references have. Frames whose picture Blender does not draw lit are skipped and listed by reason: a shot with a render-time look for that output (the bake's shot table), a [[medium]] window's look, a fisheye camera. mkr gets the references' resolution percentage (`--percent` overrides), `--samples` (64; with `--preset final` and neither `--samples` nor `[render] samples`, the final sampling `mk render` gives mkr, its tunables under `--params`': [mkr](#mkr)), motion blur as the preset has it (`--motion-blur` / `--no-motion-blur`, `--shutter`, else `[render] shutter`, 0.35), `--params` and whatever follows `--mkr-args`; the report is also `run.json` |
-| `lab [CASES]` | mkr on the lab's cases (below), a table on stderr (`--per-frame`: a row per frame, with its label); `--variant` renders Blender's variants of them, `--against` measures mkr against one, `--separate` splits the error with them |
-| `tune PARAMS.json` | hill climbing over mkr's tunables (below) |
-
-#### The lab
-
-Small scenes that each isolate one thing EEVEE does, rendered by Blender once and by mkr as often as it changes, from the
-same bake. A case is a tiny project in `<lab>/<case>/` (`--root`, else `$MK_LAB`, else `~/.cache/mk/lab`): `mk.toml` (30
-fps, `frame0` 1, its outputs, `blend = "scene.blend"`), `case.json` (the case as built: its spec, the Blender version, the
-EEVEE settings, times), `scene.blend`, `scene.bake/` (the build's own bake stage), Blender's frames in three forms from one
-render each (`ref/<output>/` 8-bit as `mk render` writes them, the target; `ref16/` the same picture as 16-bit PNG,
-before 8-bit quantisation and its dither; `linear/` scene-linear OpenEXR, half float, no view transform), then
-`mkr/<output>/` and `compare/<output>/` of the last run. Every case has one shot, `lab`, over its frames, a camera
-`lab@<output>` per output; outputs are `main` (960x540) unless named. EEVEE Next, 64 samples, no world, filter 1.5, AgX
-unless the case says, dither 1, shadows on, no ray tracing.
-
-| Case | Isolates |
-|---|---|
-| `area_square`, `area_rect`, `area_disk`, `area_ellipse`, `point`, `spot`, `sun` | one light over a diffuse plane, a diffuse sphere and a glossy one (roughness 0.25): frame 1 from above in front, frame 2 low from behind (the light partly under the spheres' horizon) |
-| `contact_shadow` | a box, a ball and a 5 cm pole on the plane under a 10 cm area light, high then low |
-| `penumbra` | a ball and a slab floating over the plane under a disk light 2 m, then 0.6 m wide |
-| `ggx` | the Glossy BSDF, one roughness a frame: multiscatter GGX at 0.05-0.8, then GGX at 0.1, 0.35, 0.8 |
-| `principled` | the Principled BSDF, one sphere a frame: dielectric, metallic, specular, coat, sheen, transmission |
-| `view_agx`, `view_standard` | emission strips of white, the primaries, their mixes and a skin tone from 2^-10 to 2^8 across, through AgX and Standard |
-| `film_edge` | the film filter: a slanted white edge, a grey one, lines 0.3 and 1 px wide, a 0.4 px dot (Standard, 1 px = 1 cm) |
-| `alpha_hashed`, `alpha_blended` | an alpha ramp and a half-transparent plane over a checkerboard, DITHERED and BLENDED (MMD's Transparent BSDF mix) |
-| `skinned_bend` | a tube skinned to two bones bending 0-105 degrees |
-| `motion_blur` | shutter 0.35: a ball moving 1 m and a bar turning 30 degrees a frame (frames 2-4), then the camera panning (7-9) |
-| `mb_translate` | motion blur (shutter 0.35, centred, 1 step): rows of an emission card, a sphere and a box crossing the frame at 6, 24, 60, 150 and 300 px of blur over a checkered wall, behind a still pole (frames 2-4) |
-| `mb_start`, `mb_end`, `mb_shutter1`, `mb_steps3` | the same rows with the shutter opening on the frame (START), closing on it (END), a whole frame long, and in 3 steps |
-| `mb_spin` | a bar at 30, a disc of 24 sectors at 45 and a propeller at 90 degrees a frame, facing the camera |
-| `mb_arm` | a skinned arm swinging 30 degrees a frame at the shoulder and bending 20 at the elbow |
-| `mb_pan` | the camera panning and tracking sideways over a still pole, ball, box and wall |
-| `dof` | depth of field through an 85 mm lens: emission checkerboards at 1, 2, 2.3 and 4 m before a checkered wall at 8 m, small bright spheres for bokeh; f/1.4, 2.8, 5.6, 8 (round), 6 blades, 6 turned 15 degrees, 5 blades, ratio 2, focus 1 m, focus 8 m |
-| `dof_psf` | the same lens over black, focus 2 m: lines 0.6 px wide at 16 depths (the blur's profile across), 2 x 2 px squares dim, above EEVEE's sprite threshold and far above, an in-focus card over a blurred one and a blurred one over an in-focus one; f/1.4, 2.8, 5.6, 6 blades, turned, 5 blades, ratio 2 and 0.5 |
-| `mmd_model` | a cast member at rest under one area light a frame (a warm 260 W key, a neutral 90 W fill, a red 180 W rim), then all three; `full` (1080x1920) and `face` (1920x1080) |
-| `mmd_sphere` | a sphere in each of the member's three most used MMD materials, the key light |
-| `shadow_bias` | 16 plates 0.1-8 mm over the plane, hidden from the camera, under a light 1 cm wide from 0, 30 and 60 degrees off the normal: EEVEE's normal offset and depth tolerance; `near` (960x540, 0.5 m away: EEVEE's finest shadow texels) and `far` (480x270, 2.4 m: coarser ones) |
-| `shadow_thin` | strands 0.5-2 mm thick, a 2 mm card and lash-like slivers 5 mm to 8 cm over the plane under a key light (1.6 m, 260 W) from the front, the side and behind; `near` and `far` |
-| `shadow_layers` | cloth layers: plates 2, 4 and 8 mm off a block's front and top, a sleeve over a hand, the same key light and views |
-| `shadow_hashed` | hashed (DITHERED) see-through casters: plates of alpha 0.25, 0.5, 0.75 and strands of 0.5, the same key light and views |
-| `shadow_close` | a close-up (`near` only, 0.36 m away) of cards 2.5 cm wide 5, 10, 20 and 50 mm over the plane and strands 1 mm thick 5 and 10 mm over it, hidden from the camera, under Crimson's key light (1.6 m square, 260 W, 3.2 m away, 35 degrees off the normal), then overhead, then a 1.6 x 0.25 m rectangle long along the strands and long across them (the rays toward its ends spread out of the plane of incidence, then in it). EEVEE lets about half the light into the cards' umbrae (visibility 0.49 under the 5 mm card, where Cycles has 0.001); mkr matches that overhead and is darker at 35 degrees, most for the rays spread in the plane of incidence (0.27 against 0.43): mean \|error\| 0.96. Reading the receiver's level along the whole ray (`shadow_lod_reach` 1000) brings it to 0.43 but darkens Crimson's close-ups (key light alone: figure 4.72 to 5.50) |
-| `world_uniform`, `world_sky`, `world_stripes`, `world_sun` | a grey floor, a diffuse ball and glossy balls (roughness 0.05, 0.2, 0.4, 0.7) under a world: uniform (grey, then blue x2.5, keyed), a sky (ground, horizon, zenith, a soft sun), 16 sharp bands round the sky, a sky with a sun disc over the sun threshold (EEVEE's extracted sun); from the front (the sky over them) and from above |
-| `world_transparent`, `world_lightpath`, `world_visibility` | the sky with the film transparent; a world warm to camera rays and cool to the rest (Light Path); the sky with its camera and glossy ray visibility off |
-| `rt_world`, `rt_mirror`, `rt_rough`, `rt_corner`, `rt_corner_ao` | EEVEE's ray tracing as mk's scenes set it (screen traced to roughness 0.5, denoised, fast GI at half resolution): the balls under the sky; a glossy floor (0.02, then 0.1-0.7 keyed) reflecting a box, a ball and a lamp above the frame; a white floor in a red and green corner with a block (fast GI's bounce, then its ambient occlusion alone) |
-| `gi_wall`, `gi_cabin`, `gi_rough` | fast GI alone (mk's ray tracing settings, lit by the world, no light): under a white world a white floor and wall, a slab 0.3 m over the floor (a car's underside), a body 10 cm off the wall and one in the open, from 3, 6 and 12 m; a body seated in a car's cabin open at the front, seen through it from 3.6 and 2.2 m; a glossy floor of roughness 0.5-1 (keyed) under the sky by a white wall, a box and a ball |
-| `gi_seat`, `gi_strands` | fast GI with a light (mk's ray tracing settings, a dim uniform world of 0.1, one area light), the bounce of a surface's own object's light: two orange car seats (an L of cushion and back, one with side bolsters as a bucket seat's) from 1.3 m in front, 1.5 m from the side and 3.5 m; red strands 6 mm thick 1, 3, 10 and 30 cm off a white wall and a curtain of 24 of them 7 mm apart 2 cm off it, from 1.2 and 2.3 m |
-| `rt_clamp` | EEVEE's clamp of the light reflected through ray tracing (`clamp_surface_indirect`, 10 as Blender sets it): white and saturated red emissive strips glowing at 2.5, 10, 40 and 160 over a floor that mirrors them, then a wet asphalt (a base of roughness 0.175 under a coat of 0.1, as mk's highway sets it), the base alone, the coat alone |
-| `rt_emit` | the traced reflection of an emitter by its width and the floor's roughness: one width of white emissive card a frame (2, 6, 20 and 60 cm across, 40 cm tall, 10 cm over the floor, strength 4, under the clamp) over a black dielectric floor and a Glossy one, at roughness 0, 0.1, 0.2 and 0.4 |
-| `point_near` | the near field of a sphere light (jwin's dash glow on the wheel): point lights of radius 5 cm, no shadows, 0.1, 0.2, 0.4 and 0.8 m over a diffuse grey floor and a dark glossy one (roughness 0.5), their power growing as the height squared |
-
-`--build` builds the cases not built yet with Blender (seconds each, the mmd ones minutes), `--rebuild` all named again,
-`--rebake` bakes the built ones again (`mk build --bake` on each case project: after the bake changes), `--refs-only` stops
-there. `mmd_model` and `mmd_sphere` take the member from a built scene: `--source` a project folder (`--cast` one of its
-[[cast]] names) or a .blend (`--cast` its armature); the scene is stripped to the member (unanimated, its rest pose, at the
-origin) before the lights and cameras go in, and a rebuild remembers the source. Over the lab, the 8-bit frames are the
-16-bit ones 0.41 levels brighter on average (mean \|difference\| 0.45, at most 1.75 levels): Blender's dither and rounding.
-
-`--variant NAME` renders a variant of every named built case with Blender, again from its saved scene (the Blender op
-`lab_variant` changes the scene in memory and writes nothing of the case: `scene.blend`, `ref/` and the bake stay), into
-`<case>/variants/<name>/`: `<output>/` 8-bit PNG with the scene-linear EXR beside it, `16/<output>/` 16-bit PNG, and
-`variant.json` (the variant, the engine's settings, the lights, times). Each run renders it again; a rebuild of the
-case deletes its variants (they showed the old scene).
-
-| Variant | Is |
-|---|---|
-| `noshadow` | the case's EEVEE frames with every light's shadow off |
-| `cycles` | Cycles with direct light only: the light EEVEE approximates, computed exactly. No bounce (EEVEE has no world, light probes or ray tracing here) but through transparency (64 layers, no Russian roulette), 2048 samples (`mmd_*` 4096; `--variant-samples`) from seed 0 (`--seed`), no adaptive sampling, denoiser, clamping or light threshold, a Blackman-Harris filter as wide as EEVEE's, the lights unseen by the camera as EEVEE has them, the case's view transform and dither; on the GPU when Blender finds one |
-| `cycles_noshadow` | the same with every light's shadow off (Cycles 4.2 reads the lights' `use_shadow`) |
-| `jittered` | EEVEE as the case has it with `use_bokeh_jittered` on (a variant's `eevee` table sets scene.eevee properties): the camera jittered over the aperture each sample, the post process blurring the rest |
-| `raytrace`, `fastgi_ao`, `noraytrace` | EEVEE as the case has it with mk's ray tracing on, with fast GI as ambient occlusion alone, or with ray tracing off (a nested `eevee` table sets `ray_tracing_options`) |
-| `fastgi_res1`, `fastgi_ao_res1`, `fastgi_res4`, `fastgi_thin`, `fastgi_far`, `fastgi_noshadow`, `fastgi_ao_noshadow` | EEVEE with mk's ray tracing, one fast GI setting changed: the GI picture at full resolution (with the bounce, then as ambient occlusion alone), at a quarter, the near thickness 2 cm (mk's 25), the far (angular) thickness 0.1 rad (mk's pi / 4), every light's shadow off (with the bounce, then the occlusion alone) |
-| `noclamp` | EEVEE as the case has it without its clamp of the indirect light (`clamp_surface_indirect` 0) |
-| `nodenoise`, `notemporal`, `nobilateral` | EEVEE as the case has it with its ray tracing's denoiser off, or its temporal accumulation or its bilateral filter alone off |
-| `trace_thin`, `trace_thick`, `trace_coarse`, `trace_fine` | EEVEE's ray tracing undenoised with the screen trace's thickness 0.05 or 1, or its precision 0 or 1 (mk's: 0.2 and 0.5) |
-| `cycles_gi` | `cycles` with 4 diffuse and 4 glossy bounces: the indirect light a world, ray tracing and fast GI approximate, computed exactly |
-
-Cycles' noise at those counts, from two renders with seeds 0 and 1 (the noise of one render: their difference over
-sqrt 2): 0.002-0.024 levels mean, the 99th percentile of a pixel's largest channel 0.09-0.54 (area_rect, penumbra, ggx,
-alpha_hashed at 2048); on mmd_model's face at 4096, 0.023-0.028 mean, over the figure 0.07-0.09 and p99 1.4-1.5. A
-960x540 frame takes Cycles 35-60 s at 2048 samples on an RX 7700 XT (HIP), a 1920x1080 mmd_model frame 2-7 min at 4096.
-
-`--against NAME` measures mkr against a variant's frames instead of `ref/` (sheets and summary in
-`variants/<name>/compare/<output>/`). `--separate` draws mkr as it is (`mkr/`) and with `{"shadows": false}` over its
-`--params` (`mkr_noshadow/`), then splits each case's error (every comparison is test minus reference; the table on
-stderr, `--per-frame` a row per frame, the numbers as JSON on stdout, sheets in `<case>/separate/<comparison>/<output>/`;
-a comparison whose frames are not all there is listed as missing):
-
-| Column | Compares |
-|---|---|
-| `E-C`, `M-C`, `M-E` | EEVEE against Cycles, mkr against Cycles, mkr against EEVEE: mean \|error\| and the bias over the channels |
-| `En-Cn`, `Mn-Cn`, `Mn-En` | the same with every shadow off: the light integral alone (the BSDF over the light's shape, falloff, film, view) |
-| shadow terms | a renderer's frame minus its frame without shadows, over the pixels any of them darkens by more than 4 levels (`shad %` of the frame): how deep each one's shadows are (`dE dC dM`, luma), the terms against each other (`sE-C sM-C sM-E`, mean \|difference\|: a difference of the unshadowed light counts too), the light leaking into Cycles' umbra (`leakE leakM`: the renderer's luma minus Cycles' where Cycles' term is below -4 and its shadowed luma at most 5 % of its unshadowed one) and, in the JSON, `acne`: the shadow where Cycles has none (mean term where Cycles' is within half a level of 0, % of those pixels below -4) |
-| probes | per case (`PROBES` in lab.py: the penumbra's and contact_shadow's shadow edges and the darkening by the ball's, slab's and cube's contacts; on `mmd_model`'s face under the key, the fill and all lights, the hair's shadow between the bangs and by a side lock, the eye white under the lid and the head's shadow on the neck; `--probes FILE`, `{case: {"lines": [...], "boxes": [...]}}`, replaces them): a shadow edge's 10-90 % width in pixels along a scanline (`y` and `x: [x0, x1]`, or `x` and `y: [y0, y1]`; 5 rows or columns averaged) on each renderer's shadowed frame, and the mean luma in a box with each renderer's darkening there (its unshadowed frame minus it) |
-
-#### Tuning
-
-`mk parity tune PARAMS.json --cases CASE... | --project DIR` climbs mkr's `--params` tunables (a flat JSON object, `mkr
-params` prints them with their defaults) on the mean, over every frame of the cases (or of the project's frames, chosen as
-for `frames`: `--output`, `--frames`, `--preset`, `--refs`), of one metric. With `--cases` and `--project` together the
-score is the project's mean plus the cases' mean, so that no setting wins one by losing the other whatever their frame
-counts, each times its `weights` entry (1 unless named: `{"lab": 3}` keeps a setting that helps the project from
-costing the lab); `--pool` (or `"pool": true`) scores each output's (or case's) frames pooled over their pixels, as
-`compare` reports them, then takes the mean over the outputs (for `mean_abs`, `over8`, `over32`, `bias_abs`):
-
-```json
-{"params": {"area_scale": {"start": 1.0, "step": 0.05, "min": 0.5, "max": 2.0},
-            "shadow_steps": {"step": 2, "min": 1, "int": true},
-            "filter": {"choices": ["gauss", "box"]}},
- "fixed": {"other": 1}, "metric": "mean_abs", "method": "coord", "iterations": 60, "min_step": 0.001, "pool": false,
- "weights": {"project": 1, "lab": 1}}
-```
-
-A param without `start` starts at mkr's default. `metric` is `mean_abs`, `rmse`, `over8`, `over32`, `p99`, `max`,
-`bias_abs` (the mean of the channels' \|bias\|) or `psnr` (maximised); `--metric`, `--method` and `--iterations` override the
-file. `coord` is coordinate descent: each number a step up and down, going on while it pays, each choice tried; a sweep
-that moves nothing halves the steps (whole numbers down to 1, others down to `min_step`, default a 64th of the step).
-`nelder-mead` is scipy's, from a simplex one step along each number, inside the bounds. A point already measured costs
-nothing and counts no evaluation; a render mkr refuses scores infinity. Every evaluation is a line of `OUT/tune.jsonl`
-(params, the metric, score, the score per case and output, with both the project's and the cases' too, seconds), the
-best so far `OUT/best.json` and `OUT/best_params.json` (mkr's `--params` file: `fixed` and the best), and at the end the
-best is drawn once more with sheets under `OUT/scratch/` (`OUT/scratch/project/` and `lab/` with both; `--no-sheets`:
-not; `OUT`: `--out`, else `<project>/.mk/parity/tune-<time>/` with a project, else `<lab>/_tune/<time>/`).
-
-`--resume LOG` goes on from an earlier run's `OUT/tune.jsonl` (the same tune file, options and mkr), one stopped or cut
-short: its points are known, so the same search walks through them again for nothing, its best is the one to beat, and
-`--iterations` counts the new evaluations. Each evaluation, its renders and their comparisons, holds the GPU lock and
-lets it go before the next: a tune waits for the GPU once per evaluation, not once per render.
-
 ## Timeline
 
 `mk timeline analyze` turns the clip's song span into `audio/timeline.json`: `bpm`, `beat_s`, `beats`, `downbeats`,
@@ -10189,10 +8899,14 @@ shifted and cropped: a short clip alone can read the bar phase half a bar off or
 and snare bands of the Demucs drum stem (hi-hats would double the tempo) with a dynamic-programming tracker;
 downbeats from kick accents plus harmonic change (chords change on beat 1; kicks alone cannot tell beat 1 from beat
 3). Words come from a lyrics file (one sung line per line) or from Whisper's transcription, aligned with wav2vec2 CTC
-on the vocal stem and snapped to sung onsets. A word starts where its sound does: the aligner puts a letter where it
+on the vocal stem and snapped to sung onsets. A chorus Whisper takes for an invented repeat stays when it sits at least as
+well on the voice as the text that would replace it, measured by two times added up: sung time without a word, and words
+where nobody sings; one phrase going round and round is no chorus and does not stay. `word_stats.bare` lists the stretches where even the best text leaves over half of the singing without
+a word (`start`, `end`, `sung_s`, `without_a_word_s`; `analyze` says so on stderr too): missed words, or singing that has
+none. A word starts where its sound does: the aligner puts a letter where it
 is surest of it, on a soft attack or a held vowel 0.1 to 0.3 s into the sound, so a start is moved back to the last
 vocal onset before that letter at which the voice comes up out of a dip and holds until the letter (`word_stats`
-counts these as `attack`; `mkmmd/timeline/words.py`). Whisper's line breaks are then corrected on the song's line grid (line
+counts these as `attack`). Whisper's line breaks are then corrected on the song's line grid (line
 starts recur every one or two bars: merged lines are split at the grid, mid-line breaks merged). Lines and words are
 numbered from 1; tools refer to words as `(line, word)` and never print their text. The aligner (wav2vec2 trained on
 English, words reduced to a-z) times English words; for a song in another language `--no-words` gives the beats and
@@ -10201,7 +8915,7 @@ shows them.
 
 **When CTC picks the wrong place.** Forced alignment of a known lyric finds the best fit of the words to the whole
 window: a line sung twice in it can land on the earlier repeat, and a line can end up in a vocal gap. Whisper hears
-the words where they are sung, so the token aligner (`mkmmd/timeline/tokens.py`, numpy only) places the known words on
+the words where they are sung, so the token aligner places the known words on
 Whisper's own: a semi-global Needleman-Wunsch matches Whisper's tokens to the words by text similarity (tokens before
 the first and after the last word are free, so the occurrence that holds every line in order wins over a partial
 repeat; a token whose span is not sung scores less, so a repeat heard in silence loses), then a monotone dynamic
@@ -10225,7 +8939,7 @@ token's start. It prints numbers only.
 
 `onsets` (`{"other": [t, ...]}`, clip seconds, sorted) are the moments notes are plucked or strummed in a Demucs stem,
 `onsets_meta` its `band`, `latency_ms` and per-onset `strength` (dB). `analyze` stores the `other` stem (guitars and keys).
-The detector (`signal.band_onsets`, numpy only) is the spectral flux of the stem in 800-6000 Hz (pick noise and string
+The detector is the spectral flux of the stem in 800-6000 Hz (pick noise and string
 harmonics; bass, kick and hi-hat fall outside): a 1024-sample Hann STFT every 2.5 ms, the power in 8 log-spaced slices,
 per frame the mean rise in dB over the last 10 ms (half-wave rectified; levels relative to the stem's loud parts, floored
 60 dB below; frames under -70 dBFS are silence). A flux peak is an onset when it exceeds the local median + 2.5 MAD (1 s
@@ -10241,7 +8955,7 @@ offset to the 8th-note grid of the beats (median, MAD, p95 in ms; 8ths without a
 
 `mk timeline hits [--timeline FILE] [--out FILE] [--lane NAME=STEM:LO-HI] [--gap NAME=STEM:DROP_DB:SECONDS] [--notes
 NAME=STEM:LO-HI] [--context 20]` writes the hit lanes of a timeline's span to a hits file (default `audio/hits.json`
-beside the timeline: `[audio] hits` takes it), from the same cached stems (`mkmmd.timeline.hits`), in clip seconds:
+beside the timeline: `[audio] hits` takes it), from the same cached stems, in clip seconds:
 
 | Lane (default) | Kind | Entries |
 |---|---|---|
@@ -10252,7 +8966,7 @@ beside the timeline: `[audio] hits` takes it), from the same cached stems (`mkmm
 `--lane`, `--gap` and `--notes` add a lane or replace the default of the same name (stems `drums`, `bass`, `other`,
 `vocals`, `mix`). It prints numbers only: per lane its count, hits per beat, a gap lane's total seconds, a note lane's
 MIDI range, and its settings. The lanes are what things fire on: a `[[key]]` with `lane` ([Keys](#keys)), a `zoom` or a
-`shock` with `lane` ([Frame effects](#frame-effects)); both pick from a lane the same way (`mkmmd/core/lanes.py`: inside a
+`shock` with `lane` ([Frame effects](#frame-effects)); both pick from a lane the same way (inside a
 span, at or above a level, every n-th).
 
 A timeline file has: `fps`, `clip` (`start`, `end`, `fps`), `audio` (`file`, `start`, `duration`, `context`: seconds of song read before and
@@ -10264,20 +8978,12 @@ after the clip), `bpm`, `beat_s`, `beats` and `downbeats` (clip seconds), `grid`
 
 ## Cache
 
-`<project>/.mk/cache/<kind>/` holds what is slow to compute, keyed by a SHA-256 of the inputs (arguments, input-file fingerprints,
-the solver's source): `grip/` (hand grips, one `.npz` per hand and spec), `strands/` (secondary motion per chain group),
-`form/` (prop boxiness, by the evaluated geometry), `timeline/` (Demucs stems, by a hash of the audio span:
-`stems-<key>.npz`), `screen/` (each screen word's fitted encoding for the bake, by its modifiers and node trees with every
-value, the keys on them, on the object and its parents, the fonts' bytes, the frames it shows on, what its materials read
-and the code that bakes it: a word that reads the scene elsewhere, through drivers, constraints, time or another object, is
-baked every time). The code is `mkmmd.cache.code`'s fingerprint, not a module's whole source: the functions, classes and
-constants that make the result and everything they reach in the package, compared as syntax trees without docstrings, so
-an edit to a comment or to code that does not make the word keeps the cache (the screen words: `_ScreenWord`, the `Lit`
-methods that drive it, `_geom` and the fitter they reach in `mkmmd.core.fitgeo`). Changing hair settings re-runs only the
-hair; nothing else is recomputed. A solver's code in its key is its module's source and that of the mkmmd modules it imports,
-followed through: editing a solver, or what it imports, invalidates its results and only its.
-`<project>/.mk/look/<time>/` is where `mk look` writes by default. The user cache `~/.cache/mk/` (`MK_CACHE`) holds the job folders, serve
-sockets, `empty.blend`, `samples/` and `look/` outside a project, and the reference sets.
+`<project>/.mk/cache/` holds what is slow to compute, keyed by a hash of the inputs, the files they come from and the solver: solved
+hair and skirts, cords, straps, cloth, grips, the parts of props and models, the form measures, a song's stems, what the last build
+read, the digests of a video's groups of frames. Changing the hair's settings solves the hair again and nothing else. It may be deleted at any
+time: the next build makes it anew. `<project>/.mk/look/<time>/` is where `mk look` writes by default. The user's cache `~/.cache/mk/`
+(`MK_CACHE`) holds the parts of characters, `look/` outside a project, the site's pages, the GPU lock and the reference sets; the
+renderer's compiled pipelines are in `~/.cache/mkr/`.
 
 Reference clips (`mk ref`) live outside the project: `~/.cache/mk/ref/<project name | default>/<set>/` holds
 `clips.json`, the capped downloads, `track/<id>.npz` and the contact sheet; `mk ref clean` deletes everything but
@@ -10288,12 +8994,7 @@ and is registered in the asset registry, not cached: the project's videos are ma
 
 ## Characters (`mk model`)
 
-`mk model build SPEC.toml` builds an original character in code: part builders (numpy and Pillow, no Blender) make
-meshes, textures, bones, morphs and rigid bodies; the assembler merges them into one PMX; Blender imports that PMX back
-with mmd_tools (the way a `[[cast]]` does), the result is verified against what was assembled, described like `mk inspect`
-does and saved as a review `.blend` with a neutral studio. It is the only place mk writes a PMX, and it never edits an
-existing one. The spec, builders and assembler live in `mkmmd/model/` (CLI side: numpy, Pillow, scipy), the Blender
-side in `mkmmd/blender/model/`; characters are made of parts so several people (or agents) can work on one.
+`mk model build SPEC.toml` builds an original character in code: the files of its parts make meshes, textures, bones, morphs and rigid bodies; the assembler merges them into one PMX, which is read back, compared whole with what was assembled and described like `mk inspect` does. It is the only place mk writes a PMX, and it never edits an existing one. Characters are made of parts so several people (or agents) can work on one.
 
 ```toml
 [model]                       # model.toml; every other table belongs to the part or the file that defines it
@@ -10304,30 +9005,23 @@ out = "~/mk-assets/models/rin_mk"      # default output folder
 seed = 1                      # ctx.rng per part: the same stream whatever else is built
 height = 1.60                 # optional: the built parts are scaled about the floor so her skull top stands at 1.60 m
 needs = {hair = ["body", "head"]}      # parts `--only hair` builds first (default: body); builders may declare too
-builders = {tails = "mkmmd.model.parts.hair"}       # part -> module when it is not mkmmd/model/parts/<part>.py
+
 ```
 
-**Spec** (`mkmmd.model.spec`): tables merge key by key, anything else (lists too) is replaced; `Spec.files` lists what
+**Spec**: tables merge key by key, anything else (lists too) is replaced; `Spec.files` lists what
 was read, `Spec.origin` the file that set each key last; `--set a.b=1` overrides. The builders see the spec watched
 (`spec.watch`): after a build, every key of the author's that no part read is a warning, one line per top-level table
-(`[spec] WARNING hair.back.x: never read by any part ...`; a `--only` build checks the tables of the parts it built). Keys a
-model base set are left out (they serve features a character may switch on), and `tests/test_model_bases.py` keeps the
-bases free of dead ones. A builder merges its defaults under its table with `spec.merge(DEFAULTS, cfg)` and reads keys
-by name; listing or copying a table counts as reading all of it. **Model bases** are complete characters shipped in
-`mkmmd/model/bases/<name>/` (`girl`, the neutral base; `rin`, the worked example on it): `include = ["base:girl"]` merges
+(`[spec] WARNING hair.back.x: never read by any part ...`; a `--only` build checks the tables of the parts it built). Keys a model base set are left out (they serve features a character may switch on). A builder merges its defaults under its table with `spec.merge(DEFAULTS, cfg)` and reads keys
+by name; listing or copying a table counts as reading all of it. **Model bases** are complete characters inside the program (`mkr/mk-model-core/bases/<name>/`: `girl`, the neutral base; `rin`, the worked example on it): `include = ["base:girl"]` merges
 one under the file's own tables, `"base:girl/hand.npz"` names a file inside it, and `mk model build base:girl` builds it
 alone; [model_base.md](model_base.md) is the playbook for making a character from one. `[proportions] leg_extra = 0.03`
-(`mkmmd.model.proportions`, made on the builders' spec before any part reads it) lengthens the legs: every height from the
+(made on the builders' spec before any part reads it) lengthens the legs: every height from the
 hip joint up rises, the thigh and shin stretch alike, the feet stay. The **body** part draws its skin one of three ways
-(`[body] source`; `mkmmd/model/parts/body.py` lists the keys): `procedural`, lofted from
-`[proportions]`; `mesh`, an artist's whole body fitted to the skeleton (`body_donor.py`; the girl base wears one, Blender
-Studio's stylized body, CC0, which `bases/girl/make_body.py` rebuilds from its source); `pmx`, taken from an existing PMX
-(`body_pmx.py`). **Builders** are `mkmmd/model/parts/<part>.py` with `@builder("hair", needs=(...))
-def build(ctx) -> Part` (`mkmmd.model.build`): `ctx.spec`, `ctx.cfg` (the part's own table), `ctx.save_png(name, rgba)`
+(`[body] source`; `body` lists the keys): `procedural`, lofted from
+`[proportions]`; `mesh`, an artist's whole body fitted to the skeleton (the girl base wears one, Blender Studio's stylized body, CC0); `pmx`, taken from an existing PMX. **A part's builder** is a shape file `<part>.shape` with `build(ctx)`: mk's own lie in `mkr/mk-model-make/parts/`, a spec's own in a folder `parts/` beside it, which come before mk's of the same name and need no build of mk: `ctx.spec`, `ctx.cfg` (the part's own table), `ctx.save_png(name, rgba)`
 (into `<out>/tex`, part name prefixed, the returned file name goes into `Material.texture/toon/sphere`), `ctx.parts`
 (built so far), `ctx.land` (landmarks: every part's `info["landmarks"]`, semantic name -> np.array(3)), `ctx.rng`,
-`ctx.log`, `ctx.need(part)`, `ctx.find_body(bone)`, `ctx.find_bone(name)`. A part returns `Part` (`mkmmd/model/part.py`:
-Material, Bone, Mesh, Morph, RigidBody, Joint); after each builder `part.check` and the cross-part checks run (unique
+`ctx.log`, `ctx.need(part)`, `ctx.find_body(bone)`, `ctx.find_bone(name)`. A part returns `Part` (Material, Bone, Mesh, Morph, RigidBody, Joint); after each builder `part.check` and the cross-part checks run (unique
 names, parents, weights, materials, bodies, joints).
 
 `[model] height` (metres, floor to the top of her skull) scales what `build.run` returns about the floor, by height over
@@ -10338,7 +9032,7 @@ listing it in `[model] parts`: `sweater` (off-shoulder knitwear, below), `skirt`
 her hips: `[skirt] top length ease flare`, painted whole as denim with its seams, pockets and topstitching, a frill of
 lace under its hem, and a ring of tied chains, family `skirt`, that shares its lower part with the skin under it
 (`[skirt.chains] follow`: at 0.5 a lifting thigh carries a fitted skirt half the way while the chains swing it; at 0 a
-full skirt only swings); `[colors.skirt] denim thread lace`; `mkmmd/model/parts/skirt.py`), `pants` (skinny), `socks`
+full skirt only swings); `[colors.skirt] denim thread lace`; `skirt`), `pants` (skinny), `socks`
 (ribbed crew; `[socks] slouch` stands the cuff off the leg in soft rings, a loose sock slouched down; `shade` its toon
 shade), `sneakers` (high-tops: the Mary-Jane's foot fitting with a sneaker's settings and a painted face; `[sneakers] last`
 draws the canvas over a designed last instead: a tall round toe box `h` over the foot's floor, a vamp climbing in one
@@ -10357,14 +9051,14 @@ tapering horns on the head bone: `[horns] at length base taper rise sweep curl i
 up, `inward` and toward her `back`, and turning toward her back along the horn by `twist` degrees; a flat `base` with
 `edge` (its narrow ends drawn to keels), `spin` (degrees its section turns about the horn) and `wind` (its middle line
 wound off the curve as the section turns, an open spiral) makes an antelope's twisted horn; `bands`, rings worn on
-them; `[colors.horns]`; `mkmmd/model/parts/horns.py`), `bangles` (rings round a limb, an anklet or a
+them; `[colors.horns]`; `horns`), `bangles` (rings round a limb, an anklet or a
 bracelet: `[bangles] rings = [{on, toward, at, width, thick, offset, color}, ...]`, each round the limb from the
 landmark `on` toward the landmark `toward`, following the skin's section there and carrying its weights;
 `[colors.bangles]`), `gown` (a long loose nightgown under a capelet, with full sleeves, ankle socks and flats, below),
 `mob_cap` (a soft puffed cap on a band, below), and a set made for a short dress (below): `smock` (a sleeveless smock
 with shoulder flaps and straps), `bubble_skirt` (a round printed skirt, a lantern or flared, with bloomers), `zori`
 (split-toe socks and straw sandals), `glasses`, `leaf` (a leaf lying on the head), `hangings` (things on cords at her
-hip) and `tail` (one big bushy tail); and `shirt` (`mkmmd/model/parts/shirt.py`): a loose woven shirt worn open over a
+hip) and `tail` (one big bushy tail); and `shirt`: a loose woven shirt worn open over a
 close tee, composed from the gown's pieces (its yoke cut exactly open along two straight edges from the neckline to
 the hem, `[shirt.open] neck hem`; its body rings resampled from one edge round her back to the other; the sweater's
 sleeves ending `end` of the way down the arm in a rolled band, `[shirt.roll]`; a ring of hem chains, family `skirt`,
@@ -10390,7 +9084,7 @@ first, gathered under the band and into the waistband) and sleeves (the convex s
 puffed and gathered into the cuffs, folds at the elbow), ribbed waistband and cuffs. Every piece takes the weights of
 the skin nearest to it, smoothed round its rings; round her chest and back the band and the knit near it leave out the
 shoulder girdle's share, so they stay with her body when an arm moves, and a helper bone at each elbow and shoulder
-(`[sweater.helpers]`, `mkmmd.model.helpers`) takes what the joint's two sides share, so a bent elbow keeps the sleeve
+(`[sweater.helpers]`, `helpers`) takes what the joint's two sides share, so a bent elbow keeps the sleeve
 round and a raised arm spreads the cloth at the armpit instead of parting it. The body's top rings go round her
 shoulders under the band; what of them runs out onto an arm lies on her skin (`[sweater.body] arm_gap`), inside the
 sleeve in any pose (loose, a raised arm took that web up through its own sleeve). Under each sleeve rows of short chains,
@@ -10407,7 +9101,7 @@ ease_*`) sways and bounces round her hips. Fold shapes
 (`[sweater.folds]`) bunch the knit as her joints turn (the crook of a bending elbow, the shoulder as an arm rises, her
 back as an arm reaches forward, above the waistband as she leans, her sides as she twists): mk's [folds stage](#folds)
 keys them from her pose, MMD has them as sliders. A cloth copy of the knit body and sleeves (`[sweater.cloth]`,
-`mkmmd.model.cloth`: every other ring and column, held under the band, inside the waistband and the cuffs, the sleeves
+`cloth`: every other ring and column, held under the band, inside the waistband and the cuffs, the sleeves
 held toward their shape, with the skin of her torso to collide with) lets mk's [cloth stage](#cloth) simulate the knit
 instead. Under it all lies a lining (`[sweater.lining]`: the skin the sweater covers as a layer just over it, with the
 skin's own weights, showing what lies over it at rest: the band's rib under the band, the knit below; material
@@ -10428,7 +9122,7 @@ pants; `[<part>.ink]`, materials 靴下線, ズボン線), and the sneakers' pai
 laces. The hair keeps its hanging locks off every garment built before it (`[model] parts` order), so long hair rests
 on a sweater instead of inside it.
 
-**The gown** (`gown`, `mkmmd/model/parts/gown.py`) is composed from the other garments' pieces. Its body is rings round
+**The gown** (`gown`, `gown`) is composed from the other garments' pieces. Its body is rings round
 a vertical axis through her hips, each the convex section of her body without her arms plus ease, hanging from what is
 above it (it falls from her bust and shoulder blades, never follows her in at the waist: `waist` off her skin at
 least), at most `front_max` off her skin across her front and right hip between her hip joints and the bust (a guitar
@@ -10488,7 +9182,7 @@ the `sleeve` family the capsules' own size and heavy damping in the show (`[sim.
 
 Every size is metres x S (S = head_tip.z / 1.7, 0.793 on the bases: 0.050 is 40 mm on them).
 
-**The mob cap** (`mob_cap`, `mkmmd/model/parts/mob_cap.py`): a soft puffed cap on a band. The band's lower edge is a
+**The mob cap** (`mob_cap`, `mob_cap`): a soft puffed cap on a band. The band's lower edge is a
 tilted ring, `[mob_cap] edge` metres above the middle of her eyes (the eyeballs' centres, which no lid edit moves) at
 her front and `drop` lower at her back; `band` high, `thick`, its outer side bulging `bulge` between its rounded edges
 (a folded cloth band, not a ring of card), its lower edge rolled under, `gap` off what it is fitted over: at every
@@ -10553,7 +9247,7 @@ under it).
 | `bow.tails`, `tail_width`, `splay` | 0.030, 0.008, 40 | two tails laid on the band and the frill |
 | `around`, `rings`, `bone` | 144, 56, 頭 | columns round the cap, rings up the crown, the bone it rides |
 
-**The smock** (`smock`, `mkmmd/model/parts/smock.py`): one piece of cloth cut from her skin and hung from it, a yoke on
+**The smock** (`smock`, `smock`): one piece of cloth cut from her skin and hung from it, a yoke on
 her shoulders and upper chest, then falling from her bust and shoulder blades round a vertical axis through her hips
 (`[smock.hang]`: ease, `taper`, `waist`, soft `folds`) and flaring over its last `hem.flare` to `hem.off` off her hips,
 the hem waving with the flutes. It is cut along level lines of fields (`outfit_shell.Shell.clip`): the neckline, the
@@ -10566,7 +9260,7 @@ tube. Colours `[colors.smock]`, `[colors.flaps]`, `[colors.straps]` (`stud`), `[
 肩フラップ, 肩ストラップ, スモックレース. A sleeveless top shows the skin inside its armholes: keep it with `[body.pmx.hide]
 armpit` (else one looks through her). Every key and its default: the module's DEFAULTS.
 
-**The round skirt** (`bubble_skirt`, `mkmmd/model/parts/bubble_skirt.py`): printed cotton in rings round the smock's
+**The round skirt** (`bubble_skirt`, `bubble_skirt`): printed cotton in rings round the smock's
 axis, gathered into a band at her waist, fanning out inside the smock and its lace and leaving it just inside the
 lace's tips. `[bubble_skirt.body] form`: `"lantern"` swells to its widest (`widest`, an ellipse `rx` by `ry`) and
 rounds in to a hem gathered `hem.off` off her legs, its `segments` panels between sharp creases; `"flare"` runs out to
@@ -10584,13 +9278,13 @@ pleated frills whose hems rise and fall `scallop` of their length: 0.05 a soft r
 stay white under the skirt. Colours `[colors.skirt]` (base, shadow, light, print, print_shadow, accent,
 accent_shadow) and `[colors.bloomers]`; materials バルーンスカート, ブルマー; landmarks `skirt_widest`, `skirt_hem`.
 
-**Split-toe socks and straw sandals** (`zori`, `mkmmd/model/parts/zori.py`): socks are her skin from the heel up to
+**Split-toe socks and straw sandals** (`zori`, `zori`): socks are her skin from the heel up to
 `[zori.socks] top`, a toe box lofted through her foot's sections with the cleft pressed in (`cleft`, `at`); her feet
 under them are hidden (`[body.pmx.hide] foot_z`). Under each foot a sole fills the space to the floor (`[zori.sole]`: a
 straw pad `layer` thick with `ridges`, over a base drawn in `inset`) and a dark V strap runs from the cleft to the
 sole's sides (`[zori.strap]`). Colours `[colors.socks]`, `[colors.sandals]`; materials 足袋, 草履, 草履台, 鼻緒.
 
-**The glasses** (`glasses`, `mkmmd/model/parts/glasses.py`): round wire glasses rigid on the head bone, two lenses
+**The glasses** (`glasses`, `glasses`): round wire glasses rigid on the head bone, two lenses
 `size` across of wire `wire` thick, a short bridge arched over the nose and temples running back along the head into
 the side hair. `[glasses.place] height` puts the rims' tops on the eye opening as a share of its height (0 the lower
 lash line: she looks over them; above 1 the whole eye inside), `x` the lenses' centres (0: on the pupils); `gap` is the
@@ -10598,13 +9292,13 @@ least distance to the head's meshes at rest and in every eye, mouth and brow mor
 head keeping it, ending where the ear begins). Keep the lenses clear (`alpha` 0): mkr draws transparency hashed, so a
 tint is grain over the irises; one crisp glint each (`[glasses.glint]`). `[colors.glasses]`; materials 眼鏡, 眼鏡レンズ.
 
-**The leaf** (`leaf`, `mkmmd/model/parts/leaf.py`): one broad leaf lying on the head, rigid on the head bone: an ovate
+**The leaf** (`leaf`, `leaf`): one broad leaf lying on the head, rigid on the head bone: an ovate
 blade with a bite out of one edge, a midrib and veins, a closed solid with a rolled edge. `[leaf.lay]`: its middle `at`
 from the head's centre, its tip `toward` degrees from her front, lying `lift` over what is under it (list it after the
 hair), its tip curling `curl`; `tilt` turns its face toward her front so it reads from in front (it then rests on the
 hair where it comes nearest) and `over` slides its tip that far past the front edge. `[colors.leaf]`; material 葉っぱ.
 
-**Hangings** (`hangings`, `mkmmd/model/parts/hangings.py`): things on cords from a place on her body, `[[hangings.items]]`
+**Hangings** (`hangings`, `hangings`): things on cords from a place on her body, `[[hangings.items]]`
 `kind` (`jug`: a sake jug with a cork and its brushed mark; `book`: an account book bound along its top), `at` [degrees
 round her from her front toward her left, height] (with `[hangings] hem = "<part>"` the height counts from that
 garment's hem), `cord`, `size`. Cord and thing come to rest as a weight on a cord does against what they hang over,
@@ -10613,7 +9307,7 @@ with `[hangings] ride = "<part>"` (a flared skirt that swings), they have no cha
 they lie on it, so they move with the cloth and never pass into it. `[colors.jug]`, `[colors.ledger]`; materials 吊り紐,
 徳利, 徳利栓, 帳面, 帳面表紙; landmarks `hang.<i>`.
 
-**The tail** (`tail`, `mkmmd/model/parts/tail.py`): one big bushy tail from the body's `tail_root`, a soft tube along
+**The tail** (`tail`, `tail`): one big bushy tail from the body's `tail_root`, a soft tube along
 a centre line whose elevation is given against its length (`[tail.path] s elev`), its plane turned `turn` degrees and
 leaning (`lean`) toward her left, its half-width through `radius` stations, its end a brush of lobes like a soft flame
 (`[tail.brush]`). Fur is tufts in two places: a ring at each band's far edge (the band's zigzag edge,
@@ -10660,14 +9354,14 @@ easing back to it at the waist: slimmer hips and thighs with the joints, the wai
 |---|---|
 | space | metres, Z up, the character faces -Y, her left is +X, feet on z = 0, centred on x = 0 |
 | faces, UVs | counter-clockwise from outside; UV per face corner with v UP (the assembler flips v and the winding for PMX) |
-| names | PMX names exactly as `mkmmd/core/bonemap.py` expects for standard bones (全ての親 ... 左足ＩＫ); chain bones classify by `core/families.py` (前髪1, 三つ編左1, 猫耳右1, 尻尾1_2, スカート前1, リボン左1, 袖左1, 襟1); morphs by the standard Japanese names (まばたき, あ, 笑い, 照れ ...), panels eye / brow / mouth / other |
+| names | PMX names exactly as `bonemap` expects for standard bones (全ての親 ... 左足ＩＫ); chain bones classify by their names (前髪1, 三つ編左1, 猫耳右1, 尻尾1_2, スカート前1, リボン左1, 袖左1, 襟1); morphs by the standard Japanese names (まばたき, あ, 笑い, 照れ ...), panels eye / brow / mouth / other |
 | weights | bone name -> (n,) arrays, capped at 4 and normalised by the assembler; an unweighted vertex follows the nearest deforming bone and is reported |
 | materials | one PMX material per `Material.name` across parts (faces of several meshes are grouped), list order = draw order: declare translucent ones last |
 | rigid bodies | model space; capsule height axis is +Z at rotation 0 (`size = (r, straight length, 0)`), box = half extents along x, y, z, rotation = XYZ Euler (rad); `static` -> PMX type 0, `dynamic` 1, `dynamic_bone` 2; `no_collide` groups become the PMX mask |
-| joints | model space; limits and springs in the joint's own frame exactly as Blender's rigid body constraint holds them (the assembler converts to PMX axes) |
+| joints | model space; limits and springs in the joint's own frame (the assembler converts to PMX axes) |
 | IK | `Bone.ik` limits are PMX-convention degrees (the knee bends about x between -180 and -0.5) |
 
-**Toolkit** (all bpy-free, docstrings are the API): `skeleton.standard_bones(landmarks, opts)` (the full standard and
+**Toolkit** (shape files of `mkr/mk-model-make/parts/`, their docstrings are the API): `skeleton.standard_bones(landmarks, opts)` (the full standard and
 semi-standard skeleton with IK, twist bones with fixed axes, fingers with local axes, eyes with grants, semantic names;
 the module docstring lists the landmarks), `geo` (loft, sweep, tube, ribbon, revolve, spheres, surfaces, merge, weld,
 normals, `capsule_between`, `euler_for_axis`), `skin` (chain weights with smooth joint blends, envelope weights,
@@ -10677,51 +9371,42 @@ garment round instead of pinching it: the sweater has one at each elbow and shou
 copy for the cloth stage: a coarse grid off lofted rings, pins, the skin under it to collide with), `tex` (antialiased
 UV-space canvas, gradients, toon ramps, sphere maps, noise, atlas), `subdiv` (Catmull-Clark with creases as sparse
 operators).
-`Mesh.subsurf` applies it before export: the surface equals Blender's Subdivision modifier (boundary "all", linear UVs) to
-1e-7 and UVs, weights and morph offsets are carried through the operators. `mkmmd/model/parts/mannequin.py` uses all of
-it and is the fixture of the framework. A part's rig layers a PMX cannot hold (fold shapes, cloth copies) go in
+`Mesh.subsurf` applies it before export: the boundary "all", UVs linear; UVs, weights and morph offsets are carried through the operators. A part's rig layers a PMX cannot hold (fold shapes, cloth copies) go in
 `Part.rig` and reach rig.json through the build ([Model description](#model-description-rigjson)).
 
-**Assembly** (`mkmmd.model.assemble`, `pmx_io`): bones go parents first (grant parents too); a PMX vertex per unique
+**Assembly** (`pmx_io`): bones go parents first (grant parents too); a PMX vertex per unique
 (position, UV, normal); custom `Mesh.normals` as given, else angle-weighted normals split along `Mesh.sharp` edges (a
 hard edge between coplanar faces costs nothing); quads split along the shorter diagonal, ngons by ear clipping;
 positions `(x, y, z) -> (x, z, y) / 0.08` so a `[[cast]]` (import scale 0.08) gives back metres; PMX 2.0 (all mmd_tools reads),
 UTF-16, textures as `tex/<file>`, display frames Root, 表情 (every morph, ordered eye, brow, mouth, other), the parts'
 frames merged by name, the rest in その他.
 
-**Verification** (`mkmmd.blender.model.verify`, op `model_finish`): the PMX is imported unclean (vertex order = file),
+**Verification** (op `model_finish`): the PMX is imported unclean (vertex order = file),
 then compared with the assembled arrays: vertex positions, bone heads and parents, weights, UVs, corner normals, winding
 against the normals, faces per material, morph offsets (0.1 mm each), bone flags, grants, fixed and local axes, IK,
 materials (colours, edge, textures), morph panels and English names, display frames, rigid bodies (pose, size, mode,
 groups, masks) and joints (pose, limits, springs). Anything beyond tolerance is listed under `verify.problems` and the
 command exits 1.
 
-**CLI.** `mk model build SPEC [--only PARTS] [--out DIR] [--no-export] [--no-blend] [--no-verify] [--set K=V] [--full] [--no-cache]`
+**CLI.** `mk model build SPEC [--only PARTS] [--out DIR] [--no-export] [--no-verify] [--set K=V] [--full] [--no-cache]`
 prints JSON: per-part numbers (meshes, vertices, faces, bones, materials, morphs, bodies, joints), `warnings` (lint:
 unweighted vertices, missing UVs, unused vertices; the parts' findings, `[hair] WARNING ...`; spec keys no part read,
 `[spec] WARNING ...`), the assembled model's counts, timings, `verify`, and `rig`: required
 semantic bones missing, morph map (semantic -> morph), chain families with bone counts, bodies and measurements. Files in
-the output folder: `<name>.pmx`, `tex/*.png`, `<name>.vrm` (mk's own model file, VRM 1.0: [VRM](#vrm-mk-model-vrm); written
-right after the PMX, without Blender; `[vrm] enabled = false` leaves it out, `--only` builds write none),
-`<name>.blend` (studio lights; `mk look <name>.blend --view front,3q --target "bone('head').head" --dist 1.2` works),
+the output folder: `<name>.pmx`, `tex/*.png`, `<name>.vrm` (mk's own model file, VRM 1.0: [VRM](#vrm-mk-model-vrm); written right after the PMX; `[vrm] enabled = false` leaves it out, `--only` builds write none),
 `<name>.rig.json` (what `mk inspect` writes; pass it as `rig =` to a `[[cast]]` with `pmx =`), `<name>.cloth.npz` (the
 arrays of rig.json's `cloth`, when a part makes a cloth copy), `build.json`. `--only` builds those parts and what they
 need into `<out>/only_<parts>/`;
 `--no-export` only runs and checks the builders, into `<out>/no_export/` (an exported model's files stay as they are).
-**Part cache** (`mkmmd.model.partcache`, in `~/.cache/mk/model_parts`): a part is reused, with its textures and its log
-lines, while all it read is unchanged: the code that can have made it (the package's modules loaded when it was built,
-by size and time, without the command line's: a builder's module is loaded when its part is first built, so a change
-to the hair's code builds the hair again and never the body; and the bases' meshes), its
-builder (module, name and file: a project's own builder too), the seed, the parts built before it (chained, so a part
+**Part cache** (in `~/.cache/mk/model_parts`): a part is reused, with its textures and its log
+lines, while all it read is unchanged: this program, the shape files it is made of, the seed, the parts built before it (chained, so a part
 built again builds every part after it again) and what it read from the spec (the values of its keys, a file a value
 names by its size and time, the keys it looked up that were not set, the key sets of the tables it listed). The report
 marks each part `cached`; `--no-cache` builds all of them again.
 `mk model info SPEC` shows the plan; `mk model new NAME [--from BASE] [--dir DIR] [--out DIR]` writes DIR/model.toml, a
-character that includes the base (default `girl`), and never overwrites one; `mk model studio SCENE.blend --out OUT.blend
-[--floor X,Y ...] [--lights]` copies a built scene with the neutral review studio (grey world, soft floor discs,
-optionally key/fill/rim suns) so sheets of several models compare side by side.
+character that includes the base (default `girl`), and never overwrites one.
 `mk model lab MODEL... [--region body|head|hand|foot|arm|leg] [--side L|R] [--views V,..] [--poses P,..] [--parts PARTS]
-[--set K=V] [--label NAME] [--out SHEET.png]` (`mkmmd.model.lab`, no Blender) looks at specs (built and assembled
+[--set K=V] [--label NAME] [--out SHEET.png]` looks at specs (built and assembled
 in-process, so it sees the PMX a build writes) and .pmx files: a sheet with one row per (pose, model), every cell at one
 scale (bodies on one floor line), posed with each model's own weights through the bone tree (rotation grants followed:
 D bones, twists); poses are rest, relaxed, curled, fist, spread, arms_down, tpose (VRM's T-pose: `lab.tpose_rotations`,
@@ -10735,7 +9420,7 @@ and `.mask.png` (coverage). `mk model trace MARKED.png --sheet SHEET.png` reads 
 a screenshot of part of it (any zoom, window borders), back in model space: the cell, and how far inside (+) or outside
 (-) the outline the line runs every 2 mm, with its place along the region (from the wrist, from the floor).
 `mk model shoot MODEL [--views V,..] [--morphs M,..] [--build] [--set K=V] [--size PX] [--view Standard|AgX|Filmic]
-[--color HEX] [--out DIR]` (`mkmmd.model.shoot`) takes a model's pictures in the renderer its videos are drawn with: it
+[--color HEX] [--out DIR]` takes a model's pictures in the renderer its videos are drawn with: it
 writes a small project round the .pmx (a grey paper sweep, key, fill and rim lights and two shadowless ones for the
 ambient light a scene has), turns her on her root between the shots as on a turntable (the lights and the camera stay,
 so every view is lit alike), runs `mk build` and `mk look` (mkr, 64 samples: one frame per view) and writes
@@ -10745,9 +9430,9 @@ extent and eye bones): `front 3q side back back_3q right_3q` the whole figure, `
 face_side face_right face_low face_high face_back`, `legs`, `feet`; the sets `turn`, `head` and `all`. The studio is lit
 so that a texture's colours show as painted under the Standard view transform (its default); `--view AgX` shows her as a
 video does that keeps `[look]`'s default, which pales what is bright and saturated. A spec is shot from its `[model]
-out` (`--build` builds it first). About 30 s for sixteen views; nothing is rendered in Blender.
+out` (`--build` builds it first). Sixteen views take a few seconds.
 `mk model glb MODEL [--pose tpose] [--morph NAME[=W]] [--region R --side S] [--parts PARTS] [--set K=V] [--out F.glb]`
-(`mkmmd.model.glb`, no Blender) writes a .pmx or a spec, posed with its own weights (T-pose by default), as one binary
+writes a .pmx or a spec, posed with its own weights (T-pose by default), as one binary
 glTF with its textures inside: what Tern's 3D block turns, pans and zooms (it opens OBJ, PLY, STL, glTF, FBX, USD and
 3DS, not PMX). Model space becomes glTF's (+Y up, +Z forward); PMX's clockwise faces are written reversed; each drawn
 material is a primitive with its texture (PNG), BLEND when its texture or diffuse alpha is see-through, two-sided when
@@ -10758,18 +9443,13 @@ projects may be casting the PMX at that moment: the PMX, the VRM and rig.json ar
 are overwritten in place (stale ones removed after the PMX is written), `.mk/build.lock` makes two builds into one folder
 take turns, and `build.json` reads `{"ok": false, "stage": "running"}` until the build ends (failures are kept there too).
 
-Blender note: a Blender session that resets the add-on preferences (a script started with `--factory-startup` that
-touches add-ons) can delete mmd_tools' bundled opencc wheel, and every PMX import then fails with "bpy.ops.mmd_tools.
-import_model could not be found"; use another config folder (`BLENDER_USER_CONFIG`) for such scripts. `mk doctor --fix`
-restores the wheel and `mk model build` repairs and retries on its own.
+
 
 ## VRM (`mk model vrm`)
 
 mk's own model file is VRM 1.0 (glTF 2.0 with the VRM consortium's extensions), written beside the PMX: `mk model build`
 writes `<name>.vrm` right after the PMX, and `mk model vrm MODEL [--out F.vrm] [--set K=V] [--unit U]` writes one for any
-.pmx (with the rig.json and .cloth.npz beside it, when there are, for the folds and the cloth copy) or a spec, built
-in-process. `mkmmd.model.vrm` (numpy, scipy, Pillow; no Blender) reads the PMX as the lab does and writes one file,
-textures inside. Any VRM app reads it; the review page shows a .vrm as it is (its own viewer: the mesh in its rest pose).
+.pmx (with the rig.json and .cloth.npz beside it, when there are, for the folds and the cloth copy) or a spec, built in-process: one file, textures inside. Any VRM app reads it; the review page shows a .vrm as it is (its own viewer: the mesh in its rest pose).
 
 - **Rest pose**: VRM's T-pose (`lab.tpose_rotations`, VRM 1.0 tpose.md): each upper arm, forearm and hand straight out
   along X and level, the palm down (a roll the hand needs goes to the forearm's twist bone, so the wrist does not wring),
@@ -10834,7 +9514,7 @@ with a treatment (a review, below; docs/AGENTS.md: Brief). `mk brief new DIR --s
 [--where right|down|tab] [--no-open]` makes the project: the song copied into `audio/`, an mk.toml whose clip is the
 whole song (30 fps, `frame0` 91 after 3 s of pre-roll), an empty `brief/brief.json`, and `audio/lyrics.txt` when lyrics
 are given; a folder with an mk.toml is refused. Then it opens the project's page (below) on its Brief tab beside the
-agent's pane; `mk site --tab brief` opens it again. `mkmmd/brief.py` has the format and the checks.
+agent's pane; `mk site --tab brief` opens it again. 
 
 The Brief tab (`web/js/brief.js`) has three cards:
 
@@ -10884,13 +9564,12 @@ no part covers. Numbers and the person's words, never lyric text.
 ## Reviews (`mk review`)
 
 A review puts decisions to a person with pictures, choices and models, and gets the answers back to the agent that asked.
-`NAME.review.toml` (`mkmmd/review.py` has the format): `[review]` title, text (Markdown) and preselect; `[[question]]` id,
+`NAME.review.toml` (`review` has the format): `[review]` title, text (Markdown) and preselect; `[[question]]` id,
 ask, text, images, models, music, recommended, tag; `[[question.option]]` id, label, text, images, models. With
 `preselect = true` a question the answers file has nothing for starts on its recommended option, so Send alone takes
 the agent's picks (a treatment); an answer the person gave stays theirs. A tag is a short label beside the question
 ("my idea": the agent's own ideas in a treatment), read back with the answers. Images are paths beside the
-review (PNG, JPEG, WebP, GIF; others become previews); a model is `{label, file}` (a .glb or a .vrm, shown as it is; a
-model file Blender imports; or a .pmx) or `{label, spec, parts, set}`, with pose (default tpose), morph and region
+review (PNG, JPEG, WebP, GIF; others become previews); a model is `{label, file}` (a .glb or a .vrm, shown as it is, or a .pmx; another kind of file is refused: export it as .glb) or `{label, spec, parts, set}`, with pose (default tpose), morph and region
 applied by `mk model glb`; music is a project folder or `{project, from, to}`: the project's music timeline (below)
 under the question, over that span of the clip. `mk review check` names every problem at once; `mk review open
 NAME.review.toml [--where right|down|tab]
@@ -10909,24 +9588,16 @@ its words) and draws each marked picture for the agent (`.NAME.marks/`). On a la
 review answers` turns them into model space with the lab's `trace_points`: a line's or a stroke's length and how far
 inside or outside the outline it runs, a box's size in mm. **Send** writes the message the agent reads into the answers
 file (with the time) and gets it to the agent: a waiting `mk review open --wait` returns it (it tells the server it
-waits, `mkmmd/site/show.py`); else, in Tern, the server types the message into the pane of the agent that opened the
+waits, `show`); else, in Tern, the server types the message into the pane of the agent that opened the
 page, as one line and Enter, as if the person had written it there. The agent is the last one to open the review's page
 or its project's, known by its shell's environment (`AGENT`, `CLAUDECODE` or `OMPCODE`); a page a person opened from
 their own shell has none, and there Send only saves and says so (`mk review answers` reads the answers).
 
-## The site (`mk site`, `mkmmd/site`)
+## The site (`mk site`)
 
-One page mk serves on this machine for reviews and a project's page. `mkmmd/site/server.py` is Python's standard
-library on 127.0.0.1 at a free port; every URL starts with a random token (`/<token>/...`), a request must name the
-server in its Host header (no DNS rebinding), and files come only from the folders a page was opened for (a review's
-folder and the folders of its pictures and models, a project's root), the page's own files (`web/`) and the site cache
-(`<cache>/site/`), with byte ranges for media. One server serves every page; `server.json` in the site cache (pid, port,
+One page mk serves on this machine for reviews and a project's page. One server serves every page; `server.json` in the site cache (pid, port,
 token) lets the next command find it, and it stops after three hours without a request (`mk site --stop` stops it).
-`mk render` with `engine = "mk"` runs a server of its own on the same code for its page (`render`: the bake, the frames,
-the passes coming back; [mk's own renderer](#mks-own-renderer)).
-`api.py` holds the routes (`open`, `review`, `answers`, `marks`, `send`, `model`, `section`, `measures`, `snapshot`,
-`project`, `music`, `scene`, `draft`, `checks`, and the brief's `brief`, `clip`, `lyrics`, `picture`, `words`,
-`send_brief`). `show.py` opens a page: in Tern (when `$TERN_PANE` is set) as a browser block docked beside the agent's
+A page opens in Tern (when `$TERN_PANE` is set) as a browser block docked beside the agent's
 pane (`--where right|down|tab`), else in the system's browser. `mk site [--tab brief|reviews|music|scene|checks]
 [--where ...] [--url] [--stop]` opens the project's page: its brief ([Briefs](#briefs-mk-brief)), its reviews (each with
 its title, how many questions are answered and whether it was sent), its music when it has an [audio] file or a
@@ -10935,7 +9606,7 @@ while one is written and not sent, else on the reviews. A review opens inside th
 under its tabs (‹ Reviews or the Reviews tab goes back to the list, any other tab leaves it, its answers saved), and so
 does a review `mk review open` opens when it lies in a project (an mk.toml above it); one in no project opens alone.
 
-The music timeline (`mkmmd/site/music.py` builds it, `web/js/music.js` draws it) puts a project's clip on one canvas, in
+The music timeline (`music` builds it, `web/js/music.js` draws it) puts a project's clip on one canvas, in
 clip seconds: the clip's audio (the [audio] file cut from `start` for `duration` by ffmpeg, a WAV in the site cache;
 without ffmpeg the whole file plays from `start`) played through Web Audio over its waveform, then lanes for the beats
 (bars numbered at the downbeats), each list of the project's `[audio] hits` and each stem of the timeline's `onsets`,
@@ -10943,21 +9614,16 @@ the words by `(line, word)` (the page never gets their text), the shots of the c
 (transitions, inserts, glitches, frame effects, medium shifts, freezes, rings, and texts while they are up). Space plays, a click or a drag moves the
 playhead (a click on a hit, word, shot or effect jumps to its start and names it, a shot with its frames), a drag along
 the ruler loops that span, Ctrl+wheel or a pinch zooms, a sideways wheel pans, a double-click fits; ← and → step a beat,
-l loops, f fits, Home goes back. The clock reads clip seconds, the Blender frame and bar.beat. What the project gets
+l loops, f fits, Home goes back. The clock reads clip seconds, the scene frame and bar.beat. What the project gets
 wrong (a timeline that is missing, a cut that does not plan) is listed under it and the rest is still drawn.
 
 The scene (`web/js/scene/`) plays the bake `mk build` writes beside the .blend (`<name>.bake/`, the bake stage in
-[Building](#building); `mkmmd/blender/build/bake.py` has its format) to the music timeline under it, which is its clock.
-3D draws it with WebGL2: each mesh placed by its node matrix on the frame, skinned on the GPU from a texture of its
-joints' matrices, its morph targets added on the CPU when their weights change, and what the glb cannot carry (curves
-such as a mic's cable, meshes with modifiers besides the armature) as Blender evaluated it on that frame; shaded (base
-colour and texture) or grey; Shot looks through the cut's camera for the chosen output as Blender frames it (the
-picture's aspect, the lens on the sensor fitted as the camera says, the shift), Free orbits. Draft shows mk post's draft of that output
+[Building](#building); `bake` has its format) to the music timeline under it, which is its clock.
+Draft shows mk post's draft of that output
 (`out/<name>_<output>_draft.mp4`) on the same clock, decoded with WebCodecs (Tern's browser block plays no `<video>`):
-the server's `draft` route (`mkmmd/site/draft.py`) gives the decoder its avcC record and every sample's offset, size,
+the server's `draft` route gives the decoder its avcC record and every sample's offset, size,
 time and keyframe flag in decode order (ffprobe), and the page decodes from the keyframe before a jump. The label names
-the shot, the Blender frame and, in a freeze, the frame the world holds; the page says when the .blend is newer than the
-bake (`mk build --bake` bakes a saved scene again).
+the shot, the scene frame and, in a freeze, the frame the world holds; the page says when the scene is newer than the bake (`mk build --bake` bakes a saved scene again).
 
 The checks (`web/js/checks.js`) are cards, failing ones first: the check's name, its metric with what it measures in
 plain words, its value against its rule, and its worst moment (who, what, when: the cast member, the side, the move or
@@ -10970,12 +9636,10 @@ fails.
 The page (`web/`) is plain JavaScript modules and one stylesheet, no build step and no library, laid out for a narrow
 pane (about 560 px) and following the host's light or dark theme. Its dropdowns are its own (`dropdown` in `ui.js`):
 Tern's browser block shows no native popup, so a `<select>`'s list never opens there. Its 3D viewer (`web/js/viewer/`)
-is a WebGL2 renderer of the .glb files `mk model glb` writes: a model file that is not a .glb is turned into one by
-Blender (`mkmmd/blender/ops_site.py`), a .pmx or a spec is posed by `mk model glb`, each cached in the site cache by its
-command and its sources (a spec's .toml files and those of the bases it includes). Views: Shaded (its textures), Grey, Lines
+is a WebGL2 renderer of .glb files: a .pmx or a spec is posed by `mk model glb`, cached in the site cache by its command and its sources (a spec's .toml files and those of the bases it includes). Views: Shaded (its textures), Grey, Lines
 (edges over grey; open edges and flipped faces in colour), Silhouette, X-ray and Parts (a colour per material; tap one to
 hide or solo it). The camera turns, pans and zooms (double-click zooms to a spot), with front, side, back and top
-buttons and Blender's numpad keys (1, 3, 7, Ctrl for the opposite side, 5 ortho); f fits, r turns it on a turntable, v
+buttons and the numpad's keys (1, 3, 7, Ctrl for the opposite side, 5 ortho); f fits, r turns it on a turntable, v
 steps through the views. **Cut** drags a plane through the model and reads each loop's girth (the lab's
 `sections`; on .pmx and spec models it also jumps to the lab's named girths); **Measure** reads the distance between two
 points in mm; **Compare** shows a second model of the review beside the first, or over it (Tab), in the same pose and
@@ -10991,8 +9655,7 @@ navigate), so Send goes through the server.
 
 ## Exporting the page (`mk export web`)
 
-`mk export web [--out DIR] [--outputs 9x16,1x1] [--video final|draft|none] [--side PX] [--crf N] [--texture-side PX]`
-(`mkmmd/site/export.py`) writes the project's scene and music as a folder of static files any web server can host (default
+`mk export web [--out DIR] [--outputs 9x16,1x1] [--video final|draft|none] [--side PX] [--crf N] [--texture-side PX]` writes the project's scene and music as a folder of static files any web server can host (default
 `out/web`): the site's scene view and its music timeline from the site's own modules, with `web/js/api_static.js` as
 `js/api.js` so every route reads a file under `data/` instead of the server. `export.html` and `export.css` lay the view
 out as a document a host page can embed: `?theme=light|dark|mono` (Rosé Pine Dawn, Rosé Pine Moon, black and white;

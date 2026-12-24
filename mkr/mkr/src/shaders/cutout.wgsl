@@ -1,4 +1,4 @@
-// The vector look's construction-paper cut-out (cutout_gpu.rs; mkmmd.core.cutout is the reference): the look's flat
+// The vector look's construction-paper cut-out (cutout_gpu.rs; cutout is the reference): the look's flat
 // fills from the passes, the scissors' cut, the rim, the drop shadow and the pieces laid far to near, each with its
 // shadow, then boxed down to the frame and written as 8-bit RGBA. The float steps are numpy's (float32, in its order).
 //

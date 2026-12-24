@@ -3,7 +3,7 @@
 // a pixel a thread where the CPU runs along its rows. R (the polynomial expansion) and M (the matrices) are two vec4 a
 // pixel: (r0, r1, r2, r3), (r4, 0, 0, 0).
 //
-//   grey         a picture's 8-bit luma as mkmmd.sky.flow_moves takes it (clip(rgb @ LUMA) * 255 + 0.5, truncated)
+//   grey         a picture's 8-bit luma as sky.flow_moves takes it (clip(rgb @ LUMA) * 255 + 0.5, truncated)
 //   poly_v       the vertical part of FarnebackPolyExp: each pixel's (g, xg, xxg) sums down its column (rows held to
 //                the picture)
 //   poly_h       its horizontal part: R from those sums along the row (columns held to the picture)

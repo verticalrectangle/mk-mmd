@@ -1,5 +1,5 @@
 // needs fields.wgsl
-// flood (mkmmd.fields.flood_front, flood; FieldFx._flood): ink dropped from a point. Per drop, in the order they
+// flood (fields.flood_front, flood; FieldFx._flood): ink dropped from a point. Per drop, in the order they
 // fell: `front` works out how far its front has to run to each pixel (rho) and its mottle, and the largest rho
 // (`maxes`, an atomic over the float's bits: rho is never below 0); `drop` lays the drop's colour into the premultiplied
 // accumulation `acc` (rgb, coverage in .w); then `lay` lays the flood on the picture by its coverage and the strength,

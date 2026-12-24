@@ -231,6 +231,10 @@ fn ranges() {
         })
         .collect();
     for &(kind, name, lo, hi) in FLOAT_RANGES {
+        // (what the recording listed: a datablock's own properties, not those of a struct in it)
+        if name.contains('.') {
+            continue;
+        }
         let &(rlo, rhi) = rna.get(&(kind.into(), name.into())).unwrap_or_else(|| panic!("{kind} {name}: not in RNA"));
         let same = |a: f64, b: f64| (a - b).abs() <= 1e-6 * a.abs().max(1.0);
         assert!(same(lo, rlo) && same(hi, rhi), "{kind} {name}: ours [{lo}, {hi}], RNA [{rlo}, {rhi}]");

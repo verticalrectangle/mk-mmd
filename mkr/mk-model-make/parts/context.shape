@@ -1,0 +1,126 @@
+"""What a part's `build(ctx)` is given: the spec, the parts built before it, their landmarks, random streams, textures.
+
+  spec        the merged spec, a dict
+  cfg         the spec's table named like the part being built ({} when it has none)
+  parts       name -> Part built so far, in the spec's order
+  land        semantic name -> (3,): the landmarks the body published
+  rng         a random stream of the model's seed and the part's name: the same whatever else is built
+  save_png(name, rgba) -> the texture's file name; the part's name goes before it unless it is there
+  log(*a)     what the part has to say; a text that begins with WARNING counts as a warning
+  need(name), find_body(bone), find_bone(name), bones(), land_point(name)   things of the parts built so far"""
+import numpy as np
+import zlib
+
+import part as P
+import pmx_take as TK
+
+
+class BuildCtx:
+    def __init__(self, spec, seed):
+        self.spec = spec
+        self.seed = seed
+        classes(P.Mesh, P.Material, P.Bone, P.Morph, P.RigidBody, P.Joint, P.Part, TK.Take, TK.TakeMaterial, TK.TakeMorph, TK.Piece)
+        self.parts = {}
+        self.land = {}
+        self.part = ""
+        self.taken = {"digest": {}, "names": set()}         # the pictures taken from a model's files so far (pmx_take)
+
+    @property
+    def cfg(self):
+        return self.section(self.part)
+
+    def section(self, name):
+        v = self.spec.get(name, {})
+        return v if isinstance(v, dict) else {}
+
+    def get(self, dotted, default=None):
+        """A value deep in the spec: `ctx.get("proportions.height", 1.6)`."""
+        cur = self.spec
+        for k in dotted.split("."):
+            if not isinstance(cur, dict) or k not in cur:
+                return default
+            cur = cur[k]
+        return cur
+
+    @property
+    def rng(self):
+        return self.rng_for(self.part)
+
+    def rng_for(self, key):
+        return np.random.default_rng([self.seed, zlib.crc32(str(key))])
+
+    def log(self, *a):
+        tell(" ".join([str(x) for x in a]))
+
+    def save_png(self, name, rgba):
+        """`rgba`: (h, w), (h, w, 3) or (h, w, 4), whole numbers 0..255 or real ones 0..1, straight alpha."""
+        stem = name[:-4] if name.lower().endswith(".png") else name
+        if self.part and not stem.startswith(self.part + "_"):
+            stem = f"{self.part}_{stem}"
+        texture(stem, np.asarray(rgba))
+        return stem + ".png"
+
+    def picture(self, file):
+        """The pixels (h, w, 4), 0..255, of a texture saved before."""
+        return texture_of(file)
+
+    def need(self, name):
+        if name not in self.parts:
+            raise RuntimeError(f"part {self.part!r} needs part {name!r}, which was not built: name it in the part's needs, "
+                               "in [model.needs] or in --only")
+        return self.parts[name]
+
+    def bones(self):
+        return {b.name: b for p in self.parts.values() for b in p.bones}
+
+    def find_bone(self, name):
+        for p in self.parts.values():
+            for b in p.bones:
+                if b.name == name:
+                    return b
+        return None
+
+    def find_body(self, bone, static_only=True):
+        """The first rigid body on `bone`, a static one by default: what a chain's joint usually hangs on."""
+        for p in self.parts.values():
+            for rb in p.bodies:
+                if rb.bone == bone and (not static_only or rb.mode == "static"):
+                    return rb
+        return None
+
+    def land_point(self, name):
+        if name not in self.land:
+            raise RuntimeError(f"landmark {name!r} was not published by the body part "
+                               f"(have: {', '.join(sorted(self.land)[:12])}...)")
+        return self.land[name]
+
+    def end(self, part):
+        """Takes what a part's file gave."""
+        if not isinstance(part, P.Part):
+            raise RuntimeError(f"builder {self.part!r} returned {type(part).__name__}, expected Part")
+        if part.name != self.part:
+            raise RuntimeError(f"builder {self.part!r} returned a Part named {part.name!r}")
+        if self.taken["names"]:
+            part.info["taken"] = self.taken
+        made(part)
+        self.keep(part)
+
+    def keep(self, part):
+        self.parts[self.part] = part
+        for k, v in (part.info.get("landmarks") or {}).items():
+            self.land[k] = np.asarray(v, float)
+        self.taken = part.info.get("taken", self.taken)
+        self.part = ""
+
+    def made_before(self, name):
+        """Begins a part; whether it is there already, kept from a build before."""
+        self.part = name
+        begun(name)
+        d = made_before()
+        if d is None:
+            return False
+        of = lambda kind, key: [kind(**x) for x in d[key]]
+        self.keep(P.Part(name, meshes=of(P.Mesh, "meshes"), materials=of(P.Material, "materials"), bones=of(P.Bone, "bones"),
+                         morphs=of(P.Morph, "morphs"), bodies=of(P.RigidBody, "bodies"), joints=of(P.Joint, "joints"),
+                         frames=d["frames"], info=d["info"]))
+        return True

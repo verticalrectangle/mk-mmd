@@ -1,0 +1,294 @@
+"""Props), sized round a figure 1.5 m tall.
+
+    [[prop]]
+    name = "chair"
+    card = "library:paper_cafe_chair"
+    at = [0.0, 0.0, 0.0]                         # [pose.<cast>] sit = "chair:seat"
+
+    [[prop]]
+    name = "table"
+    card = "library:paper_cafe_table"
+    at = [-0.52, -0.12, 0.0]                     # beside her right hand
+    slots = { rattle = [30.15], step = 12, step_from = 0.0 }
+
+The chair: objects `<name>_body` (the bent strips: legs, ring, the seat's band, the back and its loop), `<name>_seat`
+(the cane seat and its pencilled weave), `<name>_brads` (brass split pins at the legs), hidden colliders
+`<name>_col_seat` (a cylinder) and `<name>_col_back` (a box); card `use.sit` / `use.feet` `seat`, `use.rest`
+`seat_front`, `use.look` `back_top`. Colour roles wood, cane, cane_line, brad.
+
+The table: `<name>_table` (the top, its gilt band, the pedestal's two slotted silhouettes, the bearer), `<name>_saucer`
+and `<name>_cup` (with its coffee and the paper lily pad floating on it: they jump and chatter on each `rattle`, held on
+the `step` grid as the theatre's motion is), a hidden collider `<name>_col_top`; card `use.anchor` `scissors` (where the
+scissors lie), `use.look` `cup` (riding the cup), `use.rest` `top`. Colour roles top, rim, base, cup, cup_band, saucer,
+coffee, pad. Card is flat on purpose: the flat pieces are scissor-cut plates (`mk_form_exempt`)."""
+import math
+
+import numpy as np
+
+
+# ===================================================================================================================
+# options and colours
+# ===================================================================================================================
+def _number(v, what, lo=None, hi=None):
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)):
+        raise ValueError(f"paper_theatre: {what} = {v!r} is not a number")
+    v = float(v)
+    if (lo is not None and v < lo) or (hi is not None and v > hi):
+        raise ValueError(f"paper_theatre: {what} = {v:g} is out of range ({lo:g} .. {hi:g})")
+    return v
+
+
+# ===================================================================================================================
+# 2D drawing: shapes as fields (positive inside), outlines by marching squares
+# ===================================================================================================================
+def polygon_area(P):
+    P = np.asarray(P, float)
+    return 0.5 * float(np.sum(P[:, 0] * np.roll(P[:, 1], -1) - np.roll(P[:, 0], -1) * P[:, 1]))
+
+
+def ccw(P):
+    P = np.asarray(P, float)
+    return P if polygon_area(P) > 0 else P[::-1].copy()
+
+
+# ===================================================================================================================
+# the layout
+# ===================================================================================================================
+# a paper plate: role (material), outline (n, 2) CCW (x, z) as drawn, holes, y of its front face (its back at y + thick),
+# bow (the face bulges toward -y by `amount` across x0..x1, 0 at the sides) or None, cut: scissor (snip, wobble, step)
+# or None (an uncut edge), frame: None or (R (3, 3), t (3,)) taking the plate's own (x, y, z) to the object's, edge: the
+# role of its rim and back when they are another material (paper glued on card) or None, spacing: its fill's lattice
+# (None: from its size and its holes)
+def Plate(role, outline, holes, y, thick, bow, cut, frame, edge=None, spacing=None):
+    return record(role=role, outline=outline, holes=holes, y=y, thick=thick, bow=bow, cut=cut, frame=frame, edge=edge, spacing=spacing)
+
+
+SNIP = (0.08, 0.0016, 0.012)             # paper pieces
+
+
+def _plate(role, P, y, thick, cut=SNIP, bow=None, holes=(), frame=None, edge=None):
+    return Plate(role, ccw(P), tuple(ccw(h) for h in holes), float(y), float(thick), bow, cut, frame, edge)
+
+
+# --- the table
+TOP_Z = 0.62                   # the top's face
+TOP_R = 0.24                   # its radius
+TOP_T = 0.014                  # its card
+RIM = (0.024, 0.006)           # the gilt band round its edge
+FOOT = 0.2                     # the pedestal's half spread on the floor
+COLUMN = 0.026                 # its column's half width
+CUP_AT = (-0.07, -0.07)        # the cup on its saucer (on the top, away from her and toward the front)
+SCISSORS_AT = (0.1, 0.04)      # where the scissors lie: on her side of the top
+CLEAR_AT = (0.09, -0.1)        # a clear place on the top, off the cup and the scissors (a ball of yarn rests there)
+CUP = (0.032, 0.046, 0.066, 0.0025)   # the cup's foot and rim radii, its height, its card
+SAUCER = (0.078, 0.013)        # the saucer's radius and height
+COFFEE = 0.052                 # the coffee's height in the cup
+PAD_R = 0.022                  # the paper lily pad floating on it
+RATTLE = (0.5, 0.012, 0.006, 5.0, 7.0)   # s a rattle takes to settle; the cup's hop and the saucer's (m); the cup's tilt
+#                                          (deg), how fast it chatters (Hz)
+TABLE_ROLES = {"top": "overlay:surface:0.4", "rim": "gold", "base": "pine:text:0.55", "cup": "surface",
+               "cup_band": "love", "saucer": "surface", "coffee": "gold:text:0.62", "pad": "pine:foam:0.45"}
+TABLE = {"rattle": (), "step": 0.0, "step_from": 0.0, "seed": 1}
+TABLE_MATS = tuple(TABLE_ROLES)
+
+
+def table_options(slots):
+    """The table's own slots (TABLE: rattle, step, step_from, seed) checked and filled; colour slots are left to the
+    builder."""
+    o = dict(TABLE)
+    r = slots.get("rattle", ())
+    if isinstance(r, (int, float)) and not isinstance(r, bool):
+        r = [r]
+    if not isinstance(r, (list, tuple)):
+        raise ValueError(f"paper_cafe_table: rattle = {r!r}: a clip second or a list of them")
+    o["rattle"] = tuple(_number(v, "paper_cafe_table: rattle") for v in r)
+    for k in ("step", "step_from"):
+        if k in slots:
+            o[k] = _number(slots[k], f"paper_cafe_table: {k}", 0.0 if k == "step" else None,
+                              240.0 if k == "step" else None)
+    if "seed" in slots:
+        o["seed"] = int(slots["seed"])
+    return o
+
+
+def _curve(points, n=24):
+    """A smooth curve through the points (Catmull-Rom), n points a span."""
+    P = np.asarray(points, float)
+    P = np.vstack([2 * P[0] - P[1], P, 2 * P[-1] - P[-2]])
+    out = []
+    u = np.linspace(0.0, 1.0, n, endpoint=False)[:, None]
+    for i in range(1, len(P) - 2):
+        p0, p1, p2, p3 = P[i - 1], P[i], P[i + 1], P[i + 2]
+        out.append(0.5 * (2 * p1 + (-p0 + p2) * u + (2 * p0 - 5 * p1 + 4 * p2 - p3) * u ** 2
+                          + (-p0 + 3 * p1 - 3 * p2 + p3) * u ** 3))
+    out.append(P[-2][None])
+    return np.concatenate(out)
+
+
+# ===================================================================================================================
+# the table
+# ===================================================================================================================
+def pedestal_outline():
+    """A pedestal silhouette (x, z): curled feet on the floor, the column, a flare under the top."""
+    zt = TOP_Z - TOP_T
+    right = [(FOOT, 0.0), (FOOT + 0.012, 0.018), (FOOT - 0.004, 0.036), (FOOT - 0.04, 0.03), (0.09, 0.05),
+             (0.045, 0.1), (COLUMN, 0.16), (COLUMN, zt - 0.14), (0.04, zt - 0.07), (0.075, zt - 0.02), (0.08, zt)]
+    pts = _curve(np.array([[x, z] for x, z in right]), 6)
+    P = np.vstack([pts, (pts * (-1.0, 1.0))[::-1]])
+    return ccw(np.vstack([P, [[-FOOT * 0.55, 0.0], [FOOT * 0.55, 0.0]]]))
+
+
+def table_pieces():
+    """The table's pieces in its frame: {"table": [Mesh or Plate]} (the top, its band, the pedestal's two silhouettes,
+    the bearer) and {"saucer": [Mesh], "cup": [Mesh]} in their own frames (each on its foot's middle)."""
+    m = {r: TABLE_MATS.index(r) for r in TABLE_MATS}
+    top = geo.rounded_panel(geo.ellipse(TOP_R, TOP_R, 96), TOP_T, r_edge=0.004, mat=m["top"])
+    top = top.apply(None, (0.0, 0.0, TOP_Z - TOP_T))
+    a = np.linspace(0.0, 2.0 * math.pi, 96, endpoint=False)
+    band = np.stack([(TOP_R + 0.002) * np.cos(a), (TOP_R + 0.002) * np.sin(a), np.full(96, TOP_Z - 0.5 * TOP_T)], 1)
+    rim = geo.sweep(band, geo.rrect(RIM[1], RIM[0], 0.0025, 2), up=(0.0, 0.0, 1.0), closed=True, mat=m["rim"]).weld()
+    P = pedestal_outline()
+    flat = []
+    for turn in (0.0, 90.0):
+        b = math.radians(turn)
+        R = ((math.cos(b), -math.sin(b), 0.0), (math.sin(b), math.cos(b), 0.0), (0.0, 0.0, 1.0))
+        flat.append(_plate("base", P, -0.006, 0.012, SNIP, frame=(R, (0.0, 0.0, 0.0))))
+    bearer = geo.rounded_panel(geo.ellipse(0.085, 0.085, 48), 0.01, r_edge=0.003, mat=m["base"])
+    bearer = bearer.apply(None, (0.0, 0.0, TOP_Z - TOP_T - 0.01))
+    # the saucer and the cup, turned
+    sr, sh = SAUCER
+    saucer = geo.lathe([(0.0, 0.0), (0.045, 0.0), (0.05, 0.003), (sr - 0.006, sh - 0.004), (sr, sh - 0.001),
+                      (sr - 0.002, sh), (sr - 0.012, sh - 0.003), (0.04, 0.006), (0.0, 0.006)], seg=48, mat=m["saucer"])
+    r0, r1, h, t = CUP
+    z = np.linspace(0.004, h, 10)
+    rr = r0 + (r1 - r0) * ((z - 0.004) / (h - 0.004)) ** 0.8
+    outer = list(zip(rr, z))
+    inner = list(zip(rr[::-1] - t, z[::-1] - 0.5 * t))
+    cup = geo.lathe([(0.0, 0.0), (r0 * 0.85, 0.0), (r0, 0.004)] + outer[1:] + [(r1 + 0.0008, h + 0.001)] + inner +
+                  [(0.0, 0.004 + t)], seg=48, mat=m["cup"])
+    zb = 0.7 * h
+    ring = np.stack([(r0 + (r1 - r0) * ((zb - 0.004) / (h - 0.004)) ** 0.8 + 0.0008) * np.cos(a[::2]),
+                     (r0 + (r1 - r0) * ((zb - 0.004) / (h - 0.004)) ** 0.8 + 0.0008) * np.sin(a[::2]),
+                     np.full(48, zb)], 1)
+    stripe = geo.sweep(ring, geo.rrect(0.0012, 0.009, 0.0005, 1), up=(0.0, 0.0, 1.0), closed=True,
+                     mat=m["cup_band"]).weld()
+    rc = r0 + (r1 - r0) * ((COFFEE - 0.004) / (h - 0.004)) ** 0.8 - t - 0.0005
+    coffee = geo.lathe([(0.0, COFFEE - 0.004), (rc, COFFEE - 0.004), (rc, COFFEE), (0.0, COFFEE)], seg=48,
+                     mat=m["coffee"])
+    q = np.linspace(0.25, 2.0 * math.pi - 0.25, 40)
+    pad_outline = np.vstack([[[0.15 * PAD_R, 0.0]], np.stack([PAD_R * np.cos(q), PAD_R * np.sin(q)], 1)])
+    pad = geo.rounded_panel(pad_outline, 0.0012, r_edge=0.0005, mat=m["pad"])
+    pad = pad.apply(geo.rot_matrix(rz=35.0), (0.004, -0.003, COFFEE + 0.0002))
+    hc = np.array([r1 + 0.002, 0.0, 0.5 * h])
+    t_ = np.linspace(-0.5 * math.pi, 0.5 * math.pi, 20)
+    handle_path = hc + np.stack([0.016 * np.cos(t_), np.zeros(20), 0.017 * np.sin(t_)], 1) - (0.004, 0.0, 0.0)
+    handle = geo.sweep(handle_path, geo.rrect(0.004, 0.007, 0.0015, 2), up=(0.0, 1.0, 0.0), mat=m["cup"])
+    cup_m = [x if x.volume() > 0 else x.flip() for x in (cup, stripe, coffee, pad, handle)]
+    return {"table": [top, rim, bearer] + flat, "saucer": [saucer if saucer.volume() > 0 else saucer.flip()],
+            "cup": cup_m}
+
+
+def rattle(opts, t):
+    """The cup's and the saucer's jump on every `rattle` time: (cup z, cup tilt x, cup tilt y, saucer z) at the clip
+    seconds t: each a quick hop off the mark and a chatter dying away in RATTLE[0] s."""
+    t = np.asarray(t, float)
+    secs, cup, saucer, tilt, hz = RATTLE
+    cz, tx, ty, sz = (np.zeros(t.shape) for _ in range(4))
+    rng = np.random.default_rng(int(opts["seed"]) + 77)
+    for k, t0 in enumerate(opts["rattle"]):
+        u = t - t0
+        on = u >= 0.0
+        env = np.where(on, np.exp(-np.maximum(u, 0.0) * math.log(30.0) / secs), 0.0)
+        hop = np.abs(np.sin(2.0 * math.pi * hz * np.maximum(u, 0.0)))
+        cz += cup * env * hop
+        sz += saucer * env * np.abs(np.sin(2.0 * math.pi * hz * 1.3 * np.maximum(u, 0.0) + 0.6))
+        a, b = rng.uniform(0, 2 * math.pi, 2)
+        tx += math.radians(tilt) * env * np.sin(2.0 * math.pi * hz * 0.8 * u + a) * on
+        ty += math.radians(tilt) * env * np.sin(2.0 * math.pi * hz * 0.9 * u + b) * on
+    return cz, tx, ty, sz
+
+
+def table_card(name, opts, roles, cup_object, colliders):
+    """The table's card: use.anchor `scissors` (where the scissors' pivot lies: their blades away from her) and `clear`
+    (a clear place on the top, off the cup and the scissors: the point on the top a small thing rests on), use.look
+    `cup` (riding the cup), use.rest `top`."""
+    sx, sy = SCISSORS_AT
+    d = np.array([-1.0, -0.35, 0.0])
+    d /= np.linalg.norm(d)
+    use = {"anchor": [{"name": "scissors", "point": [sx, sy, round(TOP_Z + 0.0024, 4)],   # the pin: the cards on the top
+                       "dir": [round(float(v), 4) for v in d], "normal": [0.0, 0.0, 1.0]},
+                      {"name": "clear", "point": [CLEAR_AT[0], CLEAR_AT[1], TOP_Z], "dir": [1.0, 0.0, 0.0],
+                       "normal": [0.0, 0.0, 1.0]}],
+           "look": [{"name": "cup", "point": [CUP_AT[0], CUP_AT[1], round(TOP_Z + SAUCER[1] + COFFEE, 4)],
+                     "object": cup_object}],
+           "rest": [{"name": "top", "type": "plane", "center": [0.0, 0.0, TOP_Z], "radius": TOP_R}]}
+    return {"size": [2 * TOP_R, 2 * TOP_R, TOP_Z], "origin": "floor_center", "front": "-Y", "slots": dict(roles),
+            "use": use, "colliders": colliders, "rattle": list(opts["rattle"])}
+
+
+CARD = "card and paper: a toy theatre's furniture"
+
+
+def _mats(name, roles, slots, kind):
+    mats = {}
+    for role, spec in roles.items():
+        c = kit.rgb(spec, slots, f"{kind}: {role}")
+        nm = f"{name}_{role}"
+        mats[role] = kit.materials.parent_cutout_mats.brass(nm, c) if role == "brad" else kit.materials.parent_cutout_mats.paper(nm, c, tuple(min(1.0, 1.1 * v + 0.02) for v in c))
+    return mats
+
+
+def _mesh(pieces, mats_list):
+    """One Mesh of the pieces: Meshes as they are, Plates (paper_theatre) cut and rolled by the theatre's
+    parts; a Plate's role is looked up in `mats_list` (the prop's material order)."""
+    out = []
+    for k, p in enumerate(pieces):
+        if hasattr(p, "outline"):
+            m = geo.plate_mesh(record(p, role="cardboard", edge=None), kit.seed_of("paper_cafe", k))   # cut, rolled
+            idx = mats_list.index(p.role)
+            m = geo.Mesh(m.V, m.Q, m.T, np.full(len(m.Q), idx), np.full(len(m.T), idx))
+            out.append(m)
+        else:
+            out.append(p)
+    return geo.merge(out)
+
+
+def _object(name, mesh, parent, mats, order, loc=(0.0, 0.0, 0.0)):
+    o = kit.mesh_object(name, mesh, parent, lambda i: mats[order[i]], loc=loc)
+    o.rotation_mode = "XYZ"
+    return o
+
+
+def _collider(name, mesh, root, mat, loc=(0.0, 0.0, 0.0)):
+    o = kit.mesh_object(name, mesh, root, lambda i: mat, loc=loc)
+    kit.as_collider(o)
+    kit.exempt(o, "a collider: never rendered")
+    return o
+
+
+name = kit.name
+root = kit.root
+slots = dict(slots or {})
+O = table_options(slots)
+roles = kit.roles(slots, TABLE_ROLES, "paper_cafe_table")
+mats = _mats(name, roles, slots, "paper_cafe_table")
+order = TABLE_MATS
+P = table_pieces()
+kit.exempt(_object(f"{name}_table", _mesh(P["table"], order), root, mats, order), CARD)
+cx, cy = CUP_AT
+saucer = _object(f"{name}_saucer", _mesh(P["saucer"], order), root, mats, order,
+                 loc=(cx, cy, TOP_Z))
+cup = _object(f"{name}_cup", _mesh(P["cup"], order), saucer, mats, order, loc=(0.0, 0.0, SAUCER[1] - 0.006))
+top = _collider(f"{name}_col_top", geo.rounded_box((2 * TOP_R, 2 * TOP_R, TOP_T), r=0.005), root,
+                mats["top"], loc=(0.0, 0.0, TOP_Z - 0.5 * TOP_T))
+if O["rattle"]:
+    clock = kit.clock
+    f0, fps = clock.frame0, clock.fps
+    keys, times, interp = kit.key_times(clock.start, clock.end, f0, fps, O["step"], O["step_from"])
+    cz, tx, ty, sz = rattle(O, times)
+    kit.set_fcurve(saucer, "location", 2, keys, TOP_Z + sz, interp=interp)
+    kit.set_fcurve(cup, "location", 2, keys, SAUCER[1] - 0.006 + cz, interp=interp)
+    kit.set_fcurve(cup, "rotation_euler", 0, keys, tx, interp=interp)
+    kit.set_fcurve(cup, "rotation_euler", 1, keys, ty, interp=interp)
+colliders = [{"type": "cylinder", "object": top.name, "half_h": 0.5 * TOP_T, "rnd": 0.005, "tag": name}]
+kit.card(table_card(name, O, roles, cup.name, colliders))

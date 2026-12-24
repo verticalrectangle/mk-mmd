@@ -1,0 +1,21 @@
+[package]
+name = "mk-scene"
+description = "The scene of a build as plain data, and the verbs its stages use, evaluated by mkr-rig"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+glam.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+bytemuck.workspace = true
+memmap2.workspace = true
+mk-base.workspace = true
+mkr-rig.workspace = true
+
+[dev-dependencies]
+flate2.workspace = true

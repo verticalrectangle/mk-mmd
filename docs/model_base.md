@@ -1,6 +1,6 @@
 # Model bases: making your own character
 
-A model base is a complete character that mk builds from spec files alone: `mkmmd/model/bases/<name>/`. A character starts
+A model base is a complete character that mk builds from spec files alone, inside the program (`mkr/mk-model-core/bases/<name>/`). A character starts
 from one and changes only what it wants; when the base improves, every character gets it on its next build. The spec
 format, the builders and every command are in [design.md: Characters](design.md#characters-mk-model); this page is the
 playbook.
@@ -30,28 +30,28 @@ build base:girl --out DIR` builds a base on its own.
 
 `include = ["base:girl"]` merges the base's files first, then the character's own tables on top: tables merge key by key,
 any other value (lists too) is replaced, the character wins. So a character file holds only what differs. Read
-`mkmmd/model/bases/rin/`: five short files that turn the girl into Rin. A path value `"base:girl/hand.npz"` names a file
+`mkr/mk-model-core/bases/rin/`: five short files that turn the girl into Rin. A path value `"base:girl/hand.npz"` names a file
 inside a base.
 
 | Table | In the base | What it changes |
 |---|---|---|
 | `[proportions]` | proportions.toml | every size: the landmarks (bone heads, absolute metres), limb and torso sections, foot and shoe, the head outline `[proportions.head]`, the face layout `[proportions.face]` (where the eyes, brows, nose and mouth sit), the guide heights of the hair and the outfit; `leg_extra` lengthens the legs |
 | `[colors.*]` | colors.toml | `skin`, `hair`, `eyes`, `mouth`, `ears` (cat ears and tails), `black` (ribbons, shoes), `accent` (red nails); the base's colors.toml lists every key of each family |
-| `[body]` | body.toml | the skin look and the body's skin colours (`skin`: `[body.skin] base` is the body's skin colour, `[head.skin] base` the face's; `toon_shadow_multiplier`, `toon_edge` and `toon_soft` the shade's colour, where it starts and how soft the step into it is), nails (`nails = "#rrggbb"` paints them, `false` leaves them off), `claws` (the hands fade into a colour towards the fingertips; `point` draws the fingertips out into sharp points, the dark points being the claws), `bust` (metres the mesh body's breasts grow forward) and `bust_tip` (their tips that much more, negative back: a flatter curve, the chest round them kept), `upper_arm` (the mesh body's upper arms' girth times the donor's, `[at the shoulder, at the elbow]`), the neck shadow band, ring resolution, skeleton options; `[body.hand]` the hand (a mesh, or the designed hand's keys); every key in `mkmmd/model/parts/body.py` and `body_donor.py` |
+| `[body]` | body.toml | the skin look and the body's skin colours (`skin`: `[body.skin] base` is the body's skin colour, `[head.skin] base` the face's; `toon_shadow_multiplier`, `toon_edge` and `toon_soft` the shade's colour, where it starts and how soft the step into it is), nails (`nails = "#rrggbb"` paints them, `false` leaves them off), `claws` (the hands fade into a colour towards the fingertips; `point` draws the fingertips out into sharp points, the dark points being the claws), `bust` (metres the mesh body's breasts grow forward) and `bust_tip` (their tips that much more, negative back: a flatter curve, the chest round them kept), `upper_arm` (the mesh body's upper arms' girth times the donor's, `[at the shoulder, at the elbow]`), the neck shadow band, ring resolution, skeleton options; `[body.hand]` the hand (a mesh, or the designed hand's keys); every key in `mkr/mk-model-make/parts/body.shape` and `body_donor.shape` |
 | `[head]` | head.toml | the face: `[head.shape]` (outline), `[head.face]`, eyes (`[head.eye.opening]` the lid opening's shape: a slanted cat eye), lids, brows (`[head.brow]`; `[head.brow.moods]` how they move in each morph), mouth (`[head.mouth] smirk` adds the lopsided grin にやり２ (`[head.mouth.smirk_shape]` its shape), `tilt` rests the closed mouth in a smirk, `[head.teeth]` the teeth's size and fangs), the lash drawing `[head.lash]`, `[head.lashwing]` (`extra` long lashes), `[head.lashfork]`, morphs mixed from the face's own (`[[head.morphs]]`: a smug face in one name) ([head_part.md](head_part.md)); the eyes' colours, the lashes' and the brows' are `[colors.eyes]`, the mouth's `[colors.mouth]` (`interior`, `tongue`, `teeth`), where eyes, brows and mouth sit is `[proportions.face]`. An imported face (`source = "body"`) is recoloured by `[[head.take.recolor]]` rules (a `ramp` puts a painting exactly on the palette), its scalp tinted to the hair (`[head.take.scalp]`), any material field overridden (`[head.take.material.<name>]`: `self_shadow = false` keeps the whites of the eyes out of the lids' shadow), morphs mixed from its own (`[[head.morphs]]`: a sleepy face), and a share of a morph baked into its rest shape with every other morph compensated (`[head.edit.lids]`, `[head.edit.mouth]`, `[head.edit.blush]`, `[head.edit.move]`) |
 | `[hair]` | hair.toml | volume, bangs, side and back hair (long hair: `[hair.back] end_above_chin`, `spread`, `behind`, `lean`, `tuck`, `turns`), `[hair.side.front] sides` (a long lock in front of a shoulder), `[hair.lines] count` (a drawing's strand lines on every lock), `[hair.ahoge] enabled`; `[hair.braids]`, `[hair.ears]`, `[hair.tails]` switch the braids, cat ears and tails. Any other hairdo is written down the way it is combed with `style = "locks"`: partings, groups of locks, ties (a side part, a long fringe, a ponytail, a braid) ([hair_part.md](hair_part.md)) |
 | `[outfit]` | outfit.toml | `print` (the leaf print), `shading` (`"auto"` in the girl: shadows, outlines and the ruffle's tint follow `[colors.outfit]`; `"tuned"`, the default, keeps the ones tuned for Rin's green), skirt chains, sleeve and collar physics, `[outfit.legs.ribbon] enabled` (the calf ribbon), `[colors.outfit]` the cloth and frill colours (`outfit_tex.DEFAULT_COLORS`), `[outfit.materials.<key>]` any material field (keys `dress frill frill_inner ruffle satin leg shoe sole`) |
-| other garments | (none) | parts a character lists in `[model] parts` instead of `outfit`: `sweater`, `skirt`, `pants`, `socks`, `sneakers`, `choker`, `hair_bow`, `horns`, `bangles`, `gown` (a long loose nightgown with a capelet, full sleeves, socks and flats), `mob_cap` (a soft puffed cap on a band, fitted over the hair when listed after it), `smock` (sleeveless, with shoulder flaps and straps), `bubble_skirt` (a round printed skirt, a lantern or flared, with bloomers), `zori` (split-toe socks and straw sandals), `glasses`, `leaf` (lying on the head, listed after the hair), `hangings` (things on cords at her hip, riding a skirt with `ride`), `tail` (one big bushy tail), `shirt` (an open woven shirt over a tee, its check drawn as materials, sleeves pushed up; with a skirt, a round skirt or the gown too, set `[shirt.skirt] prefix`, its hem chains' bone names, to another name such as シャツ裾); each has its `[<part>]` table and `[colors.<part>]` (the keys are in each module's docstring, `mkmmd/model/parts/<part>.py`); pants and socks are drawn with ink lines (`[<part>.ink]`, `[colors.<part>] ink`), the sweater's knit and ribs are in its shape and its textures, the skirt's denim, seams and stitching are painted; the skirt, the gown, the round skirt, the shirt's hem and a sweater with `[sweater.swing] enabled` swing on chains (`[sim.<cast>] families` with `skirt`; the gown's sleeves with `sleeve`; the tail with `tail`) |
+| other garments | (none) | parts a character lists in `[model] parts` instead of `outfit`: `sweater`, `skirt`, `pants`, `socks`, `sneakers`, `choker`, `hair_bow`, `horns`, `bangles`, `gown` (a long loose nightgown with a capelet, full sleeves, socks and flats), `mob_cap` (a soft puffed cap on a band, fitted over the hair when listed after it), `smock` (sleeveless, with shoulder flaps and straps), `bubble_skirt` (a round printed skirt, a lantern or flared, with bloomers), `zori` (split-toe socks and straw sandals), `glasses`, `leaf` (lying on the head, listed after the hair), `hangings` (things on cords at her hip, riding a skirt with `ride`), `tail` (one big bushy tail), `shirt` (an open woven shirt over a tee, its check drawn as materials, sleeves pushed up; with a skirt, a round skirt or the gown too, set `[shirt.skirt] prefix`, its hem chains' bone names, to another name such as シャツ裾); each has its `[<part>]` table and `[colors.<part>]` (the keys are at the top of each part's file, `mkr/mk-model-make/parts/<part>.shape`); pants and socks are drawn with ink lines (`[<part>.ink]`, `[colors.<part>] ink`), the sweater's knit and ribs are in its shape and its textures, the skirt's denim, seams and stitching are painted; the skirt, the gown, the round skirt, the shirt's hem and a sweater with `[sweater.swing] enabled` swing on chains (`[sim.<cast>] families` with `skirt`; the gown's sleeves with `sleeve`; the tail with `tail`) |
 | `[vrm]` | (none) | the VRM mk model build writes beside the PMX (`<name>.vrm`, mk's own model file, any VRM app opens it): `[vrm.meta]` the licence and permissions (the most restrictive by default: set `authors` and what others may do with her), `[vrm.springs.<family>]` how a chain family's springs swing, `[vrm.look]`, `outline`, `[vrm.expressions]`; `enabled = false` leaves it out (docs/design.md: VRM) |
 
 The garment parts (sweater, pants, socks) follow her in any pose, since they carry the weights of the skin under them.
 List the garments before `hair` in `[model] parts` and long hair rests on them (the hair keeps off whatever was built
 before it); `hair_bow` comes after the hair it is tied on.
 
-Where the keys and their defaults are: `DEFAULTS` at the top of `hair_head.py` (`[hair]`: volume, ring, bangs, side,
-back), `hair_braids.py`, `ears.py` and `tails.py`; `outfit.py` (its pieces read more keys where they use them:
-`outfit_dress.py`, `outfit_skirt.py`) and `outfit_legs.py` (the calf ribbon and the shoes, listed in its docstring);
-`head_shape.FACE` (`[head.face]`) and `head_eye.DEFAULTS` (`[head.eye]`); `body.py`'s docstring for the body. A key no
+Where the keys and their defaults are: `DEFAULTS` at the top of `hair_head` (`[hair]`: volume, ring, bangs, side,
+back), `hair_braids`, `ears` and `tails`; `outfit` (its pieces read more keys where they use them:
+`outfit_dress`, `outfit_skirt`) and `outfit_legs` (the calf ribbon and the shoes, listed in its docstring);
+`head_shape.FACE` (`[head.face]`) and `head_eye.DEFAULTS` (`[head.eye]`); `body`'s docstring for the body. A key no
 part reads is reported by the build (`[spec] WARNING`, the loop's step 4), so a guess never passes for a key that works.
 
 Some changes, each a few lines in the character's model.toml (or a file it includes):
@@ -59,7 +59,7 @@ Some changes, each a few lines in the character's model.toml (or a file it inclu
 ```toml
 [colors.hair]                 # a whole family: in HSV value shadow about 0.6 of the base, deep 0.4, light 1.3, highlight 1.8
 base = "#2b2f4a"              # dark blue; these are the girl's chestnut family turned to it (hue turned, saturation and
-shadow = "#181b2b"            # value scaled: mkmmd.model.colour.follow); set every key, or the ones left out stay chestnut
+shadow = "#181b2b"            # value scaled: colour.follow); set every key, or the ones left out stay chestnut
 deep = "#0e101b"
 light = "#373b5e"
 highlight = "#606189"
@@ -95,19 +95,17 @@ the base's size.
 
 1. Change one table.
 2. Build: `mk model build model.toml --only hair` (that part and what it needs, into `<out>/only_hair/`) while iterating;
-   `--no-export` runs the builders without Blender (into `<out>/no_export/`, so the exported model stays as it was);
-   `--set hair.bangs.count=9` tries a value without editing. A full build takes about 40 s the first time; after that a
+   `--no-export` only runs the builders (into `<out>/no_export/`, so the exported model stays as it was); `--set hair.bangs.count=9` tries a value without editing. A full build takes 7 to 20 s the first time; after that a
    part whose inputs did not change comes from the part cache (the report says `cached` per part), so a hair change
    builds only the hair and the outfit after it. `--no-cache` builds every part again.
-3. Look: `mk model shoot model.toml --build --views turn,face,face_3q,face_back` (about 30 s: her pictures in the
+3. Look: `mk model shoot model.toml --build --views turn,face,face_3q,face_back` (a few seconds after the build: her pictures in the
    renderer her videos are drawn with, a turntable in a grey studio, `<out>/shoot/<view>.jpg` and sheets; `--morphs
    まばたき,あ,笑い` her face once per morph; docs/design.md: Characters). Shape and numbers:
-   `mk model lab model.toml --region hand --poses rest,fist,spread` (seconds, no Blender: views and poses with the
+   `mk model lab model.toml --region hand --poses rest,fist,spread` (seconds: views and poses with the
    model's own weights, numbers under them; give it the base or a reference .pmx too and they stand side by side at one
    scale). A spec builds only the body by default (the head for `--region head`): `--parts all` adds the hair and the
    dress, as a .pmx always has them, so its head height, width and depth include its hair and ears; girths are cut on
-   the skin either way. Then `mk look` sheets in Blender's toon shading, and `--ab OTHER.blend` next to the base or the previous
-   build. In Tern, `mk model glb model.toml --out x.glb` (T-pose by default; `--region head` for the face) opens in its
+   the skin either way. In Tern, `mk model glb model.toml --out x.glb` (T-pose by default; `--region head` for the face) opens in its
    3D block to turn around, and any built `.pmx` opens as a PMX block (numbers, poses, morphs, in 3D). Never call it
    good before looking at the images.
 4. Read the build report (the JSON it prints, also `<out>/build.json`): its `warnings` list must be empty and `verify`
@@ -123,10 +121,11 @@ the base's size.
 
 - A character is done when it builds and verifies with an empty `warnings` list, and its sheets have been looked at from
   all sides.
+- A part of your own is a shape file in a folder `parts/` beside the spec (`parts/cape.shape` with `build(ctx)`); one of mk's name takes mk's place. It needs no build of mk.
 - Library changes come with tests that fail on the bug they guard against, and the full suite passes.
 - Never commit built models, renders or downloaded sources. The committed meshes are the base's CC0 hand and body,
-  `mkmmd/model/bases/girl/hand.npz` and `body.npz` (`make_hand.py` and `make_body.py` rebuild them from their sources).
-- Library code names no character; characters live in `mkmmd/model/bases/` and in project specs.
+  `mkr/mk-model-core/bases/girl/hand.npz` and `body.npz`.
+- Library code names no character; characters live in `mkr/mk-model-core/bases/` and in project specs.
 
 ## Measuring and judging
 
@@ -160,11 +159,8 @@ checks it.
 - **Seams.** Build the neighbour with the donor's ring count (the forearm takes the hand's 56 points), pair the rings by
   angle round the axis, ease the donor onto the ring over a blend length (`BLEND`, 3 cm), and fail loudly when they are
   far apart. A test checks the crease angle across the seam.
-- **Reproducible.** A maker beside the asset, `make_<name>.py` with `make(out)`, downloads the source, exports it with
-  Blender and prepares it: `uv run python -m mkmmd.model.bases.girl.make_hand`. A missing asset is rebuilt by it on
-  first use.
-- **Check it the way it will be used.** Views from every side; posed with its own weights (rest, relaxed, curled, fist,
-  spread); in Blender with the outfit, `--ab` against the previous version; then a real use: the steering-wheel grip
+- **Say where it came from.** The source, its version and its licence stand below ([Credits](#credits)).
+- **Check it the way it will be used.** Views from every side; posed with its own weights (rest, relaxed, curled, fist, spread); with the outfit, beside the previous version; then a real use: the steering-wheel grip
   (`mk grip`) still has to reach its contacts without penetration.
 - **No rig? Measure the joints.** A base mesh without bones gets its joints from its sections: the elbow at its section's
   centre (an axis through a bent arm misses it by a centimetre), the knee at the narrowest section, the hip above the
@@ -191,7 +187,7 @@ checks it.
   laid onto the seam ellipse the head builds on; each forearm is cut at an edge loop just before the hand's seam and a
   strip joins it to a ring of the hand's 56 points sampled from the fitted skin.
 
-The format of a hand mesh is in `mkmmd/model/parts/body_hand_mesh.py`, of a body mesh in `body_donor.py`.
+The format of a hand mesh is in `mkr/mk-model-make/parts/body_hand_mesh.shape`, of a body mesh in `body_donor.shape`.
 
 ## Where the base comes from
 

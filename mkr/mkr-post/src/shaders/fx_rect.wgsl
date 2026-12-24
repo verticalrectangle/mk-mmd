@@ -1,6 +1,6 @@
-// An effect limited to a `rect` (mkmmd.framefx.FrameFx._apply): the picture the effect left, kept inside the rect, the
+// An effect limited to a `rect` (framefx.FrameFx._apply): the picture the effect left, kept inside the rect, the
 // frame outside it as it was before the effect, `before + (after - before) * m` with m = rows[y] * cols[x] (the rect's
-// ramps, mkmmd.picturefx.rect_ramps). `ramps` holds h row ramps then w column ramps, float32.
+// ramps, picturefx.rect_ramps). `ramps` holds h row ramps then w column ramps, float32.
 
 struct Params {
     w: u32,

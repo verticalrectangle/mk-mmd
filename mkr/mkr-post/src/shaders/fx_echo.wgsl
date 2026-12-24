@@ -1,4 +1,4 @@
-// mkmmd.framefx.echo: one copy (a frame of the cut, packed 8-bit) laid on the picture in place at opacity `alpha`:
+// framefx.echo: one copy (a frame of the cut, packed 8-bit) laid on the picture in place at opacity `alpha`:
 // `lighten` keeps the brighter of the two, max(out, alpha * copy * tint); else the darker,
 // min(out, 1 - alpha * (1 - copy) * (1 - tint)); without a tint its factor is left out (numpy multiplies by 1.0).
 

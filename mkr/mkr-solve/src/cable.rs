@@ -1,262 +1,499 @@
-//! The cord solver (mkmmd/solvers/cable.py: a position-based rope from a moving plug, its rounds of segment lengths,
-//! bend, floor and bodies, the floor's friction and the taut pass) on the GPU in 64-bit floats: `cable.wgsl`, one
-//! workgroup per cord, every cord of a run in the same dispatches, a dispatch covering many substeps.
-//!
-//! mkmmd/solvers/cable_gpu.py works out everything but the stepping with cable.py's own code (the particles, the plug's
-//! path on every substep, the bodies' world geometry on every frame, the model's constants) and writes it as a plan
-//! ([`Bundle`] with the scalar `solver = "cable"`); this module reads such plans, steps them on the card and gives back
-//! every frame's particles and their body depth.
+//! A cord hanging from a moving plug (cable: its doc comment describes the model): set-up, every
+//! substep and the report. The same operations in the same order as the numpy form, so the two agree to rounding until a
+//! threshold (the floor's grip, a segment pulled taut) takes one way for one and the other for the other. Grade B.
 
+use std::path::Path;
 use std::time::Instant;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
+use mk_base::{np, npz};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
 
-use crate::{Bundle, Gpu, Timing};
+use crate::geom::{self, Body, Kind, M3, Shape, Shapes, V3, add, norm, scale, sub, unit};
+use crate::simd::{F, W};
+use crate::strands_setup::{rows, spec_text};
 
-/// The kernel.
-pub const SHADER: &str = include_str!("cable.wgsl");
-/// Particles of a cord, and held points at its far end (cable.wgsl's MAXN, MAXPIN).
-pub const MAXN: usize = 512;
-pub const MAXPIN: usize = 8;
-const HW: usize = 16;
-const SH: usize = 16;
-/// The constants the plan gives, in the kernel's order (cable.wgsl: C_*).
-pub const CONSTANTS: [&str; 14] =
-    ["L", "r", "rm", "floor", "decay", "gdt2", "lim", "slim", "hang", "drag", "lying", "bend", "free", "touch"];
+pub const VERSION: i64 = 3;
+/// Metres between particles.
+const SEG: f64 = 0.03;
+/// Constraint rounds a substep; the bodies are met every `COLLIDE_EVERY` of them and after the last.
+const ITERS: usize = 16;
+const COLLIDE_EVERY: usize = 4;
+/// 1/s: the cord's velocity relaxes toward still air.
+const DRAG: f64 = 2.5;
+/// The share of an inner particle's offset from its neighbours' middle a round removes.
+const BEND: f64 = 0.12;
+/// Friction on the floor: a slide loses MU g dt^2 a substep, and one under STICK times that is held.
+const MU: f64 = 0.5;
+const STICK: f64 = 1.8;
+/// Particles at the far end held where they lie, until the cord is pulled taut on them.
+const PIN_TAIL: usize = 2;
+/// How much longer than itself a hanging segment, and one lying on the floor, may be before it is brought in.
+const TAUT: f64 = 0.02;
+const DRAG_AT: f64 = 0.15;
+/// Metres along the cord from the plug without body collisions.
+const ANCHOR_FREE: f64 = 0.12;
+/// Metres added to the cord's radius for collisions.
+const MARGIN: f64 = 0.002;
+/// Metres above its radius off the floor a particle still lies on it, and touches it.
+const LYING: f64 = 0.004;
+const TOUCH: f64 = 1e-4;
+const GRAVITY: f64 = -9.81;
 
-/// A cord as cable_gpu.py plans it.
-#[derive(Clone, Debug, Default)]
-pub struct CablePlan {
-    /// particles, of which the last `pin` are held at the far end
-    pub n: usize,
-    pub pin: usize,
-    /// bodies, frames
-    pub nk: usize,
-    pub f: usize,
-    /// substeps of the settle (on the first frame), substeps a frame, constraint rounds a substep, bodies every this
-    /// many rounds
-    pub settle: usize,
-    pub substeps: usize,
-    pub iters: u32,
-    pub every: u32,
-    pub floor: bool,
-    /// CONSTANTS' values
-    pub consts: Vec<f64>,
-    /// per particle: its first position (n, 3)
-    pub x0: Vec<f64>,
-    /// per substep (the settle's, then every frame's): the plug and the cord's direction out of it (rows, 6)
-    pub plug: Vec<f64>,
-    /// per frame and body: centre or a (3), rotation row-major or b (9), sizes (4) (f, nk, 16)
-    pub shapes: Vec<f64>,
-    /// per body: 0 sphere 1 capsule 2 box
-    pub kind: Vec<i32>,
-    /// per body: its reach (no point further from its centre than this and the point's radius touches it)
-    pub reach: Vec<f64>,
+fn d_fps() -> f64 {
+    30.0
+}
+fn d_substeps() -> usize {
+    8
+}
+fn d_settle() -> f64 {
+    2.0
 }
 
-impl CablePlan {
-    pub fn from_bundle(b: &Bundle) -> Result<CablePlan> {
-        let n = b.uint("n")?;
-        let nk = b.uint("nk")?;
-        let f = b.uint("f")?;
-        let settle = b.uint("settle")?;
-        let substeps = b.uint("substeps")?;
-        let mut consts = Vec::with_capacity(CONSTANTS.len());
-        for c in CONSTANTS {
-            consts.push(if c == "floor" || c == "lying" || c == "touch" {
-                b.scalars.get(c).and_then(|v| v.as_f64()).unwrap_or(0.0)
-            } else {
-                b.float(c)?
-            });
+#[derive(Clone, Debug, Deserialize)]
+pub struct Spec {
+    pub sources: Vec<Vec<String>>,
+    #[serde(default)]
+    pub bodies: Vec<Body>,
+    #[serde(default)]
+    pub armature: String,
+    /// The plug's source; the source and the direction in it the cord leaves the plug along.
+    pub plug: usize,
+    pub dir_src: usize,
+    pub dir: V3,
+    #[serde(default)]
+    pub floor_z: Option<f64>,
+    pub radius: f64,
+    #[serde(default = "d_fps")]
+    pub fps: f64,
+    #[serde(default = "d_substeps")]
+    pub substeps: usize,
+    #[serde(default = "d_settle")]
+    pub settle_s: f64,
+}
+
+pub struct Input {
+    pub spec: Spec,
+    /// The hung cord's control points, the first at the plug.
+    pub shape: Vec<V3>,
+    /// The sources on every frame, frame by frame.
+    pub src_pos: Vec<V3>,
+    pub src_quat: Vec<[f64; 4]>,
+}
+
+impl Input {
+    pub fn read(path: &Path) -> Result<Input> {
+        let z = npz::read_npz(path)?;
+        Ok(Input {
+            spec: serde_json::from_str(spec_text(&z)?)?,
+            shape: rows(&z, "shape")?,
+            src_pos: rows(&z, "src_pos")?,
+            src_quat: rows(&z, "src_quat")?,
+        })
+    }
+}
+
+/// The cord on every frame (frames x points) and the report.
+pub struct Output {
+    pub points: usize,
+    pub x: Vec<V3>,
+    pub report: Map<String, Value>,
+}
+
+/// Points `SEG` apart (as near as a whole number of segments allows) along the polyline with its corners cut.
+pub fn resample(points: &[V3]) -> Vec<V3> {
+    let mut p = points.to_vec();
+    for _ in 0..3 {
+        let mut q = Vec::with_capacity(2 * p.len());
+        q.push(p[0]);
+        for w in p.windows(2) {
+            q.push(std::array::from_fn(|i| 0.75 * w[0][i] + 0.25 * w[1][i]));
+            q.push(std::array::from_fn(|i| 0.25 * w[0][i] + 0.75 * w[1][i]));
         }
-        Ok(CablePlan {
+        q.push(p[p.len() - 1]);
+        p = q;
+    }
+    let mut s = vec![0.0];
+    for w in p.windows(2) {
+        s.push(s[s.len() - 1] + norm(sub(w[1], w[0])));
+    }
+    let long = s[s.len() - 1];
+    let n = (np::rint(long / SEG) as usize).max(3);
+    let axis = |k: usize| p.iter().map(|p| p[k]).collect::<Vec<_>>();
+    let axes = [axis(0), axis(1), axis(2)];
+    np::linspace(0.0, long, n + 1).into_iter().map(|t| std::array::from_fn(|k| np::interp1(t, &s, &axes[k]))).collect()
+}
+
+/// A cord's particles, each axis in a row of its own.
+struct Rope {
+    n: usize,
+    x: [Vec<f64>; 3],
+    prev: [Vec<f64>; 3],
+    next: [Vec<f64>; 3],
+    turn: [Vec<f64>; 3],
+    /// A segment's length.
+    len: f64,
+    /// 1 for a free particle, 0 for a held one.
+    w: Vec<f64>,
+    tail: Vec<V3>,
+    r: f64,
+    floor: Option<f64>,
+    /// The particles from this one on meet bodies.
+    free: usize,
+    arc_head: Vec<f64>,
+    arc_tail: Vec<f64>,
+}
+
+fn at(x: &[Vec<f64>; 3], i: usize) -> V3 {
+    [x[0][i], x[1][i], x[2][i]]
+}
+fn put(x: &mut [Vec<f64>; 3], i: usize, v: V3) {
+    for k in 0..3 {
+        x[k][i] = v[k];
+    }
+}
+
+impl Rope {
+    fn new(x0: &[V3], radius: f64, floor: Option<f64>) -> Result<Rope> {
+        let n = x0.len();
+        ensure!(n >= PIN_TAIL + 3, "a cord of {n} particles is too short to hang");
+        let axes: [Vec<f64>; 3] = std::array::from_fn(|k| x0.iter().map(|p| p[k]).collect());
+        let len = np::mean(&x0.windows(2).map(|w| norm(sub(w[1], w[0]))).collect::<Vec<_>>());
+        let mut w = vec![1.0; n];
+        w[..2].fill(0.0);
+        w[n - PIN_TAIL..].fill(0.0);
+        Ok(Rope {
             n,
-            pin: b.uint("pin")?,
-            nk,
-            f,
-            settle,
-            substeps,
-            iters: b.uint("iters")? as u32,
-            every: b.uint("every")? as u32,
-            floor: b.scalars.get("floor").is_some_and(|v| v.is_f64()),
-            consts,
-            x0: b.f64s("x0", n * 3)?,
-            plug: b.f64s("plug", (settle + f * substeps) * 6)?,
-            shapes: b.f64s("shapes", f * nk * SH)?,
-            kind: b.i32s("kind", nk)?,
-            reach: b.f64s("reach", nk)?,
+            prev: axes.clone(),
+            next: axes.clone(),
+            turn: axes.clone(),
+            x: axes,
+            len,
+            w,
+            tail: x0[n - PIN_TAIL..].to_vec(),
+            r: radius + MARGIN,
+            floor,
+            free: (0..n).find(|&i| i as f64 * len > ANCHOR_FREE).unwrap_or(n),
+            arc_head: (0..n).map(|i| i as f64 * len).collect(),
+            arc_tail: (0..n).map(|i| (n as f64 - PIN_TAIL as f64 - i as f64) * len).collect(),
         })
     }
 
-    pub fn rows(&self) -> usize {
-        self.settle + self.f * self.substeps
+    /// Segment lengths, the even ones then the odd ones.
+    #[inline(always)]
+    fn lengths(&mut self) {
+        let [x, y, z] = &mut self.next;
+        for parity in 0..2 {
+            let mut i = parity;
+            while i + 1 < self.n {
+                // four segments side by side, no two of them sharing a particle
+                let lanes = ((self.n - i) / 2).min(W);
+                let (mut a, mut b) = ([F::ZERO; 3], [F::ZERO; 3]);
+                let (mut wa, mut wb) = (F::ZERO, F::ZERO);
+                for l in 0..lanes {
+                    let j = i + 2 * l;
+                    (a[0].0[l], b[0].0[l]) = (x[j], x[j + 1]);
+                    (a[1].0[l], b[1].0[l]) = (y[j], y[j + 1]);
+                    (a[2].0[l], b[2].0[l]) = (z[j], z[j + 1]);
+                    (wa.0[l], wb.0[l]) = (self.w[j], self.w[j + 1]);
+                }
+                let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+                let ln = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                let s = wa + wb;
+                let on = F::ZERO.lt(s).and(F::all(1e-12).lt(ln));
+                let c = on.pick((ln - self.len) / (ln * s).max(F::all(1e-12)), F::ZERO);
+                let (ca, cb) = (wa * c, wb * c);
+                for l in 0..lanes {
+                    let j = i + 2 * l;
+                    x[j] += ca.0[l] * d[0].0[l];
+                    y[j] += ca.0[l] * d[1].0[l];
+                    z[j] += ca.0[l] * d[2].0[l];
+                    x[j + 1] -= cb.0[l] * d[0].0[l];
+                    y[j + 1] -= cb.0[l] * d[1].0[l];
+                    z[j + 1] -= cb.0[l] * d[2].0[l];
+                }
+                i += 2 * lanes;
+            }
+        }
     }
 
-    fn check(&self) -> Result<()> {
-        ensure!(self.pin <= MAXPIN, "{} held points: the GPU solver takes at most {MAXPIN}", self.pin);
-        ensure!(self.n >= self.pin + 3 && self.n <= MAXN, "{} particles: the GPU solver takes {} to {MAXN}", self.n,
-                self.pin + 3);
-        ensure!(self.f >= 1 && self.substeps >= 1 && self.iters >= 1 && self.every >= 1, "no frames or no rounds");
-        ensure!(self.kind.iter().all(|&k| (0..3).contains(&k)), "a body of an unknown kind");
-        Ok(())
+    /// No particle is farther from a held end than its length of cord.
+    #[inline(always)]
+    fn tethers(&mut self) {
+        let n = self.n;
+        for (end, arc) in [(0, &self.arc_head), (n - PIN_TAIL, &self.arc_tail)] {
+            let e = at(&self.next, end);
+            let [x, y, z] = &mut self.next;
+            let (x, y, z, arc, w) = (&mut x[..n], &mut y[..n], &mut z[..n], &arc[..n], &self.w[..n]);
+            for i in 0..n {
+                let (dx, dy, dz) = (x[i] - e[0], y[i] - e[1], z[i] - e[2]);
+                let ln = (dx * dx + dy * dy + dz * dz).sqrt();
+                let over = (ln > arc[i]) & (w[i] > 0.0) & (ln > 1e-12);
+                let s = arc[i] / ln;
+                x[i] = if over { e[0] + dx * s } else { x[i] };
+                y[i] = if over { e[1] + dy * s } else { y[i] };
+                z[i] = if over { e[2] + dz * s } else { z[i] };
+            }
+        }
+    }
+
+    /// A weak pull of every inner particle toward the middle of its neighbours, which give way.
+    #[inline(always)]
+    fn bend(&mut self) {
+        let n = self.n;
+        for (x, m) in self.next.iter_mut().zip(&mut self.turn) {
+            let (x, m, w) = (&mut x[..n], &mut m[..n], &self.w[..n]);
+            m[0] = 0.0;
+            m[n - 1] = 0.0;
+            for i in 1..n - 1 {
+                m[i] = 0.5 * (x[i - 1] + x[i + 1]) - x[i];
+            }
+            for i in 1..n - 1 {
+                x[i] += BEND * w[i] * ((2.0 / 3.0) * m[i] - m[i + 1] / 3.0 - m[i - 1] / 3.0);
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn on_floor(&mut self) {
+        let Some(f) = self.floor else { return };
+        let z = f + self.r;
+        for (v, &w) in self.next[2].iter_mut().zip(&self.w) {
+            *v = if (*v < z) & (w > 0.0) { z } else { *v };
+        }
+    }
+
+    /// Out of the wearer's bodies: each particle by the one it is deepest in.
+    #[inline(always)]
+    fn bodies(&mut self, bodies: &[Shape]) {
+        let n = self.n;
+        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for k in 0..3 {
+            for &v in &self.next[k][self.free.min(n)..] {
+                lo[k] = if v < lo[k] { v } else { lo[k] };
+                hi[k] = if v > hi[k] { v } else { hi[k] };
+            }
+        }
+        let near: Vec<&Shape> = bodies
+            .iter()
+            .filter(|s| {
+                let c = if s.kind == Kind::Capsule { scale(add(s.c, s.b), 0.5) } else { s.c };
+                let out: V3 = std::array::from_fn(|k| (lo[k] - c[k]).max(c[k] - hi[k]).max(0.0));
+                norm(out) <= (s.bound() + self.r) * 1.001 + 1e-6
+            })
+            .collect();
+        if near.is_empty() {
+            return;
+        }
+        for i in self.free..n {
+            if self.w[i] == 0.0 {
+                continue;
+            }
+            let p = at(&self.next, i);
+            let (mut depth, mut push) = (0.0, [0.0; 3]);
+            for s in &near {
+                let (d, out) = s.depth(p, self.r);
+                if d > depth {
+                    (depth, push) = (d, out);
+                }
+            }
+            if depth > 0.0 {
+                put(&mut self.next, i, add(p, scale(push, depth)));
+            }
+        }
+    }
+
+    /// The cord does not stretch: a held end the cord is too short for is dragged toward the plug, a segment a substep at
+    /// most, and from the plug on every particle too far from the one before it is brought in behind it. Whether
+    /// anything moved.
+    #[inline(always)]
+    fn taut(&mut self) -> bool {
+        let k = self.n - PIN_TAIL;
+        let x = &mut self.next;
+        let mut moved = false;
+        let mut d = sub(at(x, 0), at(x, k));
+        let short = norm(d) - self.len * k as f64;
+        if short > 0.0 {
+            if self.floor.is_some() {
+                d[2] = 0.0;
+            }
+            let ln = norm(d);
+            if ln > 1e-9 {
+                for (i, t) in self.tail.iter_mut().enumerate() {
+                    *t = add(*t, d.map(|v| v / ln * short.min(self.len)));
+                    put(x, k + i, *t);
+                }
+                moved = true;
+            }
+        }
+        let (hang, drag) = (self.len * (1.0 + TAUT), self.len * (1.0 + DRAG_AT));
+        let lying = self.floor.map_or(f64::NEG_INFINITY, |f| f + LYING);
+        let mut before = at(x, 1);
+        for i in 2..self.n {
+            let p = at(x, i);
+            let lies = p[2] - self.r <= lying; // what lies on the floor is only dragged by a real pull
+            let d = sub(p, before);
+            let ln = norm(d);
+            let from = std::mem::replace(&mut before, p);
+            if ln > if lies { drag } else { hang } {
+                let to = add(from, scale(d, if lies { drag } else { self.len } / ln));
+                let was = at(&self.prev, i);
+                put(&mut self.prev, i, add(was, sub(to, p)));
+                put(x, i, to);
+                before = to;
+                moved = true;
+            }
+        }
+        if moved {
+            // a far end the pull reached lies where it was dragged to
+            for i in 0..PIN_TAIL {
+                if let Some(f) = self.floor {
+                    x[2][k + i] = f + self.r;
+                }
+                self.tail[i] = at(x, k + i);
+            }
+        }
+        moved
+    }
+
+    #[inline(always)]
+    fn step(&mut self, dt: f64, decay: f64, plug: V3, dir: V3, bodies: &[Shape]) {
+        let n = self.n;
+        for k in 0..3 {
+            let fall = if k == 2 { GRAVITY * dt * dt } else { 0.0 };
+            let (x, prev, next) = (&self.x[k][..n], &self.prev[k][..n], &mut self.next[k][..n]);
+            for i in 0..n {
+                next[i] = x[i] + (x[i] - prev[i]) * decay + fall;
+            }
+        }
+        std::mem::swap(&mut self.prev, &mut self.x); // `x` is written anew below
+        put(&mut self.next, 0, plug);
+        put(&mut self.next, 1, add(plug, scale(dir, self.len)));
+        for (i, &t) in self.tail.iter().enumerate() {
+            put(&mut self.next, n - PIN_TAIL + i, t);
+        }
+        for k in 0..ITERS {
+            self.lengths();
+            self.tethers();
+            self.bend();
+            self.on_floor();
+            if k % COLLIDE_EVERY == COLLIDE_EVERY - 1 || k == ITERS - 1 {
+                self.bodies(bodies);
+            }
+        }
+        if let Some(f) = self.floor {
+            let grip = MU * 9.81 * dt * dt;
+            for i in 0..n {
+                if self.next[2][i] <= f + self.r + TOUCH && self.w[i] > 0.0 {
+                    let (sx, sy) = (self.next[0][i] - self.prev[0][i], self.next[1][i] - self.prev[1][i]);
+                    let s = (sx * sx + sy * sy).sqrt();
+                    let keep = if s < STICK * grip { 0.0 } else { (s - grip).max(0.0) / s.max(1e-12) };
+                    self.next[0][i] = self.prev[0][i] + sx * keep;
+                    self.next[1][i] = self.prev[1][i] + sy * keep;
+                }
+            }
+        }
+        if self.taut() {
+            self.on_floor();
+            self.bodies(bodies);
+        }
+        std::mem::swap(&mut self.x, &mut self.next);
+    }
+
+    /// The longest segment's stretch as a share, the deepest body and floor penetration (m).
+    fn measure(&self, bodies: &[Shape]) -> [f64; 3] {
+        let mut worst = [0.0f64; 3];
+        for i in 0..self.n {
+            let p = at(&self.x, i);
+            if i > 0 {
+                worst[0] = worst[0].max((norm(sub(p, at(&self.x, i - 1))) - self.len) / self.len);
+            }
+            if i >= self.free {
+                for s in bodies {
+                    worst[1] = worst[1].max(s.depth(p, self.r - MARGIN).0);
+                }
+            }
+            if let Some(f) = self.floor {
+                worst[2] = worst[2].max(f + self.r - MARGIN - p[2]);
+            }
+        }
+        worst
     }
 }
 
-/// Every cord's records: frames x particles x (position, body depth).
-pub struct CableSolved {
-    pub rec: Vec<f64>,
+/// The cord through every frame. The first frame is held for `settle_s`.
+pub fn simulate(input: &Input) -> Result<Output> {
+    #[target_feature(enable = "avx2,fma")]
+    fn wide(input: &Input) -> Result<Output> {
+        simulate_as(input)
+    }
+    crate::simd::check()?;
+    // SAFETY: the processor has the features, asked on the line above.
+    unsafe { wide(input) }
 }
 
-/// Step every cord on the card, all in the same dispatches (a workgroup each), and read the records back once.
-/// Dispatches cover as many rows as keep one submission near `MKR_SOLVE_MS` (default 150) milliseconds.
-pub fn run(gpu: &Gpu, plans: &[CablePlan], log: &mut dyn FnMut(&str)) -> Result<(Vec<CableSolved>, Timing)> {
+#[inline(always)]
+fn simulate_as(input: &Input) -> Result<Output> {
     let t0 = Instant::now();
-    ensure!(gpu.f64, "{} has no 64-bit floats in shaders: the cords' kernel needs them", gpu.adapter);
-    let (mut hdr, mut cf, mut rows, mut shapes, mut kinds, mut st) = (vec![], vec![], vec![], vec![], vec![], vec![]);
-    let mut outv = 0usize;
-    let mut out_at = vec![];
-    for (i, pl) in plans.iter().enumerate() {
-        pl.check().with_context(|| format!("cord {i}"))?;
-        let mut h = [0u32; HW];
-        h[0] = pl.n as u32;
-        h[1] = pl.pin as u32;
-        h[2] = pl.nk as u32;
-        h[3] = pl.rows() as u32;
-        h[4] = pl.settle as u32;
-        h[5] = pl.substeps as u32;
-        h[6] = pl.iters;
-        h[7] = pl.every;
-        h[8] = pl.floor as u32;
-        h[9] = cf.len() as u32;
-        cf.extend_from_slice(&pl.consts);
-        cf.extend_from_slice(&pl.reach);
-        h[10] = rows.len() as u32;
-        rows.extend_from_slice(&pl.plug);
-        h[11] = shapes.len() as u32;
-        shapes.extend_from_slice(&pl.shapes);
-        h[12] = kinds.len() as u32;
-        kinds.extend(pl.kind.iter().map(|&k| k as u32));
-        h[13] = st.len() as u32;
-        st.extend_from_slice(&pl.x0);
-        st.extend_from_slice(&pl.x0);
-        st.extend_from_slice(&pl.x0[3 * (pl.n - pl.pin)..]);
-        h[14] = outv as u32;
-        out_at.push(outv);
-        outv += 4 * pl.f * pl.n;
-        hdr.extend_from_slice(&h);
+    let spec = &input.spec;
+    let mut shapes = Shapes::default();
+    for s in &spec.sources {
+        shapes.src(&geom::source(s.clone()));
     }
-    for (what, len) in [("plug rows", rows.len()), ("bodies", shapes.len()), ("records", outv)] {
-        ensure!(len < u32::MAX as usize, "{what}: {len} values, past the kernel's 32-bit indices");
-    }
-    let dev = &gpu.device;
-    use wgpu::util::DeviceExt;
-    let init = |label: &str, bytes: &[u8], usage: wgpu::BufferUsages| {
-        let mut contents = bytes.to_vec();
-        contents.resize(bytes.len().max(16), 0);
-        dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents: &contents, usage })
-    };
-    let ro = wgpu::BufferUsages::STORAGE;
-    let b_hdr = init("hdr", bytemuck::cast_slice(&hdr), ro);
-    let b_cf = init("cf", bytemuck::cast_slice(&cf), ro);
-    let b_rows = init("rows", bytemuck::cast_slice(&rows), ro);
-    let b_shp = init("shp", bytemuck::cast_slice(&shapes), ro);
-    let b_kind = init("kinds", bytemuck::cast_slice(&kinds), ro);
-    let b_st = init("st", bytemuck::cast_slice(&st), ro);
-    let b_out = dev.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("out"),
-        size: (8 * outv).max(16) as u64,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-        mapped_at_creation: false,
-    });
-    let b_span = dev.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("span"),
-        size: 16,
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    let module =
-        dev.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("cable"), source: wgpu::ShaderSource::Wgsl(SHADER.into()) });
-    let pipeline = dev.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: Some("cable"),
-        layout: None,
-        module: &module,
-        entry_point: Some("main"),
-        compilation_options: Default::default(),
-        cache: None,
-    });
-    let bufs = [&b_hdr, &b_cf, &b_rows, &b_shp, &b_kind, &b_st, &b_out, &b_span];
-    let entries: Vec<wgpu::BindGroupEntry> = bufs
-        .iter()
-        .enumerate()
-        .map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() })
-        .collect();
-    let bind = dev.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("cable"),
-        layout: &pipeline.get_bind_group_layout(0),
-        entries: &entries,
-    });
-    dev.poll(wgpu::PollType::wait_indefinitely()).context("GPU wait")?;
-    let t1 = Instant::now();
-    let total = plans.iter().map(|p| p.rows()).max().unwrap_or(0);
-    let target_ms: f64 = std::env::var("MKR_SOLVE_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(150.0);
-    // profiling only: phases the kernel leaves out (bits: 1 bodies, 2 the taut pass), the results then wrong
-    let skip: u32 = std::env::var("MKR_SOLVE_SKIP").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
-    let mut chunk = 64usize;
-    let mut at = 0usize;
-    let mut submissions = 0usize;
-    let mut last_log = Instant::now();
-    while at < total {
-        let end = (at + chunk).min(total);
-        gpu.queue.write_buffer(&b_span, 0, bytemuck::cast_slice(&[at as u32, end as u32, skip, 0]));
-        let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("cable") });
-        {
-            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("cable"), timestamp_writes: None });
-            pass.set_pipeline(&pipeline);
-            pass.set_bind_group(0, &bind, &[]);
-            pass.dispatch_workgroups(plans.len() as u32, 1, 1);
-        }
-        let ts = Instant::now();
-        gpu.queue.submit([enc.finish()]);
-        dev.poll(wgpu::PollType::wait_indefinitely()).context("GPU wait")?;
-        let ms = ts.elapsed().as_secs_f64() * 1000.0;
-        submissions += 1;
-        let done = end - at;
-        at = end;
-        let per_row = ms / done as f64;
-        chunk = ((target_ms / per_row.max(1e-6)) as usize).clamp(1, 4 * done.max(1)).min(65536);
-        if last_log.elapsed().as_secs_f64() > 2.0 {
-            log(&format!("mkr-solve: cords: row {at} of {total} ({per_row:.3} ms a row)"));
-            last_log = Instant::now();
-        }
-    }
-    let t2 = Instant::now();
-    let out: Vec<f64> = bytemuck::pod_collect_to_vec(&crate::read_back(gpu, &b_out, 8 * outv)?);
-    let solved = plans
-        .iter()
-        .zip(&out_at)
-        .map(|(pl, &o)| CableSolved { rec: out[o..o + 4 * pl.f * pl.n].to_vec() })
-        .collect();
-    let t3 = Instant::now();
-    Ok((
-        solved,
-        Timing {
-            upload: (t1 - t0).as_secs_f64(),
-            gpu: (t2 - t1).as_secs_f64(),
-            readback: (t3 - t2).as_secs_f64(),
-            submissions,
-        },
-    ))
-}
+    let s = shapes.sources.len();
+    shapes.add_model(&spec.bodies, &spec.armature, &Default::default());
+    shapes.check_sources(s)?;
+    shapes.finish();
+    ensure!(
+        s > 0 && !input.src_pos.is_empty() && input.src_pos.len() % s == 0 && input.src_quat.len() == input.src_pos.len(),
+        "src_pos and src_quat are not (frames, {s} sources)"
+    );
+    ensure!(spec.plug < s && spec.dir_src < s, "plug and dir_src must index the {s} sources");
+    ensure!(!input.shape.is_empty() && spec.substeps > 0, "a cord needs a shape and substeps");
+    let frames = input.src_pos.len() / s;
+    let turn = |f: usize, i: usize| -> M3 { geom::quat_to_mat(input.src_quat[f * s + i]) };
+    let plug = |f: usize| input.src_pos[f * s + spec.plug];
+    let dir = |f: usize| unit(geom::mul_v(&turn(f, spec.dir_src), spec.dir));
 
-/// The result file of a cord: rec (frames, particles, 4) f64: position, body depth.
-pub fn write_result(
-    path: &std::path::Path,
-    pl: &CablePlan,
-    s: &CableSolved,
-    scalars: serde_json::Map<String, serde_json::Value>,
-) -> Result<()> {
-    let mut b = Bundle::new();
-    b.scalars = scalars;
-    b.put("rec", "<f8", &[pl.f, pl.n, 4], &s.rec);
-    b.write(path)
+    let mut x0 = resample(&input.shape);
+    x0[0] = plug(0);
+    let mut rope = Rope::new(&x0, spec.radius, spec.floor_z)?;
+    let dt = 1.0 / (spec.fps * spec.substeps as f64);
+    let decay = (-DRAG * dt).exp();
+    let settle = np::rint(spec.settle_s * spec.fps * spec.substeps as f64) as usize;
+    let mut world: Vec<Shape> = Vec::with_capacity(shapes.items.len());
+    let n = x0.len();
+    let mut out = Vec::with_capacity(frames * n);
+    let mut worst = [0.0f64; 3];
+    for f in 0..frames {
+        world.clear();
+        world.extend(shapes.items.iter().map(|k| k.world(&turn(f, k.src), input.src_pos[f * s + k.src])));
+        let (p1, d1) = (plug(f), dir(f));
+        if f == 0 {
+            for _ in 0..settle {
+                rope.step(dt, decay, p1, d1, &world);
+            }
+        }
+        // from the frame before's plug to this one's (the first frame's from itself)
+        let (p0, d0) = (plug(f.saturating_sub(1)), dir(f.saturating_sub(1)));
+        for i in 1..=spec.substeps {
+            let u = i as f64 / spec.substeps as f64;
+            let go = |a: V3, b: V3| -> V3 { std::array::from_fn(|k| a[k] + (b[k] - a[k]) * u) };
+            rope.step(dt, decay, go(p0, p1), unit(go(d0, d1)), &world);
+        }
+        out.extend((0..n).map(|i| at(&rope.x, i)));
+        let m = rope.measure(&world);
+        worst = std::array::from_fn(|k| worst[k].max(m[k]));
+    }
+    let long: f64 = x0.windows(2).map(|w| norm(sub(w[1], w[0]))).sum();
+    let r = np::py_round;
+    let Value::Object(report) = json!({
+        "version": VERSION, "engine": "cpu", "points": n, "length_m": r(long, 3), "segment_mm": r(rope.len * 1000.0, 1),
+        "stretch_pct_max": r(worst[0] * 100.0, 2), "body_pen_mm_max": r(worst[1] * 1000.0, 2),
+        "floor_pen_mm_max": r(worst[2] * 1000.0, 2), "seconds": r(t0.elapsed().as_secs_f64(), 2),
+    }) else {
+        unreachable!()
+    };
+    Ok(Output { points: n, x: out, report })
 }

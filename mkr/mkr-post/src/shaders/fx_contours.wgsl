@@ -1,4 +1,4 @@
-// contours (fx/contours.rs; mkmmd.gpufx.contours): bands travelling out from a figure's outline as contours of her
+// contours (fx/contours.rs; contours): bands travelling out from a figure's outline as contours of her
 // silhouette, behind her.
 //   seed   each pixel the figure covers at least half (`fig`, its layer's coverage; or with P.ink the picture's own
 //          pixels near the ink colour, `src`) its own seed, the rest none

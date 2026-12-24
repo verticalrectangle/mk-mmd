@@ -1,5 +1,5 @@
-//! invert: the world flipped for a window or on hits (mkmmd.eralook.invert; EraFx._invert), its hues turned back
-//! with `hue`, mixed in by its level and kept to its region (shaders/fx_invert.wgsl). Python (mkmmd.gpufx.invert) works
+//! invert: the world flipped for a window or on hits (eralook.invert; EraFx._invert), its hues turned back
+//! with `hue`, mixed in by its level and kept to its region (shaders/fx_invert.wgsl). Python (invert) works
 //! out the level (eased, thinned hits) and the strength.
 
 use std::sync::Arc;

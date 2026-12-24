@@ -9,11 +9,7 @@ local M = {}
 function M.argv(args: { string }): { string }
 	local repo = string.match(tern.plugin.dir, "^(.*)/[^/]+/?$")
 	local out: { string }
-	if repo ~= nil and tern.fs.exists(repo .. "/pyproject.toml") and tern.fs.exists(repo .. "/mkmmd/review.py") then
-		out = { "uv", "run", "--quiet", "--project", repo, "mk" }
-	else
-		out = { "mk" }
-	end
+	out = { "mk" }
 	for _, a in args do
 		table.insert(out, a)
 	end

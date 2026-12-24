@@ -1,0 +1,195 @@
+"""Props), sized round a figure 1.5 m tall.
+
+    [[prop]]
+    name = "pointer"
+    card = "library:paper_pointer"
+    attach = "<cast>:wrist.R"                    # in a hand (use.grip `handle`); its tip: "pointer:tip"
+    slots = { tip = "star" }
+
+    [[prop]]
+    name = "stamp"
+    card = "library:paper_stamp"                 # its face: "stamp:face"
+
+    [[prop]]
+    name = "hat"
+    card = "library:paper_party_hat"
+    attach = "<cast>:head"
+
+    [[prop]]
+    name = "dolls"
+    card = "library:paper_doll_chain"
+    at = [0.0, 0.1, 0.0]
+    slots = { picture = "pictures/her_arms_out.png", count = 4, open = [[7.0436, 0], [8.1652, 4]], hop = [8.39],
+              hats = 23.025, step = 12 }
+
+    [[prop]]
+    name = "mask"
+    card = "library:paper_stick_mask"            # key its root (location, rotation_euler) to work it
+    slots = { picture = "pictures/face.png", height = 0.3, stick = 0.9 }
+
+The pointer: `<name>_stick` (turned wood, its cap and its tape), `<name>_tip` (the paper star or hand), the empty
+`<name>_tip_point`. The stamp: `<name>_stamp` (block, neck, knob, rubber) and `<name>_relief` (the hanamaru in relief on
+its face). The hat: `<name>_hat`. The chain: the empty `<name>_body` (the hop: its location z and scale z) and under it
+per side and place `<name>_R<p>` / `<name>_L<p>` (a doll: its origin the hand it hangs on, turned about z as it
+unfolds, keyed on the `step` grid), its hat `<name>_R<p>_hat` (hidden until `hats`), the empties `<name>_hand_R`,
+`<name>_hand_L` on the end dolls' free hands. The stick mask: `<name>_card` (the printed card) and `<name>_stick` (the
+dowel). Card and paper are flat on purpose (`mk_form_exempt`) but the turned pieces (the sticks, the stamp, the hat's
+cone)."""
+import math
+
+import numpy as np
+
+EARLY = 0.02                    # what lands on a moment is there this much before its held step starts (land)
+
+
+# ===================================================================================================================
+# motion (clip seconds t, arrays)
+# ===================================================================================================================
+def land(opts, t):
+    """When what lands on clip second t must be there: with `step`, a hair (EARLY, more than half a frame) before the
+    step of the set's grid that is held on t's frame (the last step at or before t: up to 1 / `step` s early, which is
+    ON the moment in a picture that changes `step` times a second); without it, a hair before t."""
+    step = opts["step"]
+    if step > 0.0:
+        t = opts["step_from"] + math.floor((t - opts["step_from"]) * step + 1e-6) / step
+    return t - EARLY
+
+
+# ===================================================================================================================
+# options and colours
+# ===================================================================================================================
+def _number(v, what, lo=None, hi=None):
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)):
+        raise ValueError(f"paper_theatre: {what} = {v!r} is not a number")
+    v = float(v)
+    if (lo is not None and v < lo) or (hi is not None and v > hi):
+        raise ValueError(f"paper_theatre: {what} = {v:g} is out of range ({lo:g} .. {hi:g})")
+    return v
+
+
+# --- the party hat (its frame: the rim's middle at the origin, +Z up)
+HAT = {"radius": 0.065, "height": 0.16, "pompom": 0.018, "elastic": 0.2}
+HAT_ROLES = {"cone": "iris", "stripe": "gold", "pompom": "surface", "elastic": "overlay:text:0.2"}
+HAT_SLOTS = {"size": 1.0, "elastic": HAT["elastic"], "on": None, "step": 0.0, "step_from": 0.0}
+HAT_MATS = tuple(HAT_ROLES)
+
+
+def _num(v, what, lo=None, hi=None):
+    try:
+        return _number(v, what, lo, hi)
+    except ValueError as e:
+        raise ValueError(str(e).replace("paper_theatre: ", "")) from None
+
+
+def _lathe(profile, seg, mat):
+    m = geo.lathe(profile, seg=seg, mat=mat)
+    return m if m.volume() > 0 else m.flip()
+
+
+# ===================================================================================================================
+# the party hat
+# ===================================================================================================================
+def hat_options(slots):
+    """The hat's slots: size (a scale), elastic (m it hangs under the rim, 0 none), on (a clip second it is there ON,
+    hidden before; absent: all along), step, step_from (the grid `on` lands on)."""
+    o = dict(HAT_SLOTS)
+    if "size" in slots:
+        o["size"] = _num(slots["size"], "paper_party_hat: size", 0.1, 5.0)
+    if "elastic" in slots:
+        o["elastic"] = _num(slots["elastic"], "paper_party_hat: elastic", 0.0, 1.0)
+    if slots.get("on") is not None:
+        o["on"] = _num(slots["on"], "paper_party_hat: on")
+    if "step" in slots:
+        o["step"] = _num(slots["step"], "paper_party_hat: step", 0.0, 240.0)
+    if "step_from" in slots:
+        o["step_from"] = _num(slots["step_from"], "paper_party_hat: step_from")
+    return o
+
+
+def hat_shown(o, t):
+    """Is the hat there at t: from `on` (on its steps), all along without it."""
+    t = np.asarray(t, float)
+    return np.ones(t.shape, bool) if o["on"] is None else t >= _land(o, o["on"])
+
+
+def hat_meshes(size=1.0, elastic=HAT["elastic"], mats=None):
+    """[Mesh] of the party hat in its frame (its rim's middle at the origin): the cone, two rings of the stripe's card,
+    the pompom, the elastic hanging `elastic` m under the rim (0: none). `mats`: {cone, stripe, pompom, elastic} material
+    indices (HAT_MATS by default)."""
+    m = mats or {r: i for i, r in enumerate(HAT_MATS)}
+    R, H, rp = HAT["radius"] * size, HAT["height"] * size, HAT["pompom"] * size
+    t = 0.0016 * size
+    out = [_lathe([(0.0, H - 2 * t), (R - t, 0.0), (R + 0.5 * t, 0.0), (0.0, H)], 40, m["cone"])]
+    for u in (0.22, 0.55):
+        z = u * H
+        rr = R * (1.0 - u) + 0.0012 * size
+        a = np.linspace(0.0, 2.0 * math.pi, 48, endpoint=False)
+        ring = np.stack([rr * np.cos(a), rr * np.sin(a), np.full(48, z)], 1)
+        out.append(geo.sweep(ring, geo.rrect(0.0012 * size, 0.018 * size, 0.0005 * size, 1), up=(0.0, 0.0, 1.0),
+                           closed=True, mat=m["stripe"]).weld())
+    b = np.linspace(-0.5 * math.pi, 0.5 * math.pi, 25)
+    fringe = rp * (1.0 + 0.12 * np.cos(10 * b))
+    out.append(_lathe([(0.0, H - 0.4 * rp)] + [(f * math.cos(x), H + 0.6 * rp + f * math.sin(x))
+                                                for f, x in zip(fringe[1:-1], b[1:-1])] + [(0.0, H + 1.6 * rp)], 24,
+                      m["pompom"]))
+    if elastic > 0.0 and "elastic" in m:
+        s = np.linspace(-1.0, 1.0, 31)
+        path = np.stack([R * 0.92 * s, -0.01 * size * (1 - s * s), -elastic * (1.0 - s * s) + 0.004], 1)
+        out.append(geo.tube(path, 0.0012 * size, sides=6, mat=m["elastic"]))
+    return out
+
+
+def hat_card(name, o, roles):
+    H = HAT["height"] * o["size"]
+    R = HAT["radius"] * o["size"]
+    return {"size": [2 * R, 2 * R, round(H + 2 * HAT["pompom"] * o["size"], 4)], "origin": "keep", "front": "-Y",
+            "blocks": False, "colliders": [], "slots": dict(roles),
+            "use": {"anchor": [{"name": "rim", "point": [0.0, 0.0, 0.0], "dir": [0.0, 0.0, 1.0],
+                                "normal": [0.0, -1.0, 0.0]},
+                               {"name": "tip", "point": [0.0, 0.0, round(H, 4)], "dir": [0.0, 0.0, 1.0],
+                                "normal": [0.0, -1.0, 0.0]}],
+                    "look": [{"name": "tip", "point": [0.0, 0.0, round(H, 4)]}]},
+            "hat": {"size": o["size"], "height": round(H, 4), "radius": round(R, 4), "elastic": o["elastic"]}}
+
+
+def _land(o, t):
+    """When what lands on clip second t must be there on the chain's steps (paper_theatre_pond.land)."""
+    return land(o, t)
+
+
+def _mats(name, roles, slots, kind):
+    mats = {}
+    for role, spec in roles.items():
+        c = kit.rgb(spec, slots, f"{kind}: {role}")
+        mats[role] = kit.materials.parent_cutout_mats.paper(f"{name}_{role}", c, tuple(min(1.0, 1.1 * v + 0.02) for v in c))
+    return mats
+
+
+def _object(name, meshes, parent, mats, order, loc=(0.0, 0.0, 0.0)):
+    o = kit.mesh_object(name, geo.merge(meshes), parent, lambda i: mats[order[i]], loc=loc)
+    o.rotation_mode = "XYZ"
+    return o
+
+
+def _key_shown(o, keys, shown):
+    """hide_render and hide_viewport keyed CONSTANT where `shown` (per key) changes, and on the first key."""
+    shown = np.asarray(shown, bool)
+    ch = np.concatenate([[True], shown[1:] != shown[:-1]])
+    for attr in ("hide_render", "hide_viewport"):
+        setattr(o, attr, not bool(shown[0]))
+        kit.set_fcurve(o, attr, 0, np.asarray(keys, float)[ch], (~shown[ch]).astype(float), interp="CONSTANT")
+
+
+name = kit.name
+root = kit.root
+slots = dict(slots or {})
+O = hat_options(slots)
+roles = kit.roles(slots, HAT_ROLES, "paper_party_hat")
+mats = _mats(name, roles, slots, "paper_party_hat")
+hat = _object(f"{name}_hat", hat_meshes(O["size"], O["elastic"]), root, mats, HAT_MATS)
+if O["on"] is not None:
+    clock = kit.clock
+    f0, fps = clock.frame0, clock.fps
+    keys, times, _interp = kit.key_times(clock.start, clock.end, f0, fps, O["step"], O["step_from"])
+    _key_shown(hat, keys, hat_shown(O, times))
+kit.card(hat_card(name, O, roles))

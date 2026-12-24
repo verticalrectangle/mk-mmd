@@ -1,5 +1,5 @@
-//! scope (mkmmd.framefx.draw_trace): a stem drawn as an oscilloscope trace and added to the picture with a glow
-//! (shaders/fx_scope.wgsl). mkmmd.gpufx.scope draws the line on the CPU (OpenCV's antialiased polyline, mkmmd.framefx
+//! scope (framefx.draw_trace): a stem drawn as an oscilloscope trace and added to the picture with a glow
+//! (shaders/fx_scope.wgsl). scope draws the line on the CPU (OpenCV's antialiased polyline, framefx
 //! .trace_mask) and hands over its coverage over the box it touches.
 
 use std::sync::Arc;

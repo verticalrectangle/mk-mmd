@@ -1,0 +1,134 @@
+"""Props).
+
+    [[prop]]
+    name = "hat"
+    card = "library:paper_cowboy_hat"
+    attach = "<cast>:head"
+    attach_rot = [-90, 0, 0]                      # stands it on a head bone (+Y up); tilt it back by a few more
+    slots = { on = 13.0, holes = [[0.07, -0.035, 0.036, 0.026], [-0.075, -0.02, 0.036, 0.024]], step = 12 }
+
+    [[prop]]
+    name = "bag_floor"
+    card = "library:backpack"
+    at = [0.4, -0.3, 0.0]
+    slots = { drop = [12.2, 0.8], straps = "loose", step = 12 }
+
+    [[prop]]
+    name = "ball_1"
+    card = "library:paper_ball"
+    slots = { throw = { t = 0.0833, from = [1.2, -0.6, 1.8], to = [0.1, 0.0, 1.3], bounce = [0.6, -0.4, 0.9] }, step = 12 }
+
+Objects: the hat `<name>_hat`; the backpack `<name>_bag` under the empty `<name>_body` (the drop: its location and
+rotation about X); the desk `<name>_desk`; the notebook `<name>_book` and, with `key = true`, `<name>_page_key` (the
+right page's card, flat, in the `key` colour); the pencil `<name>_pencil`; the ball `<name>_ball` (its throw on its
+location and rotation); the closet `<name>_walls` (flat panels), `<name>_closet` (shelf, rods, coats) and `<name>_door` (origin on the hinge, opening on rotation z).
+Card and paper are flat on purpose (`mk_form_exempt`); the turned and bent pieces are forms."""
+import math
+
+import numpy as np
+
+HAT_ROLES = {"card": "gold:text:0.25", "band": "love:text:0.35", "lip": "gold:text:0.4"}
+BAG_ROLES = {"body": "pine:text:0.3", "pocket": "pine:text:0.45", "strap": "text:pine:0.3", "loop": "text:pine:0.3"}
+DESK = {"top": [0.60, 0.45, 0.022], "top_z": 0.71, "top_y": -0.20, "seat": [0.40, 0.38, 0.03], "seat_z": 0.42,
+        "seat_y": 0.24, "tube": 0.011}
+DESK_ROLES = {"top": "surface:gold:0.3", "seat": "pine:surface:0.4", "frame": "subtle", "tray": "subtle:text:0.2"}
+HAT_MATS, BAG_MATS, DESK_MATS = tuple(HAT_ROLES), tuple(BAG_ROLES), tuple(DESK_ROLES)
+
+
+def _outward(m):
+    return m if m.volume() > 0 else m.flip()
+
+
+def spline(P, n):
+    """n points along a Catmull-Rom curve through the points P (m, 3), ends included."""
+    P = np.asarray(P, float)
+    E = np.concatenate([[2 * P[0] - P[1]], P, [2 * P[-1] - P[-2]]])
+    seg = len(P) - 1
+    u = np.linspace(0.0, seg, n)
+    i = np.minimum(u.astype(int), seg - 1)
+    t = (u - i)[:, None]
+    p0, p1, p2, p3 = E[i], E[i + 1], E[i + 2], E[i + 3]
+    return 0.5 * (2 * p1 + (p2 - p0) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t ** 2 + (3 * p1 - p0 - 3 * p2 + p3) * t ** 3)
+
+
+def _tube_path(P, r, n=24, sides=10, mat=0, up=(0.0, 0.0, 1.0), aspect=1.0):
+    return geo.tube(spline(P, n), r, sides=sides, mat=mat, up=up, aspect=aspect)
+
+
+def _box(size, center, r, mat, rot=None):
+    m = geo.rounded_box(size, (0.0, 0.0, 0.0), r=r, k=2, mat=mat)
+    if rot is not None:
+        m = m.apply(geo.rot_matrix(*rot))
+    return _outward(m.moved(center))
+
+
+# ===================================================================================================================
+# the school desk
+# ===================================================================================================================
+def desk_meshes():
+    top, seat, frame, tray = (DESK_MATS.index(r) for r in DESK_MATS)
+    D = DESK
+    tw, td, tt = D["top"]
+    sw, sd, st = D["seat"]
+    r = D["tube"]
+    out = [_box((tw, td, tt), (0.0, D["top_y"], D["top_z"] - tt / 2), 0.008, top),
+           _box((sw, sd, st), (0.0, D["seat_y"], D["seat_z"] - st / 2), 0.012, seat),
+           _box((0.38, 0.026, 0.21), (0.0, 0.46, 0.68), 0.011, seat, rot=(-10.0, 0.0, 0.0)),
+           _box((0.48, 0.30, 0.04), (0.0, D["top_y"] - 0.02, D["top_z"] - 0.08), 0.008, tray)]
+    for x in (0.21, -0.21):     # a runner each side: up the front leg, along the floor, up into the seat
+        P = [(x, -0.36, D["top_z"] - tt), (x, -0.375, 0.30), (x, -0.39, 0.05), (x, -0.34, r), (x, 0.0, r),
+             (x, 0.38, r), (x, 0.425, 0.05), (0.9 * x, 0.42, D["seat_z"] - st)]
+        out.append(_tube_path(P, r, n=40, sides=10, mat=frame))
+        out.append(geo.tube(np.array([(0.9 * x, 0.06, r), (0.9 * x, 0.06, D["seat_z"] - st)]), r, sides=10, mat=frame))
+        out.append(geo.tube(np.array([(0.9 * x, 0.06, D["seat_z"] - st - r), (0.9 * x, 0.42, D["seat_z"] - st - r)]),
+                          r, sides=10, mat=frame))
+        out.append(_tube_path([(0.8 * x, 0.42, D["seat_z"]), (0.78 * x, 0.44, 0.56), (0.78 * x, 0.455, 0.70)], r * 0.9,
+                              n=12, sides=10, mat=frame))
+    out.append(geo.tube(np.array([(-0.21, -0.36, D["top_z"] - 0.06), (0.21, -0.36, D["top_z"] - 0.06)]), r, sides=10,
+                      mat=frame))
+    out.append(_tube_path([(-0.19, 0.08, D["seat_z"] - st), (-0.24, 0.0, 0.56), (-0.25, -0.06, D["top_z"] - tt)], r,
+                          n=16, sides=10, mat=frame))      # the top's arm on the sitter's right
+    return out
+
+
+def desk_card(name, roles):
+    D = DESK
+    return {"size": [0.62, 1.0, D["top_z"]], "origin": "keep", "front": "-Y", "slots": dict(roles),
+            "colliders": [],
+            "use": {"sit": [{"name": "seat", "hip": [0.0, 0.27, round(D["seat_z"] + 0.08, 4)], "seat_z": D["seat_z"],
+                             "facing": [0.0, -1.0, 0.0], "pelvis_deg": 6, "back_deg": 0}],
+                    "feet": [{"name": "seat", "L": [0.09, -0.06, None], "R": [-0.09, -0.06, None], "floor_z": 0.0}],
+                    "rest": [{"name": "top", "type": "plane", "center": [0.0, D["top_y"], D["top_z"]],
+                              "normal": [0.0, 0.0, 1.0], "size": D["top"][:2]}],
+                    "surface": [{"name": "top", "center": [0.0, D["top_y"], D["top_z"]], "normal": [0.0, 0.0, 1.0],
+                                 "up": [0.0, -1.0, 0.0], "size": D["top"][:2]}],
+                    "anchor": [{"name": "notebook", "point": [0.0, -0.05, D["top_z"]], "dir": [0.0, 1.0, 0.0]},
+                               {"name": "seat", "point": [0.0, D["seat_y"], D["seat_z"]], "dir": [0.0, 0.0, 1.0]}],
+                    "look": [{"name": "top", "point": [0.0, D["top_y"], D["top_z"]]}]}}
+
+
+def _mats(name, roles, slots, kind):
+    mats = {}
+    for role, spec in roles.items():
+        c = kit.rgb(spec, slots, f"{kind}: {role}")
+        mats[role] = kit.materials.parent_cutout_mats.paper(f"{name}_{role}", c, tuple(min(1.0, 1.1 * v + 0.02) for v in c))
+    return mats
+
+
+def _object(name, meshes, parent, mats, order, loc=(0.0, 0.0, 0.0)):
+    o = kit.mesh_object(name, geo.merge(meshes), parent, lambda i: mats[order[i]], loc=loc)
+    o.rotation_mode = "XYZ"
+    return o
+
+
+def _setup(name, slots, roles, kind):
+    slots = dict(slots or {})
+    r = kit.roles(slots, roles, kind)
+    return slots, r, _mats(name, r, slots, kind)
+
+
+name = kit.name
+root = kit.root
+slots, roles, mats = _setup(name, slots, DESK_ROLES, "school_desk")
+_object(f"{name}_desk", desk_meshes(), root, mats, DESK_MATS)
+kit.card(desk_card(name, roles))

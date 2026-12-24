@@ -1,0 +1,236 @@
+"""marionette: the control and the threads of a string puppet (`card = "library:marionette"`): a wooden aeroplane control
+(a main bar along the puppet's facing with the head bar across it, a hand bar hung under its front end) and a leg bar
+held apart in front of her, screw eyes where the threads are tied, and the threads themselves; or, `control =
+"stirrers"`, two coffee stirrers crossed and tied with thread (the one across is the hand bar) and a third for the legs,
+flat birch sticks with round ends, each thread knotted round its stick. Marionette).
+
+    [[prop]]
+    name = "strings"
+    card = "library:marionette"
+    at = [60.0, 0.0, 0.0]                       # anywhere: the perform stage keys the bars over her
+    slots = { control = "stirrers", wood = "gold:base:0.66", thread = "text", radius = 0.0015 }
+
+Objects: `<name>_cross` (the main bar, the head bar, their eyes), `<name>_handbar` (a child of the cross),
+`<name>_legbar`, the thread anchors `<name>_at_<part>` (empties on the eyes), the ends on her `<name>_end_<part>`
+(empties the perform stage bone-parents to her), the threads `<name>_thread_<part>` (and `<name>_cut_<part>`, the piece
+left on her after a cut) as bevelled poly curves, `<name>_snip_<part>` (empties on each thread at its cut point, for
+effects to follow), `<name>_rest` (a flat box, never rendered: the surface she lies on in the world, keyed under her
+while she is at her place, for the sim's hair, ears and skirt to lie on: `[sim.<cast>] colliders = [{type = "box",
+object = "<name>_rest"}]`) and `<name>_grab` (an empty: where a yank takes her head thread, for a hand to follow).
+Parts: head, back, wrist_L, wrist_R, knee_L, knee_R. Slots: `control` ("aeroplane", "stirrers"), `threads` (the parts that
+have a thread: default all six; ["head", "back", "wrist_L", "wrist_R"] leaves the knees and the leg bar out), colour roles
+wood, eye (the screw eyes), thread (the threads, and the knots and lashing of the stirrers); `radius` the threads' (m,
+0.0015: 3 mm thick, readable at 1080 in a medium shot)."""
+import math
+
+import numpy as np
+
+PARTS = ("head", "back", "wrist_L", "wrist_R", "knee_L", "knee_R")
+CONTROLS = ("aeroplane", "stirrers")
+MAIN = (-0.20, 0.28)        # m: the main bar along y (front end, back end), at z = 0 of the cross's frame
+SLAT = (0.034, 0.014)       # m: a slat's width and thickness
+HEAD_BAR = 0.16             # m: half the head bar (the wings), across x at y = 0, on top of the main bar
+HAND_BAR = {"at": (0.0, -0.205, -0.034), "half": 0.25, "radius": 0.0085}      # a dowel under the main bar's front
+LEG_BAR = {"home": (0.0, -1.15, -0.5), "half": 0.28}   # held in the other hand, in front of her and lower: wide, so the
+#                                                        knee threads pass outside her face seen from the front
+EYE = (0.0055, 0.0012)      # m: a screw eye's ring and wire radius
+ANCHORS = {"head": ("cross", (0.0, 0.0, -0.007 - EYE[0])), "back": ("cross", (0.0, 0.265, -0.007 - EYE[0])),
+           "wrist_L": ("hand", (0.235, 0.0, -0.0085 - EYE[0])), "wrist_R": ("hand", (-0.235, 0.0, -0.0085 - EYE[0])),
+           "knee_L": ("leg", (0.265, 0.0, -0.007 - EYE[0])), "knee_R": ("leg", (-0.265, 0.0, -0.007 - EYE[0]))}
+# two coffee stirrers crossed and tied with thread (the main one along her facing, the other across it in front: the
+# hand bar), the leg bar a third: flat birch sticks with round ends, the threads knotted round them
+STIRRER = {"length": 1.0, "width": 0.032, "thick": 0.008, "cross_at": -0.30, "leg": 1.0, "knot": 0.005,
+           "wrap": 0.0014}             # a coffee stirrer (178 x 5.5 x 1.5 mm) at the theatre's scale: flat, round ends
+THREAD = {"radius": 0.0015, "points": 24}
+ROLES = {"wood": "gold:base:0.45", "eye": "text:base:0.45", "thread": "text"}
+STIRRER_WOOD = "gold:base:0.66"    # birch, paler than the aeroplane's stained wood
+MATS = ("wood", "eye", "thread")
+
+
+def layout(control="aeroplane"):
+    """{anchors, hand_bar, leg_bar, main}: where each thread is tied (its bar and the point in that bar's frame), the
+    hand bar (its place on the cross, half its length), the leg bar (its home from the cross, half its length) and the
+    main bar's ends, for a control `control` (CONTROLS)."""
+    if control == "aeroplane":
+        return {"anchors": ANCHORS, "hand_bar": HAND_BAR, "leg_bar": LEG_BAR, "main": MAIN}
+    if control != "stirrers":
+        raise ValueError(f"marionette: control = {control!r}: one of {list(CONTROLS)}")
+    st = STIRRER
+    half, t, k = st["length"] / 2.0, st["thick"], st["knot"]
+    under = -t / 2.0 - k
+    anchors = {"head": ("cross", (0.0, 0.0, under)), "back": ("cross", (0.0, half - 0.025, under)),
+               "wrist_L": ("hand", (half - 0.03, 0.0, under)), "wrist_R": ("hand", (-(half - 0.03), 0.0, under)),
+               "knee_L": ("leg", (st["leg"] / 2.0 - 0.03, 0.0, under)),
+               "knee_R": ("leg", (-(st["leg"] / 2.0 - 0.03), 0.0, under))}
+    return {"anchors": anchors, "hand_bar": {"at": (0.0, st["cross_at"], 0.95 * t), "half": half, "radius": t / 2.0},
+            "leg_bar": {"home": LEG_BAR["home"], "half": st["leg"] / 2.0}, "main": (-half, half)}
+
+
+def _slat(y0, y1, w, t, axis="y", mat=0):
+    """A wooden slat from y0 to y1 along y (or, `axis` "x", along x), w wide and t thick: its long edges rounded, its
+    ends round in plan (a stadium)."""
+    r = min(w / 2.0, (y1 - y0) / 2.0)
+    phi = np.linspace(0.0, math.pi / 2, 7)[1:]
+    ys = np.concatenate([y0 + r * (1.0 - np.cos(phi)), (y1 - r * (1.0 - np.cos(phi)))[::-1]])
+    su = np.maximum(np.concatenate([np.sin(phi), np.sin(phi)[::-1]]), 0.15)
+    path = np.stack([np.zeros(len(ys)), ys, np.zeros(len(ys))], 1)
+    m = geo.sweep(path, geo.rrect(w, t, min(0.4 * t, 0.005), n=3), scale=np.stack([su, np.ones(len(su))], 1),
+                up=(0.0, 0.0, 1.0), mat=mat)
+    return m.rot(rz=-90.0) if axis == "x" else m
+
+
+def _eye(p, axis="y", mat=1):
+    """A screw eye under the wood: its ring hanging at p (the thread's knot), the ring's plane across `axis`."""
+    plane = "xz" if axis == "y" else "yz"
+    ring = geo.tube(geo.torus_path(EYE[0], 16, plane, p), EYE[1], sides=6, closed=True, mat=mat)
+    shank = geo.tube(np.array([[p[0], p[1], p[2] + EYE[0]], [p[0], p[1], p[2] + EYE[0] + 0.006]]), EYE[1] * 1.3,
+                   sides=6, mat=mat)
+    return geo.merge([ring, shank])
+
+
+def _ring(center, axis, a, b, r, mat=2, n=14):
+    """A loop of thread round a stick: an ellipse of semi-axes a (across) and b (up) round `center`, square to the
+    stick's `axis` ("x" or "y"), wound of a thread r thick."""
+    phi = np.linspace(0.0, 2.0 * math.pi, n, endpoint=False)
+    across = np.array([1.0, 0.0, 0.0]) if axis == "y" else np.array([0.0, 1.0, 0.0])
+    pts = np.asarray(center, float) + np.outer(a * np.cos(phi), across) + np.outer(b * np.sin(phi), (0.0, 0.0, 1.0))
+    return geo.tube(pts, r, sides=5, closed=True, mat=mat)
+
+
+def _knot(p, axis, mat=2):
+    """A thread tied round a stirrer at p (the point it hangs from, under the stick): two turns round the stick and the
+    knot under it."""
+    st = STIRRER
+    w, t, r = st["width"], st["thick"], st["wrap"]
+    c = (p[0], p[1], 0.0)
+    step = np.array([0.0, 2.2 * r, 0.0]) if axis == "y" else np.array([2.2 * r, 0.0, 0.0])
+    turns = [_ring(np.asarray(c) + k * step, axis, w / 2.0 + r, t / 2.0 + r, r, mat) for k in (-0.5, 0.5)]
+    knot = geo.tube(np.array([[p[0], p[1], -t / 2.0 - r], [p[0], p[1], p[2] + r]]), 1.8 * r, sides=6, mat=mat)
+    return geo.merge(turns + [knot])
+
+
+def _lashing(center, mat=2):
+    """The thread that ties the two stirrers where they cross: two loops round both sticks, along the diagonals."""
+    st = STIRRER
+    w, t, r = st["width"], st["thick"], st["wrap"]
+    loops = []
+    for d in (np.array([1.0, 1.0, 0.0]), np.array([1.0, -1.0, 0.0])):
+        d = d / np.linalg.norm(d)
+        phi = np.linspace(0.0, 2.0 * math.pi, 16, endpoint=False)
+        pts = (np.asarray(center, float) + np.outer(0.78 * w * np.cos(phi), d)
+               + np.outer((1.05 * t + r) * np.sin(phi), (0.0, 0.0, 1.0)))
+        loops.append(geo.tube(pts, r, sides=5, closed=True, mat=mat))
+    return geo.merge(loops)
+
+
+def cross_meshes(control="aeroplane"):
+    """{"cross": the main bar, the head bar on top of it, the hand bar's peg and their eyes (the cross's frame), "hand":
+    the hand bar, a dowel, and its eyes (its own frame, at the hand bar's `at`), "leg": the leg bar and its eyes (its
+    own frame)}: shell Meshes, material indices of MATS (0 wood, 1 the eyes' metal, 2 thread). `control` "stirrers":
+    the main stirrer with the head and back threads knotted round it and the lashing where the other crosses it, that
+    other one (the hand bar) with the wrists' threads, a third with the knees'."""
+    if control == "stirrers":
+        st, lay = STIRRER, layout("stirrers")
+        w, t = st["width"], st["thick"]
+        A = lay["anchors"]
+        half, at = st["length"] / 2.0, lay["hand_bar"]["at"]
+        cross = geo.merge([_slat(-half, half, w, t), _lashing((0.0, at[1], 0.5 * at[2]))]
+                        + [_knot(A[p][1], "y") for p in ("head", "back")])
+        hand = geo.merge([_slat(-half, half, w, t, axis="x")] + [_knot(A[s][1], "x") for s in ("wrist_L", "wrist_R")])
+        leg = geo.merge([_slat(-st["leg"] / 2.0, st["leg"] / 2.0, w, t, axis="x")]
+                      + [_knot(A[s][1], "x") for s in ("knee_L", "knee_R")])
+        return {"cross": cross, "hand": hand, "leg": leg}
+    w, t = SLAT
+    hb = HAND_BAR
+    cross = geo.merge([_slat(MAIN[0], MAIN[1], w, t), _slat(-HEAD_BAR, HEAD_BAR, w * 0.9, t, axis="x").moved((0.0, 0.0, t * 0.95)),
+                     geo.tube(np.array([[0.0, hb["at"][1], -t / 2], [0.0, hb["at"][1], hb["at"][2] + hb["radius"]]]), 0.004,
+                            sides=8, mat=1)]
+                    + [_eye(ANCHORS[p][1]) for p in ("head", "back")])
+    hand = geo.merge([geo.tube(np.array([[-hb["half"], 0.0, 0.0], [hb["half"], 0.0, 0.0]]), hb["radius"], sides=12)]
+                   + [_eye(ANCHORS[s][1], "x") for s in ("wrist_L", "wrist_R")])
+    leg = geo.merge([_slat(-LEG_BAR["half"], LEG_BAR["half"], w, t, axis="x")]
+                  + [_eye(ANCHORS[s][1], "x") for s in ("knee_L", "knee_R")])
+    return {"cross": cross, "hand": hand, "leg": leg}
+
+
+REST = (1.6, 2.6, 0.04)     # m: the surface she lies on (a collider for the sim): across her, along her, thick; top at 0
+
+
+def marionette_card(name, roles, control="aeroplane"):
+    """The prop card (docs/design.md: Prop card): the look points that ride the bars (`cross`, `legbar`), the thread
+    anchors, the surface she rests on in the world (`<name>_rest`) and where a yank takes her thread (`<name>_grab`),
+    and the objects (docs/design.md: Marionette)."""
+    lay = layout(control)
+    bars = {"cross": f"{name}_cross", "hand": f"{name}_handbar", "leg": f"{name}_legbar"}
+    hb, lb, main = lay["hand_bar"], lay["leg_bar"], lay["main"]
+    thick = STIRRER["thick"] if control == "stirrers" else SLAT[1]
+    return {"size": [round(2 * hb["half"], 3), round(main[1] - main[0], 3), thick * 2], "origin": "center",
+            "front": "-Y", "slots": dict(roles), "form_max": 0.5, "form_exempt": [f"{name}_rest"],
+            "use": {"look": [{"name": "cross", "object": bars["cross"], "point": [0.0, 0.0, 0.0]},
+                             {"name": "legbar", "object": bars["leg"], "point": list(lb["home"])},
+                             {"name": "grab", "object": f"{name}_grab", "point": [0.0, 0.0, 0.0]}]},
+            "marionette": {"anchors": {p: {"bar": b, "object": f"{name}_at_{p}", "point": list(pt)}
+                                       for p, (b, pt) in lay["anchors"].items()},
+                           "bars": bars, "hand_bar": dict(hb, at=list(hb["at"])),
+                           "leg_bar": dict(lb, home=list(lb["home"])), "thread": dict(THREAD), "control": control,
+                           "rest": f"{name}_rest", "grab": f"{name}_grab"},
+            "objects": list(bars.values()) + [f"{name}_{k}_{p}" for p in PARTS for k in ("thread", "cut")]
+            + [f"{name}_rest", f"{name}_grab"]}
+
+
+def _empty(name, parent, loc=(0.0, 0.0, 0.0), size=0.02):
+    return kit.empty(name, parent, size=size, loc=loc)
+
+
+def _thread(name, root, mat, radius, n, start):
+    """A bevelled poly curve of n points hanging 1 m straight down from `start` (root frame) until the build keys it."""
+    points = [(start[0], start[1], start[2] - i / (n - 1)) for i in range(n)]
+    o = kit.curve(name, points, mat, root, bevel_depth=radius, bevel_resolution=1, use_fill_caps=True)
+    o.hide_render = True
+    return o
+
+
+name = kit.name
+root = kit.root
+slots = dict(slots or {})
+control = slots.pop("control", "aeroplane")
+if control not in CONTROLS:
+    raise ValueError(f"marionette: control is one of {list(CONTROLS)} (got {control!r})")
+threads = list(slots.pop("threads", PARTS))
+if not threads or any(p not in PARTS for p in threads):
+    raise ValueError(f"marionette: threads is a list of {list(PARTS)} (got {threads!r})")
+defaults = dict(ROLES, wood=STIRRER_WOOD) if control == "stirrers" else ROLES
+roles = kit.roles(slots, defaults, "marionette")
+radius = kit.number(slots, "radius", THREAD["radius"], "marionette", 0.0003, 0.01)
+K = kit.Kit(name, root, slots)
+looks = {"wood": dict(rough=0.75, spec=0.3), "eye": dict(rough=0.35, metal=0.8), "thread": dict(rough=0.9, spec=0.2)}
+mats = {}
+for role in ROLES:
+    c = kit.rgba(roles[role], slots, f"marionette: {role}")
+    mats[role] = K.simple_mat(role, c, **looks[role])
+    mats[role].diffuse_color = c
+mat_of = lambda i: mats[MATS[i]]
+lay = layout(control)
+M = cross_meshes(control)
+cross = kit.mesh_object(f"{name}_cross", M["cross"], root, mat_of)
+hand = kit.mesh_object(f"{name}_handbar", M["hand"], cross, mat_of, loc=lay["hand_bar"]["at"])
+leg = kit.mesh_object(f"{name}_legbar", M["leg"], root, mat_of, loc=lay["leg_bar"]["home"])
+for o in (cross, hand, leg):
+    o.rotation_mode = "QUATERNION"
+bars = {"cross": cross, "hand": hand, "leg": leg}
+home = {"cross": (0.0, 0.0, 0.0), "hand": lay["hand_bar"]["at"], "leg": lay["leg_bar"]["home"]}
+for part, (bar, pt) in lay["anchors"].items():
+    _empty(f"{name}_at_{part}", bars[bar], pt, 0.01)
+    at = tuple(h + p for h, p in zip(home[bar], pt))
+    _empty(f"{name}_end_{part}", root, (at[0], at[1], at[2] - 1.0), 0.015)
+    _empty(f"{name}_snip_{part}", root, (at[0], at[1], at[2] - 0.5), 0.015)
+    for k in ("thread", "cut"):
+        _thread(f"{name}_{k}_{part}", root, mats["thread"], radius, THREAD["points"], at)
+sx, sy, sz = REST                                         # across her, along her (her y), thick; top at 0
+rest = kit.mesh_object(f"{name}_rest", geo.rounded_box((sx, sy, sz), center=(0.0, 0.0, -sz / 2.0), r=0.01), root, lambda i: mats["thread"], loc=(0.0, 0.0, -60.0))
+kit.as_collider(rest)
+kit.exempt(rest, "a collider: the surface she lies on, never rendered")
+_empty(f"{name}_grab", root, (0.0, 0.0, -1.0), 0.03)
+card = marionette_card(name, roles, control)
+card["marionette"]["threads"] = [p for p in PARTS if p in threads]
+kit.card(card)

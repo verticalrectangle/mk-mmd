@@ -6,7 +6,7 @@
 //!
 //!   figure  the selected meshes' triangles, every one opaque (Workbench's object colour ignores the materials), through
 //!           Workbench's antialiasing as measured (below); its film alpha in 8 bits, divided back by a whole pixel's 254
-//!           (mkmmd.core.shotstyle.ALPHA_FULL) and written as grey RGB
+//!           (shotstyle.ALPHA_FULL) and written as grey RGB
 //!   keep    every shown mesh with a material, depth-tested as the lit pass draws them: MMD materials by their own alpha
 //!           (hashed ones alpha-tested by their prepass, blended ones blended), the rest opaque; white where a kept
 //!           material is seen, black elsewhere; EEVEE's 16 samples and filter; R x A of the 8-bit straight RGBA
@@ -35,7 +35,7 @@ use crate::camera::{Cam, Fit, affine, render_size};
 use crate::film::{self, Sample, TAP_COUNT};
 use crate::layers::{Counts, Flat, ScreenPart, live_screen, mmd_alpha};
 use crate::lut::ViewLut;
-use crate::output::{Pixels, Writer};
+use crate::output::{Layout, Pixels, Writer};
 use crate::pipelines::{self, COLOR_FORMAT, DEPTH_FORMAT, Immediate};
 use crate::render::{DrawGpu, MeshGpu, Renderer, SampleGpu, SceneBuffers, mat, sized, storage, unit_hash};
 use crate::scene::{Geometry, ShapeKind, rows};
@@ -627,7 +627,7 @@ impl Renderer<'_> {
                   main: BTreeMap<usize, wgpu::RenderPipeline>, blend: BTreeMap<usize, wgpu::RenderPipeline>)
                   -> Result<ScreenKit> {
         let g = self.screen_geo(rec, recs)?;
-        let lut = ViewLut::load(&self.bake.dir.join(&rec.lut.file), rec.lut.n, rec.lut.lo as f32, rec.lut.hi as f32,
+        let lut = ViewLut::load(self.bake, &rec.lut.file, rec.lut.n, rec.lut.lo as f32, rec.lut.hi as f32,
                                 rec.lut.zero.or(rec.zero))?;
         let lut_buf = storage(&self.gpu.device, "screen lut", bytemuck::cast_slice(&lut.data), wgpu::BufferUsages::empty());
         let samples = film::samples(rec.pass.samples.default.max(1), &self.filter, self.params.jitter, None);
@@ -1077,6 +1077,14 @@ impl Renderer<'_> {
     #[allow(clippy::too_many_arguments)]
     fn finish_pass(&mut self, kit: &mut LayerKit, mut enc: wgpu::CommandEncoder, path: &std::path::Path, mode: Mode,
                    before: bool, w: u32, h: u32, writer: &mut Writer) -> Result<()> {
+        if writer.taken() {
+            let t = kit.targets.as_ref().context("no layer targets")?;
+            let layout = if mode == Mode::Screen { Layout::Rgba } else { Layout::Grey { stride: t.stride } };
+            let picture = writer.hand(&self.gpu.device, &mut enc, &t.pixels, w, h, layout).context("nobody takes it")?;
+            let at = self.gpu.queue.submit(Some(enc.finish()));
+            writer.give(path.to_path_buf(), picture, at);
+            return Ok(());
+        }
         while kit.pending.len() >= RING {
             let p = kit.pending.pop_front().context("checked")?;
             self.collect_layer(kit, p, w, h, writer)?;

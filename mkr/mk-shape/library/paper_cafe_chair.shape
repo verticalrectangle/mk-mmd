@@ -1,0 +1,242 @@
+"""Props), sized round a figure 1.5 m tall.
+
+    [[prop]]
+    name = "chair"
+    card = "library:paper_cafe_chair"
+    at = [0.0, 0.0, 0.0]                         # [pose.<cast>] sit = "chair:seat"
+
+    [[prop]]
+    name = "table"
+    card = "library:paper_cafe_table"
+    at = [-0.52, -0.12, 0.0]                     # beside her right hand
+    slots = { rattle = [30.15], step = 12, step_from = 0.0 }
+
+The chair: objects `<name>_body` (the bent strips: legs, ring, the seat's band, the back and its loop), `<name>_seat`
+(the cane seat and its pencilled weave), `<name>_brads` (brass split pins at the legs), hidden colliders
+`<name>_col_seat` (a cylinder) and `<name>_col_back` (a box); card `use.sit` / `use.feet` `seat`, `use.rest`
+`seat_front`, `use.look` `back_top`. Colour roles wood, cane, cane_line, brad.
+
+The table: `<name>_table` (the top, its gilt band, the pedestal's two slotted silhouettes, the bearer), `<name>_saucer`
+and `<name>_cup` (with its coffee and the paper lily pad floating on it: they jump and chatter on each `rattle`, held on
+the `step` grid as the theatre's motion is), a hidden collider `<name>_col_top`; card `use.anchor` `scissors` (where the
+scissors lie), `use.look` `cup` (riding the cup), `use.rest` `top`. Colour roles top, rim, base, cup, cup_band, saucer,
+coffee, pad. Card is flat on purpose: the flat pieces are scissor-cut plates (`mk_form_exempt`)."""
+import math
+
+import numpy as np
+
+# --- the chair
+SEAT_Z = 0.44                  # the seat's top
+SEAT_R = 0.19                  # its radius
+SEAT_T = 0.012                 # its card
+BAND = (0.035, 0.006)          # the band round the seat's edge: its height, its card
+STRIP = (0.032, 0.007)         # a leg's strip of card: its width, its thickness
+LEGS = {"front_L": ((0.13, -0.12), (0.162, -0.155)), "front_R": ((-0.13, -0.12), (-0.162, -0.155)),
+        "back_L": ((0.135, 0.12), (0.158, 0.172)), "back_R": ((-0.135, 0.12), (-0.158, 0.172))}   # under the seat, foot
+RING_Z = 0.2                   # the ring joining the legs
+BACK = (0.135, 0.13, 0.86, 9.0)  # the back's half width at the seat, its foot's y, its top, how far it leans back (deg)
+LOOP = (0.075, 0.56, 0.8)      # the inner loop's half width, its foot and its top
+CHAIR_ROLES = {"wood": "gold:text:0.42", "cane": "gold:surface:0.55", "cane_line": "gold:text:0.6", "brad": "gold"}
+CHAIR_MATS = tuple(CHAIR_ROLES)
+
+
+# ===================================================================================================================
+# the chair
+# ===================================================================================================================
+def _strip(path, up, mat, width=STRIP[0], thick=STRIP[1], closed=False):
+    """A strip of card bent along `path`, its broad face facing `up` (made square to the path), rounded edges."""
+    return geo.sweep(np.asarray(path, float), geo.rrect(thick, width, 0.4 * thick, 2), up=up, closed=closed, mat=mat)
+
+
+def _curve(points, n=24):
+    """A smooth curve through the points (Catmull-Rom), n points a span."""
+    P = np.asarray(points, float)
+    P = np.vstack([2 * P[0] - P[1], P, 2 * P[-1] - P[-2]])
+    out = []
+    u = np.linspace(0.0, 1.0, n, endpoint=False)[:, None]
+    for i in range(1, len(P) - 2):
+        p0, p1, p2, p3 = P[i - 1], P[i], P[i + 1], P[i + 2]
+        out.append(0.5 * (2 * p1 + (-p0 + p2) * u + (2 * p0 - 5 * p1 + 4 * p2 - p3) * u ** 2
+                          + (-p0 + 3 * p1 - 3 * p2 + p3) * u ** 3))
+    out.append(P[-2][None])
+    return np.concatenate(out)
+
+
+def back_path():
+    """The back's strip: up from the seat's back on her right, over the top, down on her left (leaning back BACK[3])."""
+    hw, y0, top, lean = BACK
+    t = math.tan(math.radians(lean))
+    z0 = SEAT_Z - 0.01
+
+    def at(x, z):
+        return (x, y0 + (z - z0) * t, z)
+    pts = [at(-hw, z0), at(-hw - 0.006, 0.6), at(-hw + 0.004, 0.75), at(-0.1, top - 0.035), at(0.0, top),
+           at(0.1, top - 0.035), at(hw - 0.004, 0.75), at(hw + 0.006, 0.6), at(hw, z0)]
+    return _curve(pts, 14)
+
+
+def loop_path():
+    """The inner loop of the back, closed."""
+    hw, z0, z1 = LOOP
+    _hw, y0, _top, lean = BACK
+    t = math.tan(math.radians(lean))
+    zc, rz = 0.5 * (z0 + z1), 0.5 * (z1 - z0)
+    a = np.linspace(0.0, 2.0 * math.pi, 48, endpoint=False)
+    z = zc + rz * np.sin(a)
+    return np.stack([hw * np.cos(a), y0 + (z - (SEAT_Z - 0.01)) * t + 0.003, z], 1)
+
+
+def chair_pieces():
+    """The chair's pieces: {object part: [Mesh or Plate]} in the chair's frame: `body` (the legs, the ring, the seat's
+    band, the back and its loop), `seat` (the cane seat and its pencilled weave), and the split pins (`brads`: (x, z,
+    y_head, y_back) on a plate facing -y, turned to face out)."""
+    wood, cane, line = (CHAIR_MATS.index(r) for r in ("wood", "cane", "cane_line"))
+    body = []
+    for name, ((x0, y0), (x1, y1)) in LEGS.items():
+        z_top = SEAT_Z - 0.012
+        path = _curve([(x0, y0, z_top), (0.5 * (x0 + x1) + 0.004 * np.sign(x0), 0.5 * (y0 + y1), 0.22),
+                       (x1, y1, 0.008)], 16)
+        out = np.array([x0, y0, 0.0]) / math.hypot(x0, y0)
+        body.append(_strip(path, out, wood))
+    # the ring joining the legs, on edge
+    a = np.linspace(0.0, 2.0 * math.pi, 64, endpoint=False)
+    cy, rx, ry = 0.012, 0.165, 0.152
+    ring = np.stack([rx * np.cos(a), cy + ry * np.sin(a), np.full(64, RING_Z)], 1)
+    body.append(geo.sweep(ring, geo.rrect(STRIP[1], 0.02, 0.003, 2), up=(0.0, 0.0, 1.0), closed=True, mat=wood).weld())
+    # the band round the seat's edge
+    ring = np.stack([(SEAT_R + 0.003) * np.cos(a), (SEAT_R + 0.003) * np.sin(a), np.full(64, SEAT_Z - 0.022)], 1)
+    body.append(geo.sweep(ring, geo.rrect(BAND[1], BAND[0], 0.0025, 2), up=(0.0, 0.0, 1.0), closed=True,
+                        mat=wood).weld())
+    # the back: its strip and its loop, their broad faces to the front
+    lean = math.radians(BACK[3])
+    face = (0.0, -math.cos(lean), math.sin(lean))
+    body.append(_strip(back_path(), face, wood, width=0.03))
+    body.append(_strip(loop_path(), face, wood, width=0.022, closed=True).weld())
+    # the seat: a disc of card, its cane top, the weave pencilled across it
+    disc = geo.rounded_panel(geo.ellipse(SEAT_R, SEAT_R, 72), SEAT_T, r_edge=0.004, dome=0.004, mat=cane)
+    disc = disc.moved((0.0, 0.0, SEAT_Z - SEAT_T))
+    seat = [disc]
+    for turn in (45.0, -45.0):
+        b = math.radians(turn)
+        d, n = np.array([math.cos(b), math.sin(b)]), np.array([-math.sin(b), math.cos(b)])
+        for k in np.arange(-3.5, 4.0, 1.0):
+            off = k * 0.042
+            half = math.sqrt(max((SEAT_R - 0.025) ** 2 - off * off, 0.0))
+            if half < 0.03:
+                continue
+            p0, p1 = off * n - half * d, off * n + half * d
+            s = np.linspace(0.0, 1.0, 16)[:, None]
+            pts = p0 + s * (p1 - p0)
+            r2 = (pts ** 2).sum(1)
+            dome = 0.004 * (1.0 - r2 / SEAT_R ** 2)
+            path = np.stack([pts[:, 0], pts[:, 1], np.full(len(pts), SEAT_Z) + dome + 0.0004], 1)
+            seat.append(geo.ribbon(path, 0.0035, (0.0, 0.0, 1.0), thick=0.0004, mat=line))
+    brads = []
+    for name, ((x0, y0), _f) in LEGS.items():
+        r = math.hypot(x0, y0)
+        brads.append((x0 / r, y0 / r))
+    return {"body": body, "seat": seat, "brads": brads}
+
+
+def chair_card(name, roles, colliders):
+    """The chair's card: `library:cafe_chair`'s shape (use.sit `seat`, use.feet `seat`, use.rest `seat_front`)."""
+    use = {"sit": [{"name": "seat", "hip": [0.0, 0.035, round(SEAT_Z + 0.075, 4)], "facing": [0, -1, 0],
+                    "seat_z": SEAT_Z, "floor_z": 0.0, "pelvis_deg": 6.0, "back_deg": 0.0,
+                    "back_tilt_deg": BACK[3]}],
+           "feet": [{"name": "seat", "L": [0.11, -0.33, None], "R": [-0.11, -0.33, None], "floor_z": 0.0}],
+           "rest": [{"name": "seat_front", "type": "edge", "a": [-0.15, -0.14, SEAT_Z], "b": [0.15, -0.14, SEAT_Z],
+                     "normal": [0, 0, 1]}],
+           "look": [{"name": "back_top", "point": [0.0, round(BACK[1] + (BACK[2] - SEAT_Z) *
+                                                         math.tan(math.radians(BACK[3])), 4), BACK[2]]}]}
+    return {"size": [0.36, 0.36, BACK[2]], "origin": "floor_center", "front": "-Y", "slots": dict(roles),
+            "use": use, "colliders": colliders}
+
+
+BRAD = (0.034, 0.012, 0.0055)           # a brad's head radius, dome height, shank radius
+PRONG = (0.085, 0.016, 0.0018)          # its two legs, flattened on the back: length, width, thickness
+MATS = ("paper", "rim", "hair", "detail", "trim", "accent", "shade", "brad")    # material index -> role
+
+
+def brad(at, y_head, y_back):
+    """A paper fastener in the card frame: its domed head on the paper at `y_head` at `at` (x, z), the shank through to
+    the card's back at `y_back`, the two legs spread flat on the back (up and down). Material `brad`."""
+    R, H, rs = BRAD
+    depth = y_back - y_head
+    dome = [(R * math.cos(a), 0.0015 + (H - 0.0015) * math.sin(a)) for a in np.radians(np.linspace(0.0, 90.0, 9))]
+    prof = [(0.0, -depth), (rs, -depth), (rs, -0.0005), (R - 0.003, -0.0005), (R - 0.0005, 0.0003)] + dome
+    head = geo.lathe(np.array(prof), seg=32, mat=MATS.index("brad")).rot(rx=90.0)       # its axis +z -> -y (to the front)
+    L, w, t = PRONG
+    legs = [geo.rounded_panel(geo.rrect(w, L, 0.4 * w, 3), t, r_edge=0.0008, mat=MATS.index("brad"))
+            .rot(rx=-90.0).moved((0.0, depth - 0.0004, s * (0.5 * L + rs))) for s in (1.0, -1.0)]
+    return geo.merge([head] + legs).moved((at[0], y_head, at[1]))
+
+
+CARD = "card and paper: a toy theatre's furniture"
+
+
+def _mats(name, roles, slots, kind):
+    mats = {}
+    for role, spec in roles.items():
+        c = kit.rgb(spec, slots, f"{kind}: {role}")
+        nm = f"{name}_{role}"
+        mats[role] = kit.materials.parent_cutout_mats.brass(nm, c) if role == "brad" else kit.materials.parent_cutout_mats.paper(nm, c, tuple(min(1.0, 1.1 * v + 0.02) for v in c))
+    return mats
+
+
+def _mesh(pieces, mats_list):
+    """One Mesh of the pieces: Meshes as they are, Plates (paper_theatre) cut and rolled by the theatre's
+    parts; a Plate's role is looked up in `mats_list` (the prop's material order)."""
+    out = []
+    for k, p in enumerate(pieces):
+        if hasattr(p, "outline"):
+            m = geo.plate_mesh(record(p, role="cardboard", edge=None), kit.seed_of("paper_cafe", k))   # cut, rolled
+            idx = mats_list.index(p.role)
+            m = geo.Mesh(m.V, m.Q, m.T, np.full(len(m.Q), idx), np.full(len(m.T), idx))
+            out.append(m)
+        else:
+            out.append(p)
+    return geo.merge(out)
+
+
+def _object(name, mesh, parent, mats, order, loc=(0.0, 0.0, 0.0)):
+    o = kit.mesh_object(name, mesh, parent, lambda i: mats[order[i]], loc=loc)
+    o.rotation_mode = "XYZ"
+    return o
+
+
+def _collider(name, mesh, root, mat, loc=(0.0, 0.0, 0.0)):
+    o = kit.mesh_object(name, mesh, root, lambda i: mat, loc=loc)
+    kit.as_collider(o)
+    kit.exempt(o, "a collider: never rendered")
+    return o
+
+
+name = kit.name
+root = kit.root
+slots = dict(slots or {})
+roles = kit.roles(slots, CHAIR_ROLES, "paper_cafe_chair")
+mats = _mats(name, roles, slots, "paper_cafe_chair")
+order = CHAIR_MATS
+P = chair_pieces()
+_object(f"{name}_body", _mesh(P["body"], order), root, mats, order)
+kit.exempt(_object(f"{name}_seat", _mesh(P["seat"], order), root, mats, order), CARD)
+pins = []
+for dx, dy in P["brads"]:                               # a split pin on the seat's band over each leg, facing out
+    m = brad((0.0, 0.0), -0.0015, 0.004)
+    phi = math.atan2(dx, -dy)
+    R = np.array([[math.cos(phi), -math.sin(phi), 0.0], [math.sin(phi), math.cos(phi), 0.0], [0.0, 0.0, 1.0]])
+    r = SEAT_R + 0.003 + 0.5 * BAND[1]
+    pins.append(m.apply(R, (dx * r, dy * r, SEAT_Z - 0.022)))
+b = geo.merge(pins)
+b = geo.Mesh(b.V, b.Q, b.T, np.full(len(b.Q), order.index("brad")), np.full(len(b.T), order.index("brad")))
+_object(f"{name}_brads", b, root, mats, order)
+hid = mats["wood"]
+seat = _collider(f"{name}_col_seat", geo.rounded_box((2 * SEAT_R, 2 * SEAT_R, 0.04), r=0.012), root,
+                 hid, loc=(0.0, 0.0, SEAT_Z - 0.02))
+lean = math.radians(BACK[3])
+back = _collider(f"{name}_col_back", geo.rounded_box((0.3, 0.03, 0.42), r=0.01), root, hid,
+                 loc=(0.0, BACK[1] + 0.22 * math.tan(lean) + 0.01, SEAT_Z + 0.22))
+back.rotation_euler = (-lean, 0.0, 0.0)
+colliders = [{"type": "box", "object": back.name, "rnd": 0.012, "tag": name},
+             {"type": "cylinder", "object": seat.name, "half_h": 0.02, "rnd": 0.012, "tag": name}]
+kit.card(chair_card(name, roles, colliders))

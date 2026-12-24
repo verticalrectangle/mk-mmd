@@ -1,4 +1,4 @@
-// dust (mkmmd.core.dust; fx/dust.rs): a floor under a skin of dust that strokes are written in.
+// dust (dust; fx/dust.rs): a floor under a skin of dust that strokes are written in.
 //   compose  each pixel taken back to the floor (floor metres about its middle); inside the floor's rectangle: the
 //            boards' seams (crisp on bare board, dim and broken under the dust), the dust's speckle (cells of `cell` m,
 //            a speck in a cell by a density that drifts), the strokes laid by now as cleared bands `band` wide with the

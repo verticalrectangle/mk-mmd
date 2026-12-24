@@ -1,0 +1,858 @@
+"""    [[prop]]
+    name = "pc"
+    card = "library:desktop_computer"
+    at = [-1.0, 0.2, 0.72]                      # the case's underside on the desk
+    yaw = -90
+    slots = { on = 21.75, power = [21.0], insert = [20.2, 20.6], drive = [[20.6, 20.7], [21.1, 21.2]],
+              press = [[22.5, "ctrl_l"]], hold = { up = [[22.1, 23.4]] }, step = 12, step_from = 18.25 }
+
+Origin the middle of the case's underside, front toward -Y."""
+import math
+
+import numpy as np
+
+SIZE = (0.090, 0.094, 0.0033)                   # width (x), length (y, the shutter's edge at +y), thickness
+R_CORNER = 0.003
+CHAMFER = 0.005                                 # the cut corner at (+x, +y)
+SHUTTER = (0.004, 0.050, 0.033)                 # its middle x, its width, its length in from the leading edge
+SHUTTER_OPEN = 0.0165                           # how far it slides (toward -x) to open
+WINDOW = (0.0095, 0.022)                        # its window's width and length (the slot the head reads through)
+WINDOW_Y = SIZE[1] / 2 - 0.0105                 # the window's middle, y
+MEDIA_X = SHUTTER[0] - SHUTTER_OPEN             # the media's opening under it, x: the window lies over it when open
+LABEL = (0.0, -0.0205, 0.068, 0.049)            # the label's middle x, y, width, length on the top face
+HUB = (0.0, -0.002, 0.0125)                     # the metal hub underneath: x, y, radius
+CORNER_HOLES = ((-0.0385, -0.0405), (0.0385, -0.0405))   # write-protect and density windows (x, y), 4 mm squares
+PEN = 0.0009                                    # the doodle's pen width
+
+
+def floppy_disk_doodle():
+    """The doodle's strokes: [(points (n, 2) in the label's plane, metres from the label's middle, closed)]: a round
+    head, two curling horns, eyes (one cocked brow), a wide grin with teeth, two stubby arms waving."""
+    cx, cy = -0.012, -0.002                    # the monster sits left of the label's middle
+    out = []
+    a = np.linspace(0.0, 2.0 * math.pi, 40, endpoint=False)
+    r = 0.0105 * (1.0 + 0.04 * np.sin(3.0 * a + 0.7))                     # a hand-drawn head, a little lumpy
+    out.append((np.stack([cx + 1.08 * r * np.cos(a), cy + 0.92 * r * np.sin(a)], 1), True))
+    for s in (-1.0, 1.0):                                                   # horns: out, up, the tips curling in
+        t = np.linspace(0.0, 1.0, 9)
+        hx = cx + s * (0.0055 + 0.0055 * t - 0.002 * t ** 3)
+        hy = cy + 0.0085 + 0.0085 * np.sin(0.5 * math.pi * t)
+        out.append((np.stack([hx, hy], 1), False))
+        out.append((np.array([[hx[-1], hy[-1]], [cx + s * 0.0040, cy + 0.0093]]), False))   # its inner edge back
+    for s in (-1.0, 1.0):                                                   # eyes: small closed loops
+        e = np.linspace(0.0, 2.0 * math.pi, 10, endpoint=False)
+        out.append((np.stack([cx + s * 0.0038 + 0.0011 * np.cos(e), cy + 0.0022 + 0.0014 * np.sin(e)], 1), True))
+    out.append((np.array([[cx - 0.0062, cy + 0.0052], [cx - 0.0022, cy + 0.0044]]), False))    # a cocked brow
+    g = np.linspace(-1.0, 1.0, 15)                                                            # the grin
+    out.append((np.stack([cx + 0.0068 * g, cy - 0.0030 - 0.0042 * (1.0 - g ** 2) + 0.0010 * g], 1), False))
+    out.append((np.array([[cx - 0.0068, cy - 0.0040], [cx + 0.0068, cy - 0.0020]]), False))    # its top lip
+    for u in (-0.4, 0.0, 0.4):                                                                # three teeth
+        x = cx + 0.0068 * u
+        y0 = cy - 0.0030 + 0.0010 * u
+        out.append((np.array([[x, y0], [x + 0.0004, y0 - 0.0022]]), False))
+    for s in (-1.0, 1.0):                                                   # stubby arms, waving
+        out.append((np.array([[cx + s * 0.0108, cy - 0.0030], [cx + s * 0.0150, cy + 0.0010],
+                              [cx + s * 0.0162, cy + 0.0045]]), False))
+    return out
+
+
+def outline(n_corner=6):
+    """The shell's outline (CCW, (n, 2)): a rounded rectangle with the (+x, +y) corner cut."""
+    w, h = SIZE[0] / 2, SIZE[1] / 2
+    r, c = R_CORNER, CHAMFER
+    pts = []
+
+    def arc(cx, cy, a0, a1):
+        for a in np.linspace(a0, a1, n_corner):
+            pts.append((cx + r * math.cos(a), cy + r * math.sin(a)))
+    arc(-w + r, -h + r, math.pi, 1.5 * math.pi)
+    arc(w - r, -h + r, 1.5 * math.pi, 2.0 * math.pi)
+    pts += [(w, h - c), (w - c, h)]
+    arc(-w + r, h - r, 0.5 * math.pi, math.pi)
+    return np.array(pts)
+
+
+# ---------------------------------------------------------------------------------------------------------- the case
+CASE = (0.42, 0.40, 0.14)                       # width, depth, height (its feet included)
+FRONT = -0.206                                  # the front panel's face (the case's sheet ends at -0.20)
+BACK = 0.20
+FEET = 0.008
+POWER = (-0.16, 0.068)                          # the power button's middle (x, z) on the front, a rounded square
+POWER_SIZE = 0.022
+POWER_TRAVEL = 0.004                            # how far it goes in on a key
+POWER_LIGHT = (-0.16, 0.104)
+VENTS = (-0.118, -0.022, 0.034, 0.108, 6)       # x0, x1, z0, z1, slots: the front grille's thin horizontal slots
+VENT_H = 0.0016                                 # a slot's height: thin, so a pencil draws it as one stroke from afar
+BAY = (0.118, 0.106, 0.146, 0.041)              # the blank 5.25-inch bay cover: x, z, width, height
+DRIVE = (0.118, 0.053, 0.102, 0.026)            # the 3.5-inch drive's bezel: x, z, width, height
+SLOT = (0.112, 0.0575, 0.094, 0.0045)           # its slot's mouth: x, z, width, height
+DRIVE_LIGHT = (0.079, 0.0455)
+EJECT = (0.155, 0.0455, 0.013, 0.0055)          # the eject button: x, z, width, height
+EJECT_OUT = 0.003                               # how far it pops out when a disk clicks home
+PHONE = (-0.12, 0.05)                           # the modem card's telephone socket on the back (x, z)
+DISK_HOME = SIZE[1] / 2 + 0.004              # a disk home: its middle this far in from the front's face
+DISK_CLICK = 0.008                              # the last of its way in, done in one step (the click)
+DISK_START = 0.038                              # how far its leading edge is in when the drive takes it (`insert`'s from)
+# ------------------------------------------------------------------------------------------------------- the monitor
+FOOT = (0.0, 0.015, 0.105, 0.025)               # the tilt-and-swivel foot: x, y, radius, height (on the case's top)
+PIVOT = (0.0, 0.015, CASE[2] + FOOT[3])         # the monitor turns about this point (tilt about X, swivel about Z)
+BEZEL = (0.36, 0.345, -0.175, CASE[2] + 0.03)   # width, height, the bezel's front y, its bottom z (at tilt 0)
+HOOD = (0.27, 0.25, 0.205)                      # the tube's housing at its back: width, height, its back y
+SCREEN = (0.272, 0.204)                         # the glass face seen from the front: width, height (4:3)
+SCREEN_Z = 0.352                                # its middle's height at tilt 0
+SCREEN_Y = -0.172                               # its middle's front (the glass's crown, 3 mm behind the bezel's face)
+SCREEN_R = 1.1                                  # the face's sphere: a gentle curve (13 mm deep at its corners)
+MON_LIGHT = (0.118, 0.187)                      # the monitor's power light and button on the chin (x, z)
+MON_BUTTON = (0.145, 0.187)
+# ------------------------------------------------------------------------------------------------------ the keyboard
+U = 0.01905                                     # a key's pitch
+KBD = (0.46, 0.19)                              # width, depth
+KBD_AT = (0.0, -0.36, 0.0)                      # its middle on the desk (x, y) and its yaw, by default
+SLOPE = 6.0                                     # degrees: the key field rises toward the back
+FLOOR0 = 0.019                                  # the key well's floor at the field's front edge (y = -KBD[1] / 2)
+CAP_H = 0.0085                                  # a cap's height over its skirt's bottom
+CAP_LIFT = 0.0035                               # its skirt's bottom over the well's floor
+TRAVEL = 0.0035                                 # a key's way down
+LIVE = ("up", "down", "left", "right", "ctrl_l", "mod_l", "alt_l", "space", "shift_l")
+DARK = {"esc", "tab", "caps", "shift_l", "shift_r", "ctrl_l", "mod_l", "alt_l", "alt_r", "mod_r", "menu", "ctrl_r",
+        "back", "enter", "up", "down", "left", "right", "ins", "home", "pgup", "del", "end", "pgdn", "prt", "scr",
+        "pause", "num", "kp_div", "kp_mul", "kp_sub", "kp_add", "kp_enter"}
+
+
+def _row(names_widths, x0, row):
+    out, x = [], x0
+    for nm, w in names_widths:
+        if nm is not None:
+            out.append((nm, x + 0.5 * w, row, w, 1.0))
+        x += w
+    return out
+
+
+def key_layout():
+    """[(name, column middle, row middle, width, height)] in key units: x from the field's left edge, row 0 the space
+    bar's (rows grow away from the typist; the function row is row 5.5). A 1994 layout: the main block, the six keys
+    and the arrows, the number pad."""
+    k = []
+    f = [("esc", 1)] + [(None, 1)] + [(f"f{i}", 1) for i in range(1, 5)] + [(None, 0.5)] + \
+        [(f"f{i}", 1) for i in range(5, 9)] + [(None, 0.5)] + [(f"f{i}", 1) for i in range(9, 13)]
+    k += _row(f, 0.0, 5.5)
+    k += _row([(f"n{i}", 1) for i in range(13)] + [("back", 2)], 0.0, 4)
+    k += _row([("tab", 1.5)] + [(f"q{i}", 1) for i in range(12)] + [("bslash", 1.5)], 0.0, 3)
+    k += _row([("caps", 1.75)] + [(f"a{i}", 1) for i in range(11)] + [("enter", 2.25)], 0.0, 2)
+    k += _row([("shift_l", 2.25)] + [(f"z{i}", 1) for i in range(10)] + [("shift_r", 2.75)], 0.0, 1)
+    k += _row([("ctrl_l", 1.25), ("mod_l", 1.25), ("alt_l", 1.25), ("space", 6.25), ("alt_r", 1.25), ("mod_r", 1.25),
+               ("menu", 1.25), ("ctrl_r", 1.25)], 0.0, 0)
+    n0 = 15.25
+    k += _row([("prt", 1), ("scr", 1), ("pause", 1)], n0, 5.5)
+    k += _row([("ins", 1), ("home", 1), ("pgup", 1)], n0, 4)
+    k += _row([("del", 1), ("end", 1), ("pgdn", 1)], n0, 3)
+    k += _row([(None, 1), ("up", 1)], n0, 1)
+    k += _row([("left", 1), ("down", 1), ("right", 1)], n0, 0)
+    p0 = 18.5
+    k += _row([("num", 1), ("kp_div", 1), ("kp_mul", 1), ("kp_sub", 1)], p0, 4)
+    k += _row([(f"kp{i}", 1) for i in (7, 8, 9)], p0, 3)
+    k += _row([(f"kp{i}", 1) for i in (4, 5, 6)], p0, 2)
+    k += _row([(f"kp{i}", 1) for i in (1, 2, 3)], p0, 1)
+    k += _row([("kp0", 2), ("kp_dot", 1)], p0, 0)
+    k.append(("kp_add", p0 + 3.5, 2.5, 1.0, 2.0))
+    k.append(("kp_enter", p0 + 3.5, 0.5, 1.0, 2.0))
+    return k
+
+
+FIELD_W = 22.5                                  # the field's width in keys
+FIELD_Y0 = -KBD[1] / 2 + 0.024                  # the space row's near edge, keyboard frame
+
+
+def key_frame():
+    """{name: (x, y, w, h)} metres in the keyboard's flat field: x across from the keyboard's middle, y along the slope
+    from the keyboard's middle (before the slope), w and h a cap's footprint pitch."""
+    out = {}
+    for nm, cx, r, w, h in key_layout():
+        out[nm] = ((cx - 0.5 * FIELD_W) * U, FIELD_Y0 + (r + 0.5) * U, w * U, h * U)
+    return out
+
+
+KEYS = key_frame()
+
+
+def key_tiles():
+    """{name: 0..3}: which of four materials a cap takes, by its row's and its place in the row's parity, so that no two
+    caps side by side or one behind the other share one: a line drawing outlines every cap (a material's edge is a line)
+    and a cut-out cuts each cap on its own."""
+    rows = {}
+    for nm, cx, r, w, h in key_layout():                # a tall cap belongs to its lower row
+        rows.setdefault(int(math.floor(r - 0.5 * (h - 1.0))), []).append((cx, nm))
+    out = {}
+    for r, caps in rows.items():
+        for i, (_, nm) in enumerate(sorted(caps)):
+            out[nm] = 2 * (r % 2) + i % 2
+    return out
+
+
+TILES = key_tiles()
+
+
+def floor_z(y):
+    """The key well's floor under a point y of the keyboard frame (its rise toward the back)."""
+    return FLOOR0 + (np.asarray(y, float) + KBD[1] / 2) * math.tan(math.radians(SLOPE))
+
+
+def key_rest(nm):
+    """(the cap's skirt middle, the key's up) in the keyboard frame: the cap stands on the sloping floor, square to it."""
+    x, y, _, _ = KEYS[nm]
+    a = math.radians(SLOPE)
+    up = np.array([0.0, -math.sin(a), math.cos(a)])
+    base = np.array([x, y, float(floor_z(y))]) + CAP_LIFT * up
+    return base, up
+
+
+def key_top(nm):
+    base, up = key_rest(nm)
+    return base + CAP_H * up, up
+
+
+# ----------------------------------------------------------------------------------------------------------- options
+DEFAULTS = {"on": True, "power": [], "press": [], "hold": {}, "drive": False, "insert": False, "tilt": 0.0,
+            "swivel": 0.0, "keyboard": list(KBD_AT), "step": 12.0, "step_from": 0.0}
+ROLES = {"case": "overlay:gold:0.14", "panel": "overlay:gold:0.08", "trim": "overlay:subtle:0.22",
+         "vent": "text:overlay:0.45", "slot": "text:overlay:0.3", "bezel": "overlay:gold:0.1",
+         "glass": "text:iris:0.25", "screen": "#20c84a", "keys": "overlay:gold:0.05", "keys_dark": "overlay:subtle:0.3",
+         "light": "foam:pine:0.3", "drive_light": "gold", "light_off": "overlay:text:0.35", "cable": "overlay:subtle:0.35",
+         "foot": "overlay:text:0.25", "disk": "iris", "disk_label": "surface", "disk_shutter": "muted:overlay:0.35",
+         "disk_ink": "text", "disk_hub": "overlay:text:0.35", "disk_media": "text:gold:0.3"}
+KEY_MATS = tuple(f"{desktop_computer_k}_{i}" for desktop_computer_k in ("keys", "keys_dark") for i in (1, 2, 3))   # the caps' other three materials
+MATS = tuple(ROLES) + KEY_MATS
+desktop_computer_MI = {desktop_computer_k: i for i, desktop_computer_k in enumerate(MATS)}
+DISK_ROLES = {"body": "disk", "label": "disk_label", "metal": "disk_shutter", "ink": "disk_ink", "hub": "disk_hub",
+              "media": "disk_media"}
+
+
+def _num(v, what, lo=-math.inf, hi=math.inf):
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not lo <= v <= hi:
+        raise ValueError(f"desktop_computer: {what} = {v!r}: a number from {lo:g} to {hi:g}")
+    return float(v)
+
+
+def _windows(v, what):
+    """True (always), False (never) or [[from, to], ...] clip seconds."""
+    if isinstance(v, bool):
+        return v
+    if not isinstance(v, (list, tuple)) or any(not isinstance(w, (list, tuple)) or len(w) != 2 for w in v):
+        raise ValueError(f"desktop_computer: {what} = {v!r}: true, false or [[from, to], ...]")
+    out = [(_num(a, what), _num(b, what)) for a, b in v]
+    if any(b <= a for a, b in out):
+        raise ValueError(f"desktop_computer: {what} = {v!r}: each window's `to` after its `from`")
+    return out
+
+
+def options(slots):
+    s = dict(slots or {})
+    bad = sorted(set(s) - set(DEFAULTS) - set(ROLES) - set(kit.PALETTES["rose-pine-dawn"]))
+    if bad:
+        raise ValueError(f"desktop_computer: unknown {bad}; known {sorted(set(DEFAULTS) | set(ROLES))}")
+    g = lambda k: s.get(k, DEFAULTS[k])
+    step = _num(g("step"), "step", 0.0, 240.0)
+    on = g("on")
+    if not isinstance(on, bool):
+        on = _num(on, "on")
+    power = g("power")
+    power = [power] if isinstance(power, (int, float)) and not isinstance(power, bool) else power
+    if not isinstance(power, (list, tuple)):
+        raise ValueError(f"desktop_computer: power = {power!r}: a clip second or a list of them")
+    press = g("press")
+    if not isinstance(press, (list, tuple)):
+        raise ValueError(f"desktop_computer: press = {press!r}: [[t, key], [t, key, hold], ...]")
+    taps = []
+    for p in press:
+        if not isinstance(p, (list, tuple)) or len(p) not in (2, 3) or p[1] not in LIVE:
+            raise ValueError(f"desktop_computer: press entry {p!r}: [t, key] or [t, key, hold seconds], key one of "
+                                f"{list(LIVE)}")
+        taps.append((_num(p[0], "press"), p[1], _num(p[2], "press hold", 0.0) if len(p) == 3 else 0.0))
+    hold = g("hold")
+    if not isinstance(hold, dict) or any(k not in LIVE for k in hold):
+        raise ValueError(f"desktop_computer: hold = {hold!r}: {{key = [[from, to], ...]}}, keys {list(LIVE)}")
+    hold = {k: _windows(v, f"hold.{k}") for k, v in hold.items()}
+    ins = g("insert")
+    if ins is not False:
+        if not isinstance(ins, (list, tuple)) or len(ins) != 2:
+            raise ValueError(f"desktop_computer: insert = {ins!r}: [from, home] clip seconds, or false")
+        ins = (_num(ins[0], "insert"), _num(ins[1], "insert"))
+        if ins[1] <= ins[0]:
+            raise ValueError(f"desktop_computer: insert = {list(ins)!r}: home after from")
+    kb = g("keyboard")
+    if not isinstance(kb, (list, tuple)) or len(kb) != 3:
+        raise ValueError(f"desktop_computer: keyboard = {kb!r}: [x, y, yaw degrees] of its middle on the desk")
+    return {"on": on, "power": [_num(t, "power") for t in power], "taps": taps, "hold": hold,
+            "drive": _windows(g("drive"), "drive"), "insert": ins, "tilt": _num(g("tilt"), "tilt", -15.0, 20.0),
+            "swivel": _num(g("swivel"), "swivel", -60.0, 60.0), "keyboard": [_num(v, "keyboard") for v in kb],
+            "step": step, "step_from": _num(g("step_from"), "step_from")}
+
+
+# ------------------------------------------------------------------------------------------------------------ motion
+def snap(O, t):
+    """The start of the step that holds clip second t (t itself without steps). A time written as its frame's second
+    truncated to four decimals (frame 905: 15.0833) is a little under its step's start: it counts as on it."""
+    if O["step"] <= 0.0:
+        return float(t)
+    return O["step_from"] + math.floor((float(t) - O["step_from"]) * O["step"] + 2e-3) / O["step"]
+
+
+def _one(O):
+    return 1.0 / O["step"] if O["step"] > 0.0 else 1.0 / 12.0
+
+
+def _inside(O, windows, times):
+    """Whether each time lies inside one of the windows, their ends moved to the starts of the steps that hold them and
+    each at least a step long (so a tap shorter than a step still shows for one)."""
+    t = np.asarray(times, float)
+    if windows is True:
+        return np.ones(len(t), bool)
+    m = np.zeros(len(t), bool)
+    for a, b in windows or ():
+        a0 = snap(O, a)
+        b0 = max(snap(O, b), a0 + _one(O))
+        m |= (t >= a0 - 1e-6) & (t < b0 - 1e-6)
+    return m
+
+
+def down(O, key, times):
+    """1.0 where `key` is down at each time (a tap: the step that holds it, or its hold), else 0.0."""
+    w = [(t, t + h) for t, k, h in O["taps"] if k == key] + list(O["hold"].get(key) or [])
+    return _inside(O, w, times).astype(float)
+
+
+def power_in(O, times):
+    return _inside(O, [(t, t) for t in O["power"]], times).astype(float)
+
+
+def screen_on(O, times):
+    t = np.asarray(times, float)
+    if isinstance(O["on"], bool):
+        return np.full(len(t), float(O["on"]))
+    return (t >= snap(O, O["on"]) - 1e-6).astype(float)
+
+
+def drive_lit(O, times):
+    return _inside(O, O["drive"], times).astype(float)
+
+
+def disk_in(O, times):
+    """How far the disk's middle is inside the front's face (metres; its leading edge DISK_START in at `insert`'s from,
+    DISK_HOME at home), and whether it is there: it slides in at an even speed, held on steps, and the last DISK_CLICK
+    goes in the step that holds `home`."""
+    t = np.asarray(times, float)
+    if O["insert"] is False:
+        return np.zeros(len(t)), np.zeros(len(t), bool)
+    a, b = snap(O, O["insert"][0]), snap(O, O["insert"][1])
+    d0 = DISK_START - SIZE[1] / 2
+    u = np.clip((t - a) / max(b - a, 1e-9), 0.0, 1.0)
+    d = d0 + u * (DISK_HOME - DISK_CLICK - d0)
+    d = np.where(t >= b - 1e-6, DISK_HOME, d)
+    return d, t >= a - 1e-6
+
+
+def eject_out(O, times):
+    t = np.asarray(times, float)
+    if O["insert"] is False:
+        return np.zeros(len(t))
+    return (t >= snap(O, O["insert"][1]) - 1e-6).astype(float)
+
+
+# ------------------------------------------------------------------------------------------------------------- frames
+def _rz(deg):
+    c, s = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+    return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+
+
+def _rx(deg):
+    c, s = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+    return np.array([[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]])
+
+
+def monitor_xf(O):
+    """(R, t): the monitor's frame (built upright, facing -Y) into the prop's: tilted about X by `tilt` (its face up for
+    a positive tilt) and swivelled about Z by `swivel`, both about PIVOT."""
+    R = _rz(O["swivel"]) @ _rx(-O["tilt"])
+    p = np.array(PIVOT)
+    return R, p - R @ p
+
+
+def keyboard_xf(O):
+    x, y, yaw = O["keyboard"]
+    return _rz(yaw), np.array([x, y, 0.0])
+
+
+def _apply(xf, p):
+    R, t = xf
+    return R @ np.asarray(p, float) + t
+
+
+def screen_frame(O):
+    """The screen's middle (on the glass's crown), its outward normal and its up, in the prop's frame."""
+    R, t = monitor_xf(O)
+    return R @ np.array([0.0, SCREEN_Y, SCREEN_Z]) + t, R @ np.array([0.0, -1.0, 0.0]), R @ np.array([0.0, 0.0, 1.0])
+
+
+def material_roles(roles):
+    """{material: colour} of every material: the caps' extra materials take their role's colour."""
+    return {k: roles[k.rsplit("_", 1)[0]] if k in KEY_MATS else roles[k] for k in MATS}
+
+
+def objects(name):
+    out = {"case": f"{name}_case", "monitor": f"{name}_monitor", "screen": f"{name}_screen", "glass": f"{name}_glass",
+           "keyboard": f"{name}_keyboard", "keys": f"{name}_keys", "cable": f"{name}_cable",
+           "power": f"{name}_power", "eject": f"{name}_eject", "disk": f"{name}_disk"}
+    for k in ("power", "drive", "monitor"):
+        out[f"{k}_light"], out[f"{k}_light_off"] = f"{name}_{k}_light", f"{name}_{k}_light_off"
+    for k in LIVE:
+        out[f"key_{k}"] = f"{name}_key_{k}"
+    return out
+
+
+def anchors(O):
+    """{name: (point, dir)} in the prop's frame."""
+    kb = keyboard_xf(O)
+    out = {"power": ([POWER[0], FRONT - 0.003, POWER[1]], [0.0, -1.0, 0.0]),
+           "power_light": ([POWER_LIGHT[0], FRONT, POWER_LIGHT[1]], [0.0, -1.0, 0.0]),
+           "slot": ([SLOT[0], FRONT, SLOT[1]], [0.0, 1.0, 0.0]),
+           "slot_home": ([SLOT[0], FRONT + DISK_HOME, SLOT[1]], [0.0, 1.0, 0.0]),
+           "drive_light": ([DRIVE_LIGHT[0], FRONT, DRIVE_LIGHT[1]], [0.0, -1.0, 0.0]),
+           "eject": ([EJECT[0], FRONT - 0.002, EJECT[1]], [0.0, -1.0, 0.0]),
+           "phone": ([PHONE[0], BACK + 0.008, PHONE[1]], [0.0, 1.0, 0.0])}
+    c, n, _ = screen_frame(O)
+    out["screen"] = (c, n)
+    R, t = monitor_xf(O)
+    out["monitor_light"] = (R @ np.array([MON_LIGHT[0], BEZEL[2], MON_LIGHT[1]]) + t, R @ np.array([0.0, -1.0, 0.0]))
+    for k in LIVE:
+        p, up = key_top(k)
+        out[f"key_{k}"] = (_apply(kb, p), kb[0] @ up)
+    return {k: ([round(float(x), 5) for x in p], [round(float(x), 5) for x in d]) for k, (p, d) in out.items()}
+
+
+def card(name, O, roles):
+    A = anchors(O)
+    c, n, up = screen_frame(O)
+    kb = keyboard_xf(O)
+    corners = [_apply(kb, [sx * KBD[0] / 2, sy * KBD[1] / 2, 0.0]) for sx in (-1, 1) for sy in (-1, 1)]
+    lo = np.minimum.reduce([np.array([-CASE[0] / 2, FRONT - 0.005, 0.0])] + corners)
+    hi = np.maximum.reduce([np.array([CASE[0] / 2, BACK + 0.012, BEZEL[3] + BEZEL[1] + 0.01])] + corners)
+    lo, hi = [round(float(v), 5) for v in lo], [round(float(v), 5) for v in hi]
+    looks = ["screen", "slot", "power", "key_space", "key_up"]
+    return {"size": [round(b - a, 5) for a, b in zip(lo, hi)], "origin": "keep", "front": "-Y", "blocks": False,
+            "bounds": {"min": lo, "max": hi}, "layers": [], "colliders": [], "slots": dict(roles),
+            "use": {"anchor": [{"name": k, "point": p, "dir": d} for k, (p, d) in A.items()],
+                    "look": [{"name": k, "point": A[k][0]} for k in looks],
+                    "surface": [{"name": "screen", "center": [round(float(v), 5) for v in c],
+                                 "normal": [round(float(v), 5) for v in n], "up": [round(float(v), 5) for v in up],
+                                 "size": list(SCREEN)}],
+                    "rest": [{"name": "desk", "type": "plane", "center": [0.0, 0.0, 0.0], "size": [0.5, 0.75]}]},
+            "computer": {"objects": objects(name), "live": list(LIVE), "on": O["on"], "insert": O["insert"]}}
+
+
+def _plate(outline, thick, z, mat, r=0.0001):
+    """A thin plate of `outline` from z to z + thick (its rim rolled by r)."""
+    return geo.rounded_panel(outline, thick, r_edge=r, r_back=min(r, 0.5 * thick), n=1, mat=mat).moved((0.0, 0.0, z))
+
+
+def _flip(m):
+    """The mesh turned over onto the disk's underside (about Y: x and z change sign)."""
+    return m.rot(ry=180.0)
+
+
+def body(mi):
+    """The shell (its cut corner, rolled rims), the media under the shutter's window, the hub underneath, the two
+    corner windows on both faces."""
+    w, L, th = SIZE
+    out = [geo.rounded_panel(outline(), th, r_edge=0.0006, r_back=0.0006, n=2, mat=mi["body"]).moved((0, 0, -th / 2))]
+    win = geo.rrect(WINDOW[0], WINDOW[1], 0.0015, 3)
+    for side in (1.0, -1.0):
+        m = _plate(win + [MEDIA_X * side, WINDOW_Y], 0.00006, th / 2 - 0.00002, mi["media"])
+        out.append(m if side > 0 else _flip(m))
+        for x, y in CORNER_HOLES:
+            m = _plate(geo.rrect(0.004, 0.004, 0.0006, 2) + [x * side, y], 0.00006, th / 2 - 0.00002, mi["hub"])
+            out.append(m if side > 0 else _flip(m))
+    hx, hy, hr = HUB
+    hub = geo.rounded_panel(geo.ellipse(hr, hr, 32), 0.0004, r_edge=0.0002, n=2, mat=mi["hub"])
+    out.append(_flip(hub.moved((-hx, hy, th / 2 - 0.0001))))
+    return geo.merge(out)
+
+
+def shutter(mi):
+    """The metal shutter at rest (shut): two plates over the faces with the head's window through each, joined over
+    the leading edge. It slides toward -x by F.SHUTTER_OPEN to open."""
+    w, L, th = SIZE
+    sx, sw, sl = SHUTTER
+    outer = geo.rrect(sw, sl, 0.001, 3) + [sx, L / 2 - sl / 2]
+    inner = geo.rrect(WINDOW[0], WINDOW[1], 0.0015, 3) + [sx, WINDOW_Y]
+    plate = geo.rounded_frame(outer, inner, 0.0003, r_out=0.0001, r_in=0.0001, n=1, mat=mi["metal"])
+    edge = geo.rounded_box((sw, 0.0004, th + 0.0006), (sx, L / 2 + 0.0002, 0.0), r=0.00015, mat=mi["metal"])
+    top = plate.moved((0.0, 0.0, th / 2))
+    bottom = plate.rot(ry=180.0).moved((2.0 * sx, 0.0, -th / 2))
+    return geo.merge([top, bottom, edge])
+
+
+def label(mi, doodle=True):
+    """The label on the top face's trailing half, and the doodle drawn on it in pen."""
+    w, L, th = SIZE
+    lx, ly, lw, ll = LABEL
+    out = [_plate(geo.rrect(lw, ll, 0.002, 3) + [lx, ly], 0.00012, th / 2 - 0.00002, mi["label"], r=0.00005)]
+    if doodle:
+        z = th / 2 + 0.0001 + 0.00002
+        for pts, closed in floppy_disk_doodle():
+            P = np.column_stack([pts[:, 0] + lx, pts[:, 1] + ly, np.full(len(pts), z)])
+            out.append(geo.ribbon(P, PEN, (0.0, 0.0, 1.0), thick=0.00004, mat=mi["ink"], closed=closed))
+    return geo.merge(out)
+
+
+def whole(mi, doodle=True, open_by=0.0):
+    """The disk in one mesh (the row in the box, the drive's), its shutter slid `open_by` (0 .. 1)."""
+    return geo.merge([body(mi), shutter(mi).moved((-SHUTTER_OPEN * open_by, 0.0, 0.0)), label(mi, doodle)])
+
+
+MI = desktop_computer_MI
+DISK_MI = {k: MI[v] for k, v in DISK_ROLES.items()}
+
+
+def _front(outline, thick, y, xz, mat, r=0.002, back=0.0, dome=0.0):
+    """A rounded plate of `outline` (x, z) standing on the front: its back at y, its face `thick` toward -Y."""
+    m = geo.rounded_panel(outline, thick, r_edge=min(r, 0.45 * thick), r_back=back, n=2, dome=dome, mat=mat)
+    return m.rot(rx=90.0).moved((xz[0], y, xz[1]))
+
+
+def bowed(P, top=0.0, side=0.0):
+    """A closed outline (x, z) whose top edge is crowned up by `top` at its middle and whose sides bow out by `side`
+    (sheet metal and moulded plastic are never dead flat), its corners where they were."""
+    P = np.array(P, float)
+    lo, hi = P.min(0), P.max(0)
+    c, half = 0.5 * (lo + hi), 0.5 * (hi - lo)
+    u, v = (P[:, 0] - c[0]) / half[0], (P[:, 1] - c[1]) / half[1]
+    P[:, 1] += top * np.clip(v, 0.0, 1.0) * (1.0 - u * u)
+    P[:, 0] += side * u * (1.0 - v * v)
+    return P
+
+
+def _xf(m, xf):
+    return m.apply(xf[0], xf[1])
+
+
+# ------------------------------------------------------------------------------------------------------------ the case
+def case():
+    """The cover (a long rounded slab), the front panel with its vents, the bay cover, the drive's bezel and slot, the
+    lights' bezels, the back's card bracket and telephone socket, four feet."""
+    w, d, h = CASE
+    out = []
+    body_h = h - FEET
+    mid = (0.0, FEET + body_h / 2)
+    out.append(_front(bowed(geo.rrect(w, body_h, 0.009, 4), 0.0035, 0.0015), d - 0.002, BACK, mid, MI["case"], r=0.006,
+                      back=0.004))
+    fy = FRONT + 0.006                                                    # the front panel's back
+    out.append(_front(bowed(geo.rrect(w - 0.002, body_h - 0.002, 0.008, 4), 0.003, 0.0012), 0.006, fy + 0.0005, mid,
+                      MI["panel"], r=0.003, dome=0.0015))
+    x0, x1, z0, z1, n = VENTS
+    for k in range(n):                                                      # the grille: slots pressed into the panel
+        z = z0 + (z1 - z0) * (k + 0.5) / n
+        out.append(_front(geo.stadium(x1 - x0, VENT_H, 3), 0.0016, FRONT + 0.0008, ((x0 + x1) / 2, z), MI["vent"],
+                          r=0.0006))
+    bx, bz, bw, bh = BAY
+    out.append(_front(geo.rrect(bw, bh, 0.003, 3), 0.002, FRONT + 0.0008, (bx, bz), MI["trim"], r=0.001, dome=0.0006))
+    dx, dz, dw, dh = DRIVE
+    out.append(_front(geo.rrect(dw, dh, 0.003, 3), 0.002, FRONT + 0.0008, (dx, dz), MI["trim"], r=0.001))
+    sx, sz, sw, sh = SLOT
+    out.append(_front(geo.stadium(sw, sh, 3), 0.0015, FRONT - 0.0004, (sx, sz), MI["slot"], r=0.0004))
+    for (lx, lz) in (POWER_LIGHT, DRIVE_LIGHT):
+        out.append(_front(geo.rrect(0.009, 0.0055, 0.0015, 2), 0.0012, FRONT + 0.0004, (lx, lz), MI["trim"],
+                          r=0.0004))
+    px, pz = POWER                                                        # the power button's surround
+    out.append(_front(geo.rrect(POWER_SIZE + 0.006, POWER_SIZE + 0.006, 0.005, 3), 0.0012, FRONT + 0.0004,
+                      (px, pz), MI["trim"], r=0.0004))
+    ex, ez, ew, eh = EJECT
+    out.append(_front(geo.rrect(ew + 0.003, eh + 0.003, 0.002, 2), 0.0008, FRONT + 0.0003, (ex, ez), MI["slot"],
+                      r=0.0003))
+    back = geo.rounded_panel(geo.rrect(0.022, 0.1, 0.002, 2), 0.002, r_edge=0.0008, n=2, mat=MI["trim"])
+    qx, qz = PHONE
+    out.append(back.rot(rx=-90.0).moved((qx, BACK - 0.0005, 0.065)))         # the modem card's bracket
+    sock = geo.rounded_frame(geo.rrect(0.014, 0.012, 0.0015, 2), geo.rrect(0.0095, 0.007, 0.001, 2), 0.006, r_out=0.0008,
+                           r_in=0.0005, n=2, floor=0.005, mat=MI["slot"])
+    out.append(sock.rot(rx=-90.0).moved((qx, BACK + 0.001, qz)))
+    inlet = geo.rounded_frame(geo.rrect(0.03, 0.022, 0.003, 2), geo.rrect(0.022, 0.014, 0.002, 2), 0.004, r_out=0.001,
+                            r_in=0.0008, n=2, floor=0.003, mat=MI["slot"])
+    out.append(inlet.rot(rx=-90.0).moved((0.15, BACK, 0.08)))
+    for k in range(5):                                                      # the fan's grille at the back
+        out.append(geo.rounded_panel(geo.stadium(0.07, 0.003, 3), 0.001, r_edge=0.0004, n=1, mat=MI["vent"])
+                   .rot(rx=-90.0).moved((0.07, BACK + 0.0003, 0.04 + 0.012 * k)))
+    for sx_ in (-1.0, 1.0):
+        for sy_ in (-1.0, 1.0):
+            prof = [(0.0, 0.0), (0.009, 0.0), (0.0105, 0.0015), (0.0105, FEET + 0.002), (0.0, FEET + 0.002)]
+            out.append(geo.lathe(prof, seg=16, mat=MI["foot"]).moved((sx_ * (w / 2 - 0.04), sy_ * (d / 2 - 0.04), 0.0)))
+    return geo.merge(out)
+
+
+def power_button():
+    """The power button about the middle of its face's back (it moves along +y to go in)."""
+    return _front(geo.rrect(POWER_SIZE, POWER_SIZE, 0.004, 3), 0.004, 0.0, (0.0, 0.0), MI["trim"], r=0.0015,
+                  dome=0.0008)
+
+
+def eject_button():
+    ex, ez, ew, eh = EJECT
+    return _front(geo.stadium(ew, eh, 3), 0.0025, 0.0, (0.0, 0.0), MI["trim"], r=0.0008)
+
+
+def light(w, h, role):
+    return _front(geo.rrect(w, h, min(w, h) * 0.45, 2), 0.0012, 0.0, (0.0, 0.0), MI[role], r=0.0004, dome=0.0003)
+
+
+# --------------------------------------------------------------------------------------------------------- the monitor
+def _ring(w, h, r, y, zc, n=4):
+    """A rounded-rectangle section at y round (0, zc), counter-clockwise seen from +y, as points (m, 3)."""
+    P = geo.rrect(w, h, r, n)
+    return np.column_stack([-P[:, 0], np.full(len(P), y), P[:, 1] + zc])
+
+
+def monitor(O):
+    """The bezel (a moulded frame with a rolled lip round the glass), the tube's housing tapering back, vents on its top,
+    the chin's button, the swivel neck and the foot, in the prop's frame (tilted and swivelled)."""
+    bw, bh, by, bz = BEZEL
+    zc = bz + bh / 2
+    out = []
+    inner = geo.rrect(SCREEN[0] + 0.012, SCREEN[1] + 0.012, 0.014, 5) + [0.0, SCREEN_Z - zc]
+    frame = geo.rounded_frame(geo.rrect(bw, bh, 0.022, 5), inner, 0.032, r_out=0.008, r_in=0.005, n=3, mat=MI["bezel"],
+                            draft=0.004)
+    out.append(frame.rot(rx=90.0).moved((0.0, by + 0.032, zc)))
+    hw, hh, hy = HOOD                                                     # the housing: sections skinned back
+    ys = np.array([by + 0.03, by + 0.08, by + 0.16, by + 0.25, hy - 0.035, hy - 0.008, hy])
+    u = (ys - ys[0]) / (ys[-1] - ys[0])
+    ww = bw - 0.012 - (bw - 0.012 - hw) * u ** 1.6
+    hh_ = bh - 0.012 - (bh - 0.012 - hh) * u ** 1.6
+    zz = zc - 0.012 * u
+    ww[-2:] -= [0.012, 0.04]
+    hh_[-2:] -= [0.012, 0.04]
+    rings = np.stack([_ring(a, b, 0.03 + 0.02 * t, y, z) for a, b, t, y, z in zip(ww, hh_, u, ys, zz)])
+    out.append(geo.cage(rings, closed=True, caps=(None, "fan"), cap_axes=(None, (0, 1, 0)), mat=MI["case"]))
+    for k in range(6):                                                      # vents across the housing's top
+        y = by + 0.17 + 0.022 * k
+        t = (y - ys[0]) / (ys[-1] - ys[0])
+        top = float(np.interp(y, ys, zz + hh_ / 2))
+        wv = float(np.interp(y, ys, ww)) * 0.55
+        out.append(geo.rounded_panel(geo.stadium(wv, 0.0025, 3), 0.0012, r_edge=0.0005, n=1, mat=MI["vent"])
+                   .moved((0.0, y, top - 0.0008 - 0.002 * t)))
+    mx, mz = MON_BUTTON
+    out.append(_front(geo.rrect(0.012, 0.007, 0.0025, 2), 0.002, by, (mx, mz), MI["trim"], r=0.0007))
+    lx, lz = MON_LIGHT
+    out.append(_front(geo.rrect(0.008, 0.005, 0.0018, 2), 0.0008, by + 0.0002, (lx, lz), MI["trim"], r=0.0003))
+    px, py, pz = PIVOT                                                    # the swivel neck under the housing
+    neck = geo.lathe([(0.0, pz - 0.012), (0.05, pz - 0.012), (0.056, pz - 0.006), (0.045, bz + 0.008), (0.0, bz + 0.008)],
+                   seg=40, mat=MI["bezel"])
+    out.append(neck.moved((px, py, 0.0)))
+    return geo.merge([_xf(geo.merge(out), monitor_xf(O)), foot()])
+
+
+def foot():
+    """The foot's dish on the case's top (it does not tilt; it swivels round but is round)."""
+    fx, fy, fr, fh = FOOT
+    z0 = CASE[2]
+    prof = [(0.0, z0), (fr - 0.004, z0), (fr, z0 + 0.004), (fr - 0.006, z0 + fh - 0.006), (fr - 0.018, z0 + fh),
+            (0.0, z0 + fh)]
+    return geo.lathe(prof, seg=56, mat=MI["bezel"]).moved((fx, fy, 0.0))
+
+
+def screen(O, role):
+    """The glass face: a patch of a sphere of C.SCREEN_R, its crown at the screen's middle, 6 mm bigger all round than
+    what shows (its edges under the bezel's lip), in the prop's frame. One-sided, facing out."""
+    gw, gh = SCREEN[0] + 0.012, SCREEN[1] + 0.012
+    nu, nv = 24, 18
+    x = np.linspace(-gw / 2, gw / 2, nu + 1)
+    z = np.linspace(-gh / 2, gh / 2, nv + 1)
+    X, Z = np.meshgrid(x, z, indexing="ij")
+    R = SCREEN_R
+    Y = SCREEN_Y + (R - np.sqrt(R * R - X * X - Z * Z))
+    V = np.column_stack([X.ravel(), Y.ravel(), Z.ravel() + SCREEN_Z])
+    idx = np.arange((nu + 1) * (nv + 1)).reshape(nu + 1, nv + 1)
+    Q = np.stack([idx[:-1, :-1], idx[:-1, 1:], idx[1:, 1:], idx[1:, :-1]], -1).reshape(-1, 4)
+    m = geo.Mesh(V, Q, mat=MI[role])
+    nq, _ = m.face_vectors()
+    if nq[0][1] > 0:
+        m = m.flip()
+    UV = np.column_stack([(X.ravel() + gw / 2) / gw, (Z.ravel() + gh / 2) / gh])
+    m.UV = UV
+    return _xf(m, monitor_xf(O))
+
+
+# -------------------------------------------------------------------------------------------------------- the keyboard
+def keyboard_body():
+    """The keyboard's case: a side profile (thin at the front, rising to the back, the front and back edges rolled)
+    pulled across with rounded ends; the key field's floor is its top. Three status lights over the number pad
+    (unlit: the props draw none lit)."""
+    w, d = KBD
+    y0, y1 = -d / 2, d / 2
+    f = lambda y: float(floor_z(y))
+    bottom = [(y0, 0.004), (y1, 0.004)]
+    top = [(y0, 0.010), (y0 + 0.003, 0.016), (y0 + 0.010, f(y0 + 0.010)), (FIELD_Y0, f(FIELD_Y0)),
+           (y1 - 0.010, f(y1 - 0.010)), (y1 - 0.002, f(y1 - 0.002) - 0.006), (y1, f(y1) - 0.014)]
+    out = [geo.extrude_profile(bottom, top, -w / 2, w / 2, r0=0.008, r1=0.008, k0=3, k1=3, flush=(False, False),
+                             mat=MI["case"], taper=0.004)]
+    for sx in (-1.0, 1.0):                                                  # its feet: two rubber pads
+        for sy in (-1.0, 1.0):
+            out.append(geo.rounded_panel(geo.ellipse(0.009, 0.006, 16), 0.0045, r_edge=0.001, n=2, mat=MI["foot"])
+                       .moved((sx * (w / 2 - 0.04), sy * (d / 2 - 0.025), 0.0)))
+    lx = (18.5 + 2.0 - 0.5 * FIELD_W) * U
+    ly = KEYS["kp_sub"][1] + 0.034
+    for k in (-1, 0, 1):
+        x = lx + k * 0.014
+        out.append(geo.rounded_panel(geo.rrect(0.004, 0.0025, 0.0009, 2), 0.0006, r_edge=0.0002, n=1, mat=MI["light_off"])
+                   .rot(rx=SLOPE).moved((x, ly, f(ly) + 0.0001)))
+    return geo.merge(out)
+
+
+def cap(w, h, role):
+    """One key cap about the middle of its skirt's bottom, z up its key: a skin of rounded squares narrowing to a
+    slightly dished top (a sculpted 1994 cap), w x h its pitch footprint in metres."""
+    bw, bh = w - 0.0012, h - 0.0012
+    tw, th = bw - 0.0052, bh - 0.0052
+    secs = []
+    for z, a, b, p in ((0.0, bw, bh, 9.0), (0.55 * CAP_H, bw - 0.0022, bh - 0.0022, 8.0),
+                       (CAP_H - 0.0007, tw, th, 7.0), (CAP_H, tw - 0.0012, th - 0.0012, 6.0)):
+        P = geo.superellipse(a, b, p, 40)
+        secs.append(np.column_stack([P, np.full(len(P), z)]))
+    m = geo.skin(np.stack(secs), caps=(True, True), mat=MI[role])
+    if m.volume() < 0:
+        m = m.flip()
+    return m
+
+
+def key_mesh(nm):
+    """The cap of key `nm` about its own rest point (C.key_rest), turned square to the sloping field."""
+    x, y, w, h = KEYS[nm]
+    role, tile = "keys_dark" if nm in DARK else "keys", TILES[nm]
+    return cap(w, h, f"{role}_{tile}" if tile else role).rot(rx=SLOPE)
+
+
+def desktop_computer_keys(O, live=False):
+    """Every cap but the live ones (merged, in the prop's frame), or {name: (mesh about its rest point, rest point,
+    the key's up)} for the live keys (in the prop's frame: the keyboard's yaw applied)."""
+    xf = keyboard_xf(O)
+    R = np.asarray(xf[0])
+    if live:
+        out = {}
+        for nm in LIVE:
+            base, up = key_rest(nm)
+            out[nm] = (_xf(key_mesh(nm), (R, np.zeros(3))), R @ base + xf[1], R @ up)
+        return out
+    caps = []
+    for nm in KEYS:
+        if nm in LIVE:
+            continue
+        base, _ = key_rest(nm)
+        caps.append(key_mesh(nm).moved(tuple(base)))
+    return _xf(geo.merge(caps), xf)
+
+
+def keyboard(O):
+    return _xf(keyboard_body(), keyboard_xf(O))
+
+
+def cable(O):
+    """The keyboard's coiled cable: out of the keyboard's back edge, coiled for its first half across the desk, then
+    plain along the case's left side to the back."""
+    kb = keyboard_xf(O)
+    d = KBD[1]
+    start = _apply(kb, [-0.12, d / 2 + 0.002, 0.012])
+    mid = _apply(kb, [-0.14, d / 2 + 0.03, 0.006])
+    w, cd, _ = CASE
+    ctrl = np.array([start, mid, [-w / 2 - 0.008, FRONT - 0.03, 0.006], [-w / 2 - 0.016, FRONT + 0.06, 0.006],
+                     [-w / 2 - 0.016, 0.1, 0.006], [-w / 2 - 0.012, BACK + 0.012, 0.01], [-0.17, BACK + 0.01, 0.03],
+                     [-0.17, BACK - 0.002, 0.03]])
+    s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(ctrl, axis=0), axis=1))])
+    n = 360
+    ss = np.linspace(0.0, s[-1], n)
+    base = geo.pchip(s, ctrl, ss)
+    T = np.gradient(base, axis=0)
+    T /= np.linalg.norm(T, axis=1, keepdims=True)
+    side = np.cross([0.0, 0.0, 1.0], T)
+    side /= np.maximum(np.linalg.norm(side, axis=1, keepdims=True), 1e-9)
+    upv = np.cross(T, side)
+    coil_end = 0.55 * s[-1]
+    rc = 0.0042 * np.clip((coil_end - ss) / 0.01, 0.0, 1.0) * np.clip(ss / 0.01, 0.0, 1.0)
+    turns = ss / 0.0032                                                     # a turn every 3.2 mm of the coiled run
+    a = 2.0 * math.pi * turns
+    P = base + rc[:, None] * (np.cos(a)[:, None] * side + np.sin(a)[:, None] * upv)
+    P[:, 2] = np.maximum(P[:, 2], 0.0018 + 0.0)
+    return geo.tube(P, 0.0016, sides=8, mat=MI["cable"])
+
+
+def drive_disk():
+    """The disk the drive takes (`insert`), about its middle, in the prop's axes (its shutter's edge toward +Y)."""
+    return whole(DISK_MI, doodle=True)
+
+
+def materials(name, roles, slots, what):
+    out = []
+    for k in roles:
+        col = kit.rgb(roles[k], slots, f"{what}: {k}")
+        out.append(kit.materials.parent_cutout_mats.paper(f"{name}_{k}", col, tuple(min(1.0, 1.1 * v + 0.03) for v in col)))
+    return out
+
+
+def toggle(obj_on, obj_off, keys, on):
+    """Two objects that take turns by `on` (1: the first shows), held on the keys' frames."""
+    kit.set_fcurve(obj_on, "hide_render", 0, keys, 1.0 - on, interp="CONSTANT")
+    kit.set_fcurve(obj_off, "hide_render", 0, keys, on, interp="CONSTANT")
+
+
+def desktop_computer(name, root, slots=None):
+    slots = dict(slots or {})
+    O = options(slots)
+    roles = kit.roles(slots, ROLES, "desktop_computer")
+    clock = kit.clock
+    f0, fps = clock.frame0, clock.fps
+    mats = materials(name, material_roles(roles), slots, "desktop_computer")
+
+    def obj(nm, mesh, loc=(0.0, 0.0, 0.0)):
+        o = kit.mesh_object(f"{name}_{nm}", mesh, root, lambda i: mats[i], loc=tuple(float(v) for v in loc))
+        o.rotation_mode = "XYZ"
+        return o
+
+    keys, times, interp = kit.key_times(clock.start, clock.end, f0, fps, O["step"], O["step_from"])
+    times = np.asarray(times)
+    obj("case", case())
+    obj("monitor", monitor(O))
+    on = screen_on(O, times)
+    toggle(obj("screen", screen(O, "screen")), obj("glass", screen(O, "glass")), keys, on)
+    obj("keyboard", keyboard(O))
+    obj("keys", desktop_computer_keys(O))
+    obj("cable", cable(O))
+    for nm, (mesh, rest, up) in desktop_computer_keys(O, live=True).items():
+        o = obj(f"key_{nm}", mesh, loc=rest)
+        d = down(O, nm, times)
+        if d.any():
+            for i in range(3):
+                kit.set_fcurve(o, "location", i, keys, rest[i] - TRAVEL * d * up[i], interp="CONSTANT")
+    px, pz = POWER
+    o = obj("power", power_button(), loc=(px, FRONT - 0.0004, pz))
+    if O["power"]:
+        kit.set_fcurve(o, "location", 1, keys, FRONT - 0.0004 + POWER_TRAVEL * power_in(O, times), interp="CONSTANT")
+    ex, ez, _, _ = EJECT
+    o = obj("eject", eject_button(), loc=(ex, FRONT, ez))
+    if O["insert"] is not False:
+        kit.set_fcurve(o, "location", 1, keys, FRONT - EJECT_OUT * eject_out(O, times), interp="CONSTANT")
+        depth, there = disk_in(O, times)
+        sx, sz = SLOT[0], SLOT[1]
+        o = obj("disk", drive_disk(), loc=(sx, FRONT + DISK_HOME, sz))
+        kit.set_fcurve(o, "location", 1, keys, FRONT + depth, interp="CONSTANT")
+        kit.set_fcurve(o, "hide_render", 0, keys, 1.0 - there, interp="CONSTANT")
+    R, t = monitor_xf(O)
+    lights = {"power": ((POWER_LIGHT[0], FRONT - 0.0002, POWER_LIGHT[1]), (0.0055, 0.003), "light", on),
+              "drive": ((DRIVE_LIGHT[0], FRONT - 0.0002, DRIVE_LIGHT[1]), (0.0055, 0.003), "drive_light",
+                        drive_lit(O, times)),
+              "monitor": (tuple(R @ np.array([MON_LIGHT[0], BEZEL[2] - 0.0006, MON_LIGHT[1]]) + t),
+                          (0.005, 0.0028), "light", on)}
+    for k, (loc, (w, h), role, lit) in lights.items():
+        lit_o = obj(f"{k}_light", light(w, h, role), loc=loc)
+        off_o = obj(f"{k}_light_off", light(w, h, "light_off"), loc=(loc[0], loc[1] + 0.0002, loc[2]))
+        if k == "monitor":
+            lit_o.rotation_euler = off_o.rotation_euler = (-np.radians(O["tilt"]), 0.0, np.radians(O["swivel"]))
+        toggle(lit_o, off_o, keys, lit)
+    return card(name, O, roles)
+
+
+kit.card(desktop_computer(kit.name, kit.root, slots))

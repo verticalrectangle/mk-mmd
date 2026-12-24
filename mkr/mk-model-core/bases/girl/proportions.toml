@@ -1,0 +1,141 @@
+# proportions.toml - the girl base's proportions: every size of the body, the head outline and the face layout (the head
+# part's [proportions.face]), and the guide heights of the hair and the outfit. Every key is read by a part: the build
+# warns about keys no part reads.
+#
+# Where the numbers come from: they were made for Rin (the rin example builds on this base) from Miy's Reisen model, by
+# measuring it, never by copying its mesh: every number is Reisen's measured number (tools/measure.py on her rest pose)
+# scaled, S_BODY = 0.95 below the head pivot and S_HEAD = 0.985 for the head (about the pivot). The comments below still
+# speak of Rin and Reisen; keep this note when the base is shared.
+#
+# Everything lives under [proportions.*] so it cannot collide with the part files' own tables. Model space: metres, Z up,
+# the character faces -Y, feet on z = 0, centred on x = 0, her LEFT is +X.  Only the left (.L) side is listed; .R is the
+# x-mirror.
+#
+# HEIGHT: crown (hair top, ears excluded) 1.427 m = 95.5 % of Reisen's 1.494 m; the head is 98.5 % of Reisen's absolute
+# size on a 95 % body = 5.41 heads tall (Reisen 5.58): a slightly bigger head reads cuter and keeps the face layout, eye
+# size and style. Seats, steering wheels and grips of the mk pipeline are made for this size. A character taller in the
+# legs sets `leg_extra = 0.03` in [proportions] (proportions moves every height above the hip with them).
+
+
+[proportions.landmarks]
+# Head positions of the standard bones, named like bonemap (.R = mirror of .L); the model's skeleton
+# (skeleton.standard_bones) takes these.  head_tip = end of the head bone; toe.L = ball of the foot,
+# toe_end.L = front of the foot at the floor; eye.L = eyeball-sphere centre (RinHead's pivot); eyes = the 両目 control bone above the face.
+# No finger joints: the hands have their own design (the body's [body.hand], mkmmd body_hand.DESIGN), and the finger
+# joints are made from it at the wrist.
+
+root = [0.0000, -0.0027, -0.0036]
+center = [0.0000, -0.0167, 0.8419]
+groove = [0.0000, -0.0167, 0.8564]
+waist = [0.0000, -0.0508, 0.8823]
+lower_body = [0.0000, -0.0508, 0.8766]
+upper_body = [0.0000, -0.0508, 0.8880]
+upper_body2 = [0.0000, -0.0479, 0.9680]
+neck = [0.0000, 0.0020, 1.1563]
+head = [0.0000, -0.0045, 1.2041]
+head_tip = [0.0001, -0.0133, 1.3483]
+eyes = [0.0000, -0.0981, 1.4489]
+"eye.L" = [0.0422, -0.0458, 1.2604]
+"shoulder_p.L" = [0.0438, 0.0084, 1.1265]
+"shoulder.L" = [0.0438, 0.0084, 1.1265]
+"shoulder_c.L" = [0.1025, 0.0057, 1.0781]
+"arm.L" = [0.0868, 0.0057, 1.1206]
+"arm_twist.L" = [0.1893, 0.0081, 1.0560]
+"elbow.L" = [0.2539, 0.0132, 1.0140]
+"wrist_twist.L" = [0.3395, 0.0089, 0.9702]
+"wrist.L" = [0.3941, 0.0061, 0.9418]
+"leg.L" = [0.0755, -0.0356, 0.7425]
+"knee.L" = [0.0527, -0.0320, 0.4189]
+"ankle.L" = [0.0602, -0.0008, 0.0936]
+"toe.L" = [0.0569, -0.0796, 0.0390]
+"toe_end.L" = [0.0538, -0.1566, 0.0000]
+"leg_ik.L" = [0.0601, -0.0006, 0.0902]
+"toe_ik.L" = [0.0538, -0.1566, 0.0000]
+
+# The rest pose is an A-pose (the upper arm 32.5 deg below horizontal): the landmarks above set it; the pipeline's grips
+# and poses were developed on it.
+
+[proportions.sections.torso]
+# Horizontal cuts of the body under the clothes (arms excluded): z (height), full width (x extent), y_front / y_back
+# (the front is -Y).  Hips are the widest cut, the waist the narrowest (hourglass: waist/hip = 0.54).
+z = [0.7220, 0.7410, 0.7600, 0.7790, 0.7980, 0.8170, 0.8360, 0.8550, 0.8740, 0.8930, 0.9120, 0.9310, 0.9500, 0.9690, 0.9880, 1.0070, 1.0260, 1.0450, 1.0640, 1.0830, 1.1020, 1.1210, 1.1400, 1.1590]
+width = [0.2110, 0.2336, 0.2458, 0.2408, 0.2322, 0.2215, 0.2027, 0.1864, 0.1708, 0.1555, 0.1426, 0.1337, 0.1359, 0.1412, 0.1506, 0.1570, 0.1687, 0.1730, 0.1703, 0.1675, 0.1436, 0.1060, 0.0763, 0.0458]
+y_front = [-0.0805, -0.1012, -0.1064, -0.1081, -0.1088, -0.1063, -0.1059, -0.1071, -0.1073, -0.1054, -0.1050, -0.1045, -0.1043, -0.1036, -0.1017, -0.1025, -0.1095, -0.0866, -0.0825, -0.0724, -0.0558, -0.0406, -0.0238, -0.0246]
+y_back = [0.0462, 0.0547, 0.0584, 0.0587, 0.0564, 0.0495, 0.0390, 0.0243, 0.0154, 0.0080, 0.0056, 0.0066, 0.0141, 0.0218, 0.0333, 0.0404, 0.0452, 0.0499, 0.0536, 0.0565, 0.0562, 0.0535, 0.0456, 0.0359]
+
+[proportions.sections.neck]
+# Neck ring just under the jaw: diameter across (x), diameter front-back (y), and the y of its front and back
+# (Reisen's neck is thin and slightly forward-leaning).  The cut widens fast below z = 1.149 into the shoulder line.
+z = 1.1590
+width = 0.0458
+depth = 0.0605
+y_front = -0.0246
+y_back = 0.0359
+base_width = 0.0763                # at z = 1.140
+
+[proportions.sections.limb]
+# Cross-section diameters [major, minor] (m) perpendicular to the bone, from skin cuts of Reisen x0.95.
+thigh_top = [0.1280, 0.1098]        # 10 % down the thigh
+thigh_mid = [0.1030, 0.0881]
+thigh_low = [0.0768, 0.0694]        # just above the knee
+knee = [0.0781, 0.0663]
+calf = [0.0770, 0.0772]          # widest calf, 25 % down the shin
+shin_low = [0.0583, 0.0482]
+ankle = [0.0518, 0.0421]           # narrowest, 85 % down the shin
+upper_arm_top = [0.0605, 0.0523]
+upper_arm_mid = [0.0557, 0.0505]
+elbow = [0.0529, 0.0483]
+forearm_top = [0.0566, 0.0508]
+forearm_mid = [0.0463, 0.0466]
+wrist = [0.0410, 0.0268]            # flat: wide x thin
+# the hand's widths are Rin's own design ([body.hand] / mkmmd body_hand.DESIGN)
+
+[proportions.sections.foot]
+# Shoe (with a small heel) and the foot inside it, one side: length (y), width (x), and the heel/sole height.  Reisen's rest
+# foot is plantarflexed (34 deg ankle to ball), the pipeline's leg IK expects that.
+shoe_length = 0.1950
+shoe_width = 0.0814
+shoe_y = [-0.1475, 0.0475]      # toe (front) .. heel (back)
+shoe_x = [0.0174, 0.0989]
+sole_z = 0.0
+foot_length = 0.1696
+foot_width = 0.0700
+foot_inner_floor_z = 0.0229
+
+[proportions.head]
+# The head as Reisen draws it (an inverted egg: widest at the temples, narrow pointed chin), scaled about the pivot.
+crown_skull = 1.3988
+chin_point = [-0.0811, 1.1778]       # [y, z] of the front-lowest chin point
+forehead_front = [-0.1135, 1.3206]   # [y, z] front-most skull point
+width_max = 0.1895                   # skull width at the temples, z = 1.325
+width_eye_level = 0.1653
+width_cheek = 0.1421                   # z = 1.226
+width_mouth = 0.1198                   # z = 1.207
+width_chin = 0.0588                    # z = 1.187
+# Named widths above (temples, eye level, cheeks, mouth, chin) and the named points (forehead, chin point; the nose tip is
+# [proportions.face] nose_tip) are the whole description of the head outline: proportions only, no dense outline tables.
+
+[proportions.face]
+# Face layout, absolute metres.  Reisen's values are in the comments.  Style: huge eyes at the face's full width, set LOW (41 %
+# up from the chin), a tiny mouth and a hint of a nose, brows faint and mostly under the bangs.
+eye_z = 1.2604                         # eye centre height (Reisen 1.3246)
+eye_x = 0.0476                          # eyeball centre x (Reisen 0.0483); iris centre x = 0.0422 (slightly cross-eyed, Reisen 0.0428)
+brow_z = 1.3036                            # brow line (Reisen +0.043 above the eye centre)
+brow_x = [0.0256, 0.0768]                    # inner .. outer end of the brow, per side
+nose_tip = [-0.1188, 1.2321]          # [y, z]; protrudes 0.0164 past the face plane
+mouth_z = 1.2051                          # closed-mouth line centre (Reisen 1.2685)
+mouth_width = 0.0453                        # closed (Reisen ~0.048); corners lifted 0.0030
+
+[proportions.hair_guides]
+# Where the hair meets the head: the head part reads these and passes them on to the hair (hairline) and the cat ears. The
+# hair's lengths are the hair part's own keys ([hair.bangs] above_eye, [hair.back] end_above_chin, ...: docs/hair_part.md).
+hairline_centre_z = 1.3869          # where the bangs start on the crown (the forehead is hidden by bangs)
+hairline_temple = [0.0936, 1.3297]        # [x, z] hairline at the temples
+cat_ear_base = [0.0709, -0.0294, 1.3638]       # [x, y, z] base centre on the skull top, per side
+cat_ear_tilt_out_deg = 12.0
+
+[proportions.outfit_guides]
+# Heights for the outfit, derived from the body above: the stand collar's top and the sash (the skirt, cuffs and ribbon
+# fit themselves to the body).
+collar_top_z = 1.1593           # stand collar tops out just under the jaw
+sash_z = 0.9310                           # at the narrowest cut

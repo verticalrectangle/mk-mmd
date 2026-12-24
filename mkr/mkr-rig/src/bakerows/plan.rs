@@ -1,19 +1,20 @@
 //! Which rows a bake writes and where each one's values come from in the scene ([`Plan`]); read off an existing
-//! bake by the names it gives ([`Plan::from_bake`]) or made by hand.
+//! bake by the names it gives ([`Plan::from_doc`]) or made by hand.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde_json::Value;
 
-use super::byframe::{ByFrame, Make, RibbonAttr, CACHE_VALUES, RIBBON_INPUTS};
-use super::json::J;
+use super::byframe::{ByFrame, CornerColumn, Make, RibbonAttr, Shaped, CACHE_VALUES, RIBBON_INPUTS};
+use super::json::Doc;
 use super::source::object_index;
 use crate::anim::Animation;
 use crate::math::{mat4_rows, DMat4};
-use crate::scene::{Generic, NlaStrip, Object, Owner, Props, Scene};
+use crate::meshcache::{Mesh, Numbers};
+use crate::scene::{Val, Generic, NlaStrip, Object, Owner, Props, Scene};
 
 /// Where one value of a row comes from.
 #[derive(Debug, Clone, PartialEq)]
@@ -37,6 +38,8 @@ pub struct Plan {
     pub frame0: f64,
     /// Rows a per-frame array has (bake.json `frames`).
     pub frames: usize,
+    /// The numbers that stand in bake.bin before this walk's own: its places begin there.
+    pub base: usize,
     /// The project's outputs (bake.json `outputs`): name and picture size (w, h px) where it has one.
     pub outputs: Vec<(String, Option<[f64; 2]>)>,
     pub armatures: Vec<Joints>,
@@ -102,26 +105,42 @@ pub struct Camera {
     pub clip: Option<Vec<f32>>,
 }
 
-/// What a plan is made with besides the bake and the scene ([`Plan::from_bake`]).
+/// What a plan is made with besides the bake and the scene ([`Plan::from_doc`]).
 #[derive(Debug, Clone, Default)]
 pub struct Inputs<'a> {
     /// The property store the slots of a [`Frames`](super::Frames) come from; without it an animated property is
     /// [`Src::Unfed`].
     pub anim: Option<&'a Animation<'a>>,
     /// Per armature object, a point expression's bone names that are not the bone's own (mk's semantic names
-    /// `wrist.L`, PMX names) to the bone's (what `mkmmd.core.bonemap` resolves).
+    /// `wrist.L`, PMX names) to the bone's (what `bonemap` resolves).
     pub bone_names: HashMap<String, HashMap<String, String>>,
-    /// A folder of mesh dumps (`mkmmd/blender/mesh_dump.py`) by object name: the base meshes of by-frame meshes played
-    /// from a point cache, a ribbon's centre line, the evaluated mesh of a mesh whose modifiers make the same mesh on
-    /// every frame (its mesh.json marked `"evaluated": true`).
-    pub meshes: Option<PathBuf>,
+    /// By object name its rest mesh: a mesh played from a point cache's, a ribbon's centre line; the evaluated mesh
+    /// ([`Mesh::evaluated`]) where the modifiers make the same one on every frame. The clip search draws them all.
+    pub meshes: HashMap<String, Arc<Mesh>>,
+    /// By object name the surfaces with a maker of their own.
+    pub shaped: HashMap<String, Maker>,
     /// `(old, new)` prefixes of a mesh cache's file path (a project moved since the scene was saved).
     pub remap: Vec<(String, String)>,
-    /// Per ribbon object its tree's constants ([`read_members_in`]: the assembler's `members_in.json`).
+    /// Per ribbon object its tree's constants.
     pub ribbons: HashMap<String, RibbonTree>,
-    /// Per by-frame lit mesh what its materials read (bake_lit `_reads`: `attr:NAME`, `uv:`...), beside the keys of
-    /// the source bake's geometries ([`read_members_in`]).
+    /// By key where a point of an expression the walk does not read ([`reads_point`]) is on each frame, in the world.
+    pub points: HashMap<String, Arc<Vec<[f64; 3]>>>,
+    /// Per by-frame lit mesh what its materials read (`attr:NAME`, `uv:`...).
     pub reads: HashMap<String, Vec<String>>,
+    /// By object name those of a mesh played from a point cache, which its frames leave as they are.
+    pub columns: HashMap<String, Arc<Vec<CornerColumn>>>,
+}
+
+/// A surface with a maker of its own ([`Make::Shaped`]).
+#[derive(Debug, Clone)]
+pub struct Maker {
+    pub by: Arc<dyn Shaped>,
+    /// What its numbers are: the property and, where nothing animates it, its value.
+    pub values: Vec<(Owner, String, f64)>,
+    /// The object it follows.
+    pub follows: Option<String>,
+    /// The columns its materials read, with their widths.
+    pub attrs: Vec<(String, usize)>,
 }
 
 /// A ribbon's node tree (`ribbon_nodes.tree`) as the plan is given it: its constants, the modifier running it and
@@ -131,130 +150,6 @@ pub struct RibbonTree {
     pub settings: crate::ribbonmesh::Settings,
     pub modifier: String,
     pub inputs: [String; 3],
-}
-
-/// What the assembler gives the walk in `members_in.json` (the source bake's folder; nothing without the file or
-/// the keys) into `inputs`: `"ribbons": {object: {resolution, half, aspect, spacing, near, cap, cap_cuts, materials,
-/// inputs: {Grow, Tail, Thick: id}, modifier}}` ([`Inputs::ribbons`]), `"reads": {object: [key, ...]}`
-/// ([`Inputs::reads`]).
-pub fn read_members_in(src: &Path, inputs: &mut Inputs) -> Result<()> {
-    let path = src.join("members_in.json");
-    if !path.is_file() {
-        return Ok(());
-    }
-    let doc: Value = serde_json::from_slice(&std::fs::read(&path)?).with_context(|| format!("{}", path.display()))?;
-    for (name, r) in doc.get("reads").and_then(Value::as_object).into_iter().flatten() {
-        let keys = r.as_array().and_then(|a| a.iter().map(|k| k.as_str().map(str::to_string)).collect::<Option<Vec<_>>>());
-        let keys = keys.ok_or_else(|| anyhow!("{}: reads of '{name}' are not a list of strings", path.display()))?;
-        inputs.reads.insert(name.clone(), keys);
-    }
-    let out = &mut inputs.ribbons;
-    let Some(rs) = doc.get("ribbons").and_then(Value::as_object) else { return Ok(()) };
-    for (name, r) in rs {
-        let what = || format!("{}: ribbon '{name}'", path.display());
-        let f = |k: &str| r.get(k).and_then(Value::as_f64).ok_or_else(|| anyhow!("{}: no number '{k}'", what()));
-        let u = |k: &str| r.get(k).and_then(Value::as_u64).ok_or_else(|| anyhow!("{}: no whole number '{k}'", what()));
-        let id = |k: &str| {
-            r.get("inputs").and_then(|i| i.get(k)).and_then(Value::as_str).map(str::to_string)
-                .ok_or_else(|| anyhow!("{}: no inputs.{k}", what()))
-        };
-        let settings = crate::ribbonmesh::Settings {
-            resolution: u("resolution")? as usize,
-            half: f("half")?,
-            aspect: f("aspect")?,
-            spacing: f("spacing")?,
-            near: f("near")?,
-            cap: f("cap")?,
-            cap_cuts: u("cap_cuts")? as u32,
-            materials: u("materials")? as usize,
-        };
-        let modifier = r.get("modifier").and_then(Value::as_str).unwrap_or("Ribbon").to_string();
-        let inputs = [id(RIBBON_INPUTS[0])?, id(RIBBON_INPUTS[1])?, id(RIBBON_INPUTS[2])?];
-        out.insert(name.clone(), RibbonTree { settings, modifier, inputs });
-    }
-    Ok(())
-}
-
-/// A mesh dump's own fields beyond what `meshcache::Mesh` reads: its `evaluated` mark and its attributes' arrays.
-pub(crate) struct DumpExtra {
-    doc: Value,
-    bin: Vec<u8>,
-}
-
-impl DumpExtra {
-    pub(crate) fn read(dir: &Path) -> Result<DumpExtra> {
-        let doc: Value = serde_json::from_slice(&std::fs::read(dir.join("mesh.json"))?)
-            .with_context(|| format!("{}: mesh.json", dir.display()))?;
-        let bin = std::fs::read(dir.join("mesh.bin")).with_context(|| format!("cannot read {}", dir.join("mesh.bin").display()))?;
-        Ok(DumpExtra { doc, bin })
-    }
-
-    /// The dump is of the object's evaluated mesh (its modifiers applied), not its own.
-    pub(crate) fn evaluated(&self) -> bool {
-        self.doc.get("evaluated").and_then(Value::as_bool).unwrap_or(false)
-    }
-
-    /// It has a (non-internal) attribute `name`.
-    pub(crate) fn has_attr(&self, name: &str) -> bool {
-        !name.is_empty()
-            && !name.starts_with('.')
-            && self.doc.get("attributes").and_then(Value::as_array).is_some_and(|a| {
-                a.iter().any(|x| x.get("name").and_then(Value::as_str) == Some(name))
-            })
-    }
-
-    /// It has a UV map.
-    pub(crate) fn has_uv(&self) -> bool {
-        self.doc.get("uv_maps").and_then(Value::as_array).is_some_and(|a| !a.is_empty())
-    }
-
-    /// It has a colour attribute.
-    pub(crate) fn has_color(&self) -> bool {
-        self.doc.get("attributes").and_then(Value::as_array).is_some_and(|a| {
-            a.iter().any(|x| matches!(x.get("data_type").and_then(Value::as_str), Some("FLOAT_COLOR" | "BYTE_COLOR")))
-        })
-    }
-
-    /// Attribute `name`'s values as stored (4-byte words: `<f4` or `<i4`), with its domain; `None` without it.
-    fn words(&self, name: &str) -> Result<Option<(String, &str, Vec<[u8; 4]>)>> {
-        let Some(a) = self.doc.get("attributes").and_then(Value::as_array).and_then(|a| {
-            a.iter().find(|x| x.get("name").and_then(Value::as_str) == Some(name))
-        }) else {
-            return Ok(None);
-        };
-        let domain = a.get("domain").and_then(Value::as_str).unwrap_or("").to_string();
-        let key = a.get("array").and_then(Value::as_str).ok_or_else(|| anyhow!("mesh dump: attribute '{name}' has no array"))?;
-        let spec = self.doc.get("arrays").and_then(|x| x.get(key)).ok_or_else(|| anyhow!("mesh dump: no array '{key}'"))?;
-        let off = spec.get("offset").and_then(Value::as_u64).ok_or_else(|| anyhow!("mesh dump: array '{key}' has no offset"))? as usize;
-        let dtype = spec.get("dtype").and_then(Value::as_str).unwrap_or("");
-        let n: usize = spec.get("shape").and_then(Value::as_array).map_or(0, |s| s.iter().filter_map(Value::as_u64).product::<u64>() as usize);
-        let bytes = self.bin.get(off..off + 4 * n).ok_or_else(|| anyhow!("mesh dump: array '{key}' past the end of mesh.bin"))?;
-        let words = bytes.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect();
-        let dtype = match dtype {
-            "<f4" => "f32",
-            "<i4" => "i32",
-            d => bail!("mesh dump: attribute '{name}' of dtype {d}"),
-        };
-        Ok(Some((domain, dtype, words)))
-    }
-
-    /// A float attribute (`<f4`) of `domain`, flat; `None` without it.
-    pub(crate) fn floats(&self, name: &str, domain: &str) -> Result<Option<Vec<f32>>> {
-        match self.words(name)? {
-            None => Ok(None),
-            Some((d, "f32", w)) if d == domain => Ok(Some(w.into_iter().map(f32::from_le_bytes).collect())),
-            Some((d, t, _)) => bail!("mesh dump: attribute '{name}' is {t} on {d}, not f32 on {domain}"),
-        }
-    }
-
-    /// An integer attribute (`<i4`) of `domain`; `None` without it.
-    pub(crate) fn ints(&self, name: &str, domain: &str) -> Result<Option<Vec<i32>>> {
-        match self.words(name)? {
-            None => Ok(None),
-            Some((d, "i32", w)) if d == domain => Ok(Some(w.into_iter().map(i32::from_le_bytes).collect())),
-            Some((d, t, _)) => bail!("mesh dump: attribute '{name}' is {t} on {d}, not i32 on {domain}"),
-        }
-    }
 }
 
 /// `tints/OBJECT.PROP`: an object's custom property (0 when the object or the property is missing).
@@ -334,6 +229,8 @@ pub struct Point {
 pub enum PointAt {
     /// `Vector((x, y, z))`.
     Const([f64; 3]),
+    /// Given for every frame ([`Inputs::points`]).
+    Rows(Arc<Vec<[f64; 3]>>),
     /// `obj(NAME).loc`: the object's world translation.
     Origin(usize),
     /// `bone(NAME, ARMATURE).head` (`tail: None`) or `.tail` (`Some(length)`): `W @ pose_bone.head|tail`.
@@ -414,20 +311,6 @@ pub struct LitObject {
     pub order: u64,
 }
 
-impl Src {
-    pub fn unfed(&self) -> Option<&str> {
-        match self {
-            Src::Unfed(why) => Some(why),
-            _ => None,
-        }
-    }
-}
-
-/// The first unfed value of a row's, if any.
-pub(crate) fn unfed<'a>(srcs: impl IntoIterator<Item = &'a Src>) -> Option<&'a str> {
-    srcs.into_iter().find_map(Src::unfed)
-}
-
 /// Resolves property values to [`Src`].
 struct Res<'a> {
     scene: &'a Scene,
@@ -443,11 +326,10 @@ fn owner(collection: &str, name: &str, embedded: Option<&str>) -> Owner {
     Owner { collection: collection.into(), name: name.into(), embedded: embedded.map(str::to_string) }
 }
 
-fn number(v: &Value) -> Option<f64> {
+fn number(v: &Val) -> Option<f64> {
     match v {
-        Value::Bool(b) => Some(*b as u8 as f64),
-        Value::Number(n) => n.as_f64(),
-        _ => None,
+        Val::Bool(b) => Some(*b as u8 as f64),
+        v => v.as_f64(),
     }
 }
 
@@ -499,7 +381,7 @@ impl Res<'_> {
 
     /// A property's value as an Attribute node reads it (bake_lit `_rgba`): a number `(v, v, v, 1)`, 1 to 4 numbers
     /// into `(0, 0, 0, 1)`; `None` for anything else.
-    fn rgba(&self, o: &Owner, path: &str, v: &Value, what: &str) -> Result<Option<[Src; 4]>> {
+    fn rgba(&self, o: &Owner, path: &str, v: &Val, what: &str) -> Result<Option<[Src; 4]>> {
         if let Some(x) = number(v) {
             let s = self.src(o, path, 0, Some(x), what)?;
             return Ok(Some([s.clone(), s.clone(), s, Src::Const(1.0)]));
@@ -565,8 +447,8 @@ fn quoted(name: &str) -> String {
     format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-fn offsets(rec: &J, keys: &[&str]) -> u64 {
-    keys.iter().filter_map(|k| rec.get(k).and_then(J::as_u64)).min().unwrap_or(0)
+fn offsets(rec: &Value, keys: &[&str]) -> u64 {
+    keys.iter().filter_map(|k| rec.get(k).and_then(Value::as_u64)).min().unwrap_or(0)
 }
 
 /// An object's `always` (bake_lit `Lit.watch`): it has `mk_aspect` and no `hide_render` keys in its action.
@@ -610,25 +492,11 @@ impl Plan {
         self
     }
 
-    /// The plan of an existing bake (`dir`: a `.bake` folder): every per-frame record bake.json names, each found in
-    /// the scene by its name (a mesh's shape keys by its data's: the key datablock's user). `anim`: the property store
-    /// the slots of a [`Frames`](super::Frames) come from; without it an animated property is [`Src::Unfed`].
-    /// `bone_names`: per armature object, a point expression's bone names that are not the bone's own (mk's semantic
-    /// names `wrist.L`, PMX names) to the bone's (what `mkmmd.core.bonemap` resolves); a name found neither way is an
-    /// `Err`. Anything of the bake this does not implement (point rings, screen type, instances, an
-    /// expression other than those `PointAt` lists) is an `Err` naming it.
-    pub fn from_bake(
-        dir: impl AsRef<Path>,
-        scene: &Scene,
-        inputs: &Inputs,
-    ) -> Result<Plan> {
-        let doc = J::read(&dir.as_ref().join("bake.json"))?;
-        Plan::from_doc(&doc, scene, inputs)
-    }
-
-    /// [`Plan::from_bake`] on a bake.json already read.
+    /// The plan of a bake's document: every per-frame record it names, each found in the scene by its name (a mesh's
+    /// shape keys by its data's), its rows in the order of the records' offsets. A name found nowhere, and what this does
+    /// not implement (point rings, instances, an expression other than those `PointAt` lists), is an `Err` naming it.
     pub fn from_doc(
-        doc: &J,
+        doc: &Value,
         scene: &Scene,
         inputs: &Inputs,
     ) -> Result<Plan> {
@@ -659,21 +527,21 @@ impl Plan {
         let freezes = doc
             .arr_at("freezes", "the bake")?
             .iter()
-            .map(|w| match w.as_arr().map(|w| w.iter().map(J::as_f64).collect::<Option<Vec<f64>>>()) {
+            .map(|w| match w.as_array().map(|w| w.iter().map(Value::as_f64).collect::<Option<Vec<f64>>>()) {
                 Some(Some(w)) if w.len() == 2 && w[0] < w[1] => Ok([w[0], w[1]]),
                 _ => Err(anyhow!("bake.json: a freeze is not [f0, f1] frames")),
             })
             .collect::<Result<Vec<_>>>()?;
-        let mut by_frame_info: HashMap<String, (usize, Vec<String>)> = HashMap::new();
+        let mut slots: HashMap<String, usize> = HashMap::new();
         let mut plan = Plan {
             frame0: doc.at("frame0", "the bake")?.as_f64().ok_or_else(|| anyhow!("bake.json: frame0 is not a number"))?,
             frames: doc.u64_at("frames", "the bake")? as usize,
             freezes,
             ..Plan::default()
         };
-        for o in doc.get("outputs").and_then(J::as_arr).into_iter().flatten() {
+        for o in doc.get("outputs").and_then(Value::as_array).into_iter().flatten() {
             let name = o.str_at("name", "an output")?;
-            let size = match o.get("size").and_then(J::as_arr).map(|s| s.iter().map(J::as_f64).collect::<Option<Vec<f64>>>()) {
+            let size = match o.get("size").and_then(Value::as_array).map(|s| s.iter().map(Value::as_f64).collect::<Option<Vec<f64>>>()) {
                 Some(Some(s)) if s.len() == 2 => Some([s[0], s[1]]),
                 None => None,
                 _ => bail!("bake.json: output '{name}': size is not [w, h]"),
@@ -697,12 +565,12 @@ impl Plan {
             plan.armatures.push(Joints { name: name.into(), object, bones, rest_inv, order: a.u64_at("offset", name)? });
         }
 
-        let morphs: HashMap<&str, &J> = doc
+        let morphs: HashMap<&str, &Value> = doc
             .arr_at("morphs", "the bake")?
             .iter()
             .map(|m| Ok((m.str_at("name", "a morphs record")?, m)))
             .collect::<Result<_>>()?;
-        let shown: HashMap<&str, &J> = doc
+        let shown: HashMap<&str, &Value> = doc
             .arr_at("shown", "the bake")?
             .iter()
             .map(|m| Ok((m.str_at("name", "a shown record")?, m)))
@@ -747,17 +615,16 @@ impl Plan {
             let order = b
                 .arr_at("geoms", name)?
                 .iter()
-                .filter_map(|g| g.as_arr().and_then(|g| g.first()).and_then(J::as_u64))
+                .filter_map(|g| g.as_array().and_then(|g| g.first()).and_then(Value::as_u64))
                 .min()
                 .unwrap_or(0);
-            let materials = b.get("materials").and_then(J::as_arr).map_or(0, Vec::len);
-            let make = Make::Copy { why: String::new(), lit_frames: None };
+            let materials = b.get("materials").and_then(Value::as_array).map_or(0, Vec::len);
             let object = obj(name, None)?;
-            plan.by_frame.push(ByFrame { name: name.into(), object, bake_bin: true, lit: false, always: false, make, order });
-            by_frame_info.insert(name.to_string(), (materials, Vec::<String>::new()));
+            plan.by_frame.push(ByFrame { name: name.into(), object, bake_bin: true, lit: false, always: false, make: Make::Nothing(None), order });
+            slots.insert(name.to_string(), materials);
         }
         let rings = doc.at("rings", "the bake")?;
-        if rings.get("points").and_then(J::as_obj).is_some_and(|p| !p.is_empty()) {
+        if rings.get("points").and_then(Value::as_object).is_some_and(|p| !p.is_empty()) {
             bail!("bake.json: point rings' centres (rings/*) are not implemented");
         }
         let looks = doc.at("looks", "the bake")?;
@@ -785,9 +652,6 @@ impl Plan {
         }
 
         let lit = doc.at("lit", "the bake")?;
-        if !lit.at("screen", "lit")?.is_null() {
-            bail!("bake.json: screen type (lit.screen) is not implemented");
-        }
         for m in lit.arr_at("meshes", "lit")? {
             let name = m.str_at("name", "a lit mesh")?;
             if !m.at("instance", name)?.is_null() {
@@ -798,33 +662,13 @@ impl Plan {
             let by_frame = match m.str_at("kind", name)? {
                 "static" | "skinned" => false,
                 "by_frame" => {
-                    let bf = m.at("by_frame", name)?;
-                    let frames = bf
-                        .arr_at("frames", name)?
-                        .iter()
-                        .map(|f| f.as_i64().ok_or_else(|| anyhow!("bake.json: lit mesh '{name}': a frame is not a whole number")))
-                        .collect::<Result<Vec<i64>>>()?;
-                    if frames.len() != n {
-                        bail!("bake.json: lit mesh '{name}': by-frame frames are not {n}");
-                    }
-                    let mut keys: Vec<String> = Vec::new();
-                    for g in bf.arr_at("geoms", name)? {
-                        for (k, _) in g.obj_at("attributes", name)? {
-                            if !keys.contains(k) {
-                                keys.push(k.clone());
-                            }
-                        }
-                    }
-                    let materials = m.get("materials").and_then(J::as_arr).map_or(0, Vec::len);
-                    let info = by_frame_info.entry(name.to_string()).or_insert((0, Vec::new()));
-                    info.0 = info.0.max(materials);
-                    info.1 = keys;
-                    let lit_frames = Some(frames);
+                    let materials = m.get("materials").and_then(Value::as_array).map_or(0, Vec::len);
+                    let most = slots.entry(name.to_string()).or_default();
+                    *most = (*most).max(materials);
                     match plan.by_frame.iter_mut().find(|b| b.name == name) {
                         Some(b) => {
                             b.lit = true;
                             b.always = always(scene, ob)?;
-                            b.make = Make::Copy { why: String::new(), lit_frames };
                         }
                         None => plan.by_frame.push(ByFrame {
                             name: name.into(),
@@ -832,7 +676,7 @@ impl Plan {
                             bake_bin: false,
                             lit: true,
                             always: always(scene, ob)?,
-                            make: Make::Copy { why: String::new(), lit_frames },
+                            make: Make::Nothing(None),
                             order: 0,
                         }),
                     }
@@ -845,7 +689,7 @@ impl Plan {
                 order = order.min(s);
             }
             let morphs = match m.at("morphs", name)? {
-                J::Null => None,
+                Value::Null => None,
                 mo => {
                     let key = key_index(object)?.ok_or_else(|| anyhow!("lit mesh '{name}' has morphs and no shape keys"))?;
                     let sk = &scene.shape_keys[key];
@@ -867,15 +711,7 @@ impl Plan {
             plan.lit_meshes.push(LitMesh { name: name.into(), object, always: always(scene, ob)?, by_frame, morphs, attrs, order });
         }
         for b in &mut plan.by_frame {
-            let (materials, keys) = by_frame_info.get(&b.name).cloned().unwrap_or_default();
-            let lit_frames = match &b.make {
-                Make::Copy { lit_frames, .. } => lit_frames.clone(),
-                _ => None,
-            };
-            b.make = match make_of(&res, inputs, &scene.objects[b.object], materials, &keys)? {
-                Ok(m) => m,
-                Err(why) => Make::Copy { why, lit_frames },
-            };
+            b.make = make_of(&res, inputs, &scene.objects[b.object], slots.get(&b.name).copied().unwrap_or(0))?;
         }
         for r in lit.arr_at("left_out", "lit")? {
             let name = r.str_at("name", "a left-out record")?;
@@ -884,14 +720,23 @@ impl Plan {
         }
         for (key, p) in lit.obj_at("points", "lit")? {
             let expr = p.str_at("expr", key)?;
-            let (base, add) = split_added(expr).with_context(|| format!("lit.points '{key}': {expr}"))?;
-            let at = point_at(base, scene, &index, bone_names).with_context(|| format!("lit.points '{key}': {expr}"))?;
+            let (at, add) = match inputs.points.get(key) {
+                Some(rows) => {
+                    ensure!(rows.len() == n, "lit.points '{key}': {} places on {n} frames", rows.len());
+                    (PointAt::Rows(rows.clone()), [0.0; 3])
+                }
+                None => {
+                    let what = || format!("lit.points '{key}': {expr}");
+                    let (base, add) = split_added(expr).with_context(what)?;
+                    (point_at(base, scene, &index, bone_names).with_context(what)?, add)
+                }
+            };
             let runs = p
                 .arr_at("frames", key)?
                 .iter()
                 .map(|r| {
-                    let r = r.as_arr().ok_or_else(|| anyhow!("bake.json: point '{key}': a run is not a list"))?;
-                    let k = |i: usize| r.get(i).and_then(J::as_u64).map(|v| v as usize);
+                    let r = r.as_array().ok_or_else(|| anyhow!("bake.json: point '{key}': a run is not a list"))?;
+                    let k = |i: usize| r.get(i).and_then(Value::as_u64).map(|v| v as usize);
                     match (k(0), k(1)) {
                         (Some(a), Some(b)) if a <= b && b <= n => Ok([a, b]),
                         _ => bail!("bake.json: point '{key}': a run is not [k0, k1, shot] within the clip"),
@@ -967,7 +812,7 @@ impl Plan {
                 order: c.u64_at("offset", name)?,
             });
         }
-        let mut socket_docs: Vec<(&str, &str, &J)> = Vec::new();
+        let mut socket_docs: Vec<(&str, &str, &Value)> = Vec::new();
         for (kind, key) in [("material", "materials"), ("group", "groups")] {
             for (owner_name, d) in lit.obj_at(key, "lit")? {
                 socket_docs.push((kind, owner_name, d));
@@ -977,7 +822,7 @@ impl Plan {
             socket_docs.push(("world", w.str_at("name", "the world")?, w));
         }
         for (kind, owner_name, d) in socket_docs {
-            let Some(anims) = d.get("anim").and_then(J::as_arr) else { continue };
+            let Some(anims) = d.get("anim").and_then(Value::as_array) else { continue };
             let o = match kind {
                 "material" => owner("materials", owner_name, Some("node_tree")),
                 "world" => owner("worlds", owner_name, Some("node_tree")),
@@ -993,16 +838,16 @@ impl Plan {
                 let sockets = d
                     .get("tree")
                     .and_then(|t| t.get("nodes"))
-                    .and_then(J::as_arr)
-                    .and_then(|ns| ns.iter().find(|n| n.get("name").and_then(J::as_str) == Some(node)))
+                    .and_then(Value::as_array)
+                    .and_then(|ns| ns.iter().find(|n| n.get("name").and_then(Value::as_str) == Some(node)))
                     .and_then(|n| n.get(if io == "output" { "outputs" } else { "inputs" }))
-                    .and_then(J::as_arr);
-                let index = sockets.and_then(|ss| ss.iter().position(|s| s.get("identifier").and_then(J::as_str) == Some(socket)));
+                    .and_then(Value::as_array);
+                let index = sockets.and_then(|ss| ss.iter().position(|s| s.get("identifier").and_then(Value::as_str) == Some(socket)));
                 let path = socket_path(scene, &o, node, socket, index, io).with_context(|| what.clone())?;
                 // a component nothing animates: the socket's value as the bake's graph holds it
                 let stored = |i: usize| -> Option<f64> {
                     let v = sockets?.get(index?)?.get("value")?;
-                    match v.as_arr() {
+                    match v.as_array() {
                         Some(a) => a.get(i)?.as_f64(),
                         None if i == 0 => v.as_f64(),
                         None => None,
@@ -1029,14 +874,29 @@ impl Plan {
 
 /// How a by-frame object's mesh is made: `Ok(Err(why))` when no piece makes it (it is then copied); the why names
 /// what is missing and who makes it.
-fn make_of(res: &Res, inputs: &Inputs, ob: &Object, materials: usize, keys: &[String]) -> Result<std::result::Result<Make, String>> {
-    let render: Vec<&crate::scene::Modifier> =
-        ob.modifiers.iter().filter(|m| m.props.0.get("show_render").and_then(Value::as_bool).unwrap_or(true)).collect();
-    if ob.kind == "MESH" && !render.is_empty() && render.iter().all(|m| m.kind == "NODES") {
-        return nodes_make(res, inputs, ob, &render, materials, keys);
+fn make_of(res: &Res, inputs: &Inputs, ob: &Object, materials: usize) -> Result<Make> {
+    if let Some(m) = inputs.shaped.get(&ob.name) {
+        let (values, follows) = shaped_values(res.scene, res.anim, m)?;
+        return Ok(Make::Shaped { by: m.by.clone(), values, follows, attrs: m.attrs.clone() });
     }
-    if let Some(k) = keys.iter().find(|k| *k != "position" && *k != "normal") {
-        return Ok(Err(format!("its materials read '{k}', which the native by-frame meshes do not make")));
+    Ok(piece_of(res, inputs, ob, materials)?.unwrap_or_else(|why| Make::Nothing(Some(why))))
+}
+
+/// Where a maker's numbers come from, and the object it follows.
+pub(crate) fn shaped_values(scene: &Scene, anim: Option<&Animation>, m: &Maker) -> Result<(Vec<Src>, Option<usize>)> {
+    let res = Res { scene, anim };
+    let values = m.values.iter().map(|(o, path, v)| res.src(o, path, 0, Some(*v), path)).collect::<Result<_>>()?;
+    let follows = m.follows.as_ref().map(|n| {
+        scene.index_of::<Object>(n).ok_or_else(|| anyhow!("a surface follows '{n}': not in the scene"))
+    }).transpose()?;
+    Ok((values, follows))
+}
+
+fn piece_of(res: &Res, inputs: &Inputs, ob: &Object, materials: usize) -> Result<std::result::Result<Make, String>> {
+    let render: Vec<&crate::scene::Modifier> =
+        ob.modifiers.iter().filter(|m| m.props.0.get("show_render").and_then(Val::as_bool).unwrap_or(true)).collect();
+    if ob.kind == "MESH" && !render.is_empty() && render.iter().all(|m| m.kind == "NODES") {
+        return nodes_make(res, inputs, ob, &render, materials);
     }
     if materials > 1 {
         return Ok(Err(format!("{materials} material slots (one is implemented)")));
@@ -1056,13 +916,21 @@ fn make_of(res: &Res, inputs: &Inputs, ob: &Object, materials: usize, keys: &[St
             let depth = res.src(&owner("curves", &cu.name, None), "bevel_depth", 0, cu.f64("bevel_depth").ok(), &what)?;
             if let Src::Const(d) = depth {
                 if d <= 0.0 {
-                    return Ok(Err("a curve without a bevel (a wire)".into()));
+                    return Ok(Ok(Make::Nothing(None)));
                 }
             }
             if let Src::Unfed(why) = &depth {
                 return Ok(Err(why.clone()));
             }
-            Ok(Ok(Make::Tube { tube, depth }))
+            let what = format!("curve '{}' bevel_factor_end", cu.name);
+            let end = res.src(&owner("curves", &cu.name, None), "bevel_factor_end", 0, cu.f64("bevel_factor_end").ok(), &what)?;
+            if let Src::Unfed(why) = &end {
+                return Ok(Err(why.clone()));
+            }
+            if let (Src::Const(_), _) | (_, Some(())) = (&end, tube.can_end()) {
+                return Ok(Ok(Make::Tube { tube, depth, end }));
+            }
+            Ok(Err(format!("curve '{}': bevel_factor_end animated, but by the length of open splines (SPLINE)", cu.name)))
         }
         "MESH" => {
             let [m] = render.as_slice() else {
@@ -1082,10 +950,9 @@ fn make_of(res: &Res, inputs: &Inputs, ob: &Object, materials: usize, keys: &[St
                 bail!("by-frame mesh '{}': its mesh cache '{}' is not there (--remap OLD=NEW for a moved project)",
                     ob.name, settings.file);
             }
-            let Some(dir) = dump_dir(inputs, ob) else {
-                return Ok(Err("no dump of its base mesh (--meshes)".into()));
+            let Some(mesh) = inputs.meshes.get(&ob.name).cloned() else {
+                return Ok(Err("its rest mesh is not given".into()));
             };
-            let mesh = Arc::new(crate::meshcache::Mesh::read(&dir)?);
             let o = owner("objects", &ob.name, None);
             let v = &settings.values;
             let stored = [v.frame_start, v.frame_scale, v.eval_frame, v.eval_time, v.eval_factor, v.factor];
@@ -1098,20 +965,21 @@ fn make_of(res: &Res, inputs: &Inputs, ob: &Object, materials: usize, keys: &[St
                 }
                 values.push(s);
             }
-            Ok(Ok(Make::Cache { mesh, settings, values: values.try_into().expect("six") }))
+            // what the mesh has of what its materials read; a key it has nothing for is left out, as on a still mesh
+            let columns = inputs.columns.get(&ob.name).cloned();
+            if columns.is_none() && let Some(k) = inputs.reads.get(&ob.name).and_then(|keys| keys.iter().find(|k| k.contains(':') && reads_of_mesh(&mesh, k))) {
+                return Ok(Err(format!("a mesh played from a point cache whose materials read '{k}', which is not given")));
+            }
+            let columns = columns.unwrap_or_default();
+            Ok(Ok(Make::Cache { mesh, settings, values: values.try_into().expect("six"), columns }))
         }
         k => Ok(Err(format!("a {k} object"))),
     }
 }
 
-/// The folder of `ob`'s mesh dump (`--meshes DIR/<object>`), when there is one.
-fn dump_dir(inputs: &Inputs, ob: &Object) -> Option<PathBuf> {
-    inputs.meshes.as_ref().map(|d| d.join(&ob.name)).filter(|d| d.is_dir())
-}
-
 /// The node group a Geometry Nodes modifier runs.
 pub(crate) fn node_group(m: &crate::scene::Modifier) -> &str {
-    m.props.0.get("node_group").and_then(|g| g.get("name")).and_then(Value::as_str).unwrap_or("")
+    m.props.0.get("node_group").and_then(Val::as_id).map_or("", |g| &g.name)
 }
 
 /// Whether a mesh object's modifiers are a ribbon's (one Geometry Nodes modifier on a `mk_ribbon_` tree).
@@ -1127,24 +995,34 @@ pub(crate) fn ribbon_of(inputs: &Inputs, ob: &Object, with_s: bool) -> Result<st
                        assembler, from the ribbon node group's part)"
             .into()));
     };
-    let Some(dir) = dump_dir(inputs, ob) else {
-        return Ok(Err("a ribbon without its centre line's dump (--meshes: the ribbons stage's hand-over mesh)".into()));
+    let Some(mesh) = inputs.meshes.get(&ob.name) else {
+        return Ok(Err("a ribbon whose centre line is not given".into()));
     };
-    let mesh = crate::meshcache::Mesh::read(&dir)?;
-    let extra = DumpExtra::read(&dir)?;
-    let what = |a: &str| format!("ribbon '{}': its centre line's dump {} has no POINT attribute '{a}' (the ribbons stage's hand-over)", ob.name, dir.display());
-    let Some(f) = extra.floats("mk_f", "POINT")? else { return Ok(Err(what("mk_f"))) };
-    let Some(w) = extra.floats("mk_w", "POINT")? else { return Ok(Err(what("mk_w"))) };
+    let what = |a: &str| format!("ribbon '{}': its centre line has no POINT attribute '{a}'", ob.name);
+    let Some(f) = mesh.floats("mk_f", "POINT") else { return Ok(Err(what("mk_f"))) };
+    let Some(w) = mesh.floats("mk_w", "POINT") else { return Ok(Err(what("mk_w"))) };
     let f: Vec<[f32; 3]> = f.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
-    let mut ribbon = match crate::ribbonmesh::Ribbon::new(&tree.settings, &mesh.positions, &f, &w) {
+    let mut ribbon = match crate::ribbonmesh::Ribbon::new(&tree.settings, &mesh.positions, &f, w) {
         Ok(r) => r,
         Err(e) => return Ok(Err(format!("{e:#}"))),
     };
     if with_s {
-        let Some(s) = extra.floats("mk_s", "POINT")? else { return Ok(Err(what("mk_s"))) };
-        ribbon.set_s(&s)?;
+        let Some(s) = mesh.floats("mk_s", "POINT") else { return Ok(Err(what("mk_s"))) };
+        ribbon.set_s(s)?;
     }
     Ok(Ok((ribbon, tree.clone())))
+}
+
+/// Whether what a material reads as `key` is something of the mesh besides its position and normal.
+fn reads_of_mesh(mesh: &Mesh, key: &str) -> bool {
+    let (kind, name) = key.split_once(':').unwrap_or((key, ""));
+    match kind {
+        "position" | "normal" => false,
+        "attr" => mesh.attributes.iter().any(|a| a.name == name),
+        "uv" | "tangent" => mesh.uv,
+        "color" => mesh.attributes.iter().any(|a| matches!(a.values, Numbers::Colors(_))),
+        _ => true,
+    }
 }
 
 /// A mesh whose rendering modifiers are all Geometry Nodes: a ribbon ([`Make::Ribbon`]), or one whose evaluated
@@ -1155,19 +1033,12 @@ fn nodes_make(
     ob: &Object,
     render: &[&crate::scene::Modifier],
     materials: usize,
-    keys: &[String],
 ) -> Result<std::result::Result<Make, String>> {
     let o = owner("objects", &ob.name, None);
-    // what its materials read: the template's geometries' keys and what the assembler names ([`Inputs::reads`])
-    let mut keys = keys.to_vec();
-    for k in inputs.reads.get(&ob.name).into_iter().flatten() {
-        if !keys.contains(k) {
-            keys.push(k.clone());
-        }
-    }
+    let keys = inputs.reads.get(&ob.name).map_or(&[][..], |k| k);
     if is_ribbon(render) {
         let mut attrs = Vec::new();
-        for k in &keys {
+        for k in keys {
             match k.as_str() {
                 "position" | "normal" => {}
                 "attr:mk_pv" => attrs.push(RibbonAttr::Pv),
@@ -1206,30 +1077,14 @@ fn nodes_make(
         return Ok(Ok(Make::Ribbon { ribbon: Arc::new(ribbon), inputs: srcs.try_into().expect("three"), attrs }));
     }
     let groups = render.iter().map(|m| format!("'{}'", node_group(m))).collect::<Vec<_>>().join(", ");
-    let producer = "the part maker's evaluated dump (part.json `meshes_eval`), given by the bake's assembler";
-    let Some(dir) = dump_dir(inputs, ob) else {
-        return Ok(Err(format!("a mesh of Geometry Nodes ({groups}) without its evaluated mesh's dump (--meshes: {producer})")));
+    let Some(mesh) = inputs.meshes.get(&ob.name).filter(|m| m.evaluated) else {
+        return Ok(Err(format!("a mesh of Geometry Nodes ({groups}) whose evaluated mesh its part does not hold")));
     };
-    let extra = DumpExtra::read(&dir)?;
-    if !extra.evaluated() {
-        return Ok(Err(format!("a mesh of Geometry Nodes ({groups}) whose dump {} is its base mesh, not its evaluated one \
-                               (marked \"evaluated\": {producer})", dir.display())));
-    }
-    for k in &keys {
-        let (kind, name) = k.split_once(':').unwrap_or((k.as_str(), ""));
-        let has = match kind {
-            "position" | "normal" => false,
-            "attr" => extra.has_attr(name),
-            "uv" | "tangent" => extra.has_uv(),
-            "color" => extra.has_color(),
-            _ => true,
-        };
-        if has {
-            return Ok(Err(format!("a mesh of Geometry Nodes ({groups}) whose materials read '{k}', which the native by-frame meshes do not make")));
-        }
+    if let Some(k) = keys.iter().find(|k| reads_of_mesh(mesh, k)) {
+        return Ok(Err(format!("a mesh of Geometry Nodes ({groups}) whose materials read '{k}', which the native by-frame meshes do not make")));
     }
     for m in render {
-        for (id, v) in &m.custom.0 {
+        for (id, v) in m.custom.0.iter() {
             if id.ends_with("_use_attribute") || id.ends_with("_attribute_name") {
                 continue;
             }
@@ -1240,12 +1095,13 @@ fn nodes_make(
             }
         }
     }
-    let mesh = crate::meshcache::Mesh::read(&dir)?;
     let nslots = ob.material_slots.len().max(1);
-    let face_slot = extra.ints("material_index", "FACE")?.unwrap_or_else(|| vec![0; mesh.face_count()]);
-    ensure!(face_slot.len() == mesh.face_count(), "{}: {} material indices for {} faces", dir.display(), face_slot.len(), mesh.face_count());
-    let slots = mesh.tri_faces.iter().map(|&f| face_slot[f as usize].clamp(0, nslots as i32 - 1) as u32).collect();
-    Ok(Ok(Make::Dump { mesh: Arc::new(mesh), slots: Arc::new(slots) }))
+    let face_slot = mesh.attributes.iter().find_map(|a| match &a.values {
+        Numbers::Ints(v) if a.name == "material_index" && a.domain == "FACE" => Some(v),
+        _ => None,
+    });
+    let slots = mesh.tri_faces.iter().map(|&f| face_slot.map_or(0, |s| s[f as usize]).clamp(0, nslots as i32 - 1) as u32).collect();
+    Ok(Ok(Make::Dump { mesh: mesh.clone(), slots: Arc::new(slots) }))
 }
 
 /// The data path of an animated socket (`nodes["NODE"].inputs[KEY].default_value`) among those `o`'s animation
@@ -1294,6 +1150,44 @@ fn split_added(expr: &str) -> Result<(&str, [f64; 3])> {
     Ok((e, [0.0; 3]))
 }
 
+/// The bone `bone(NAME, ARMATURE)` is, by its own name, a semantic one or its model's: the armature object, the bone in its data.
+pub fn find_bone(
+    scene: &Scene,
+    index: &HashMap<&str, usize>,
+    bone_names: &HashMap<String, HashMap<String, String>>,
+    name: &str,
+    arm: &str,
+) -> Result<(usize, usize)> {
+    let object = find_armature(scene, index, arm)?;
+    let a = scene.armature(scene.objects[object].data.as_deref().unwrap_or(""))?;
+    let pose = scene.objects[object].pose.as_ref();
+    let by_name = |n: &str| a.bones.iter().position(|b| b.name == n);
+    let pmx = |n: &str| {
+        pose.and_then(|p| {
+            p.bones.iter().position(|pb| {
+                pb.custom.0.get("mmd_bone").and_then(|m| m.get("name_j")).and_then(Val::as_str) == Some(n)
+            })
+        })
+    };
+    let bone = by_name(name)
+        .or_else(|| bone_names.get(&scene.objects[object].name).and_then(|m| m.get(name)).and_then(|b| by_name(b)))
+        .or_else(|| pmx(name))
+        .ok_or_else(|| {
+            anyhow!("bone '{name}' is not a bone of '{arm}' (a semantic name needs its resolution: `bone_names`)")
+        })?;
+    Ok((object, bone))
+}
+
+/// Whether the walk reads a point's expression itself; another's places are given ([`Inputs::points`]).
+pub fn reads_point(
+    expr: &str,
+    scene: &Scene,
+    index: &HashMap<&str, usize>,
+    bone_names: &HashMap<String, HashMap<String, String>>,
+) -> bool {
+    split_added(expr).is_ok_and(|(base, _)| point_at(base, scene, index, bone_names).is_ok())
+}
+
 /// A point expression (mk's query namespace) as a [`PointAt`].
 fn point_at(
     expr: &str,
@@ -1326,23 +1220,8 @@ fn point_at(
             ").tail" => true,
             _ => bail!("only bone(NAME, ARMATURE).head and .tail are implemented"),
         };
-        let object = find_armature(scene, index, arm)?;
+        let (object, bone) = find_bone(scene, index, bone_names, name, arm)?;
         let a = scene.armature(scene.objects[object].data.as_deref().unwrap_or(""))?;
-        let pose = scene.objects[object].pose.as_ref();
-        let by_name = |n: &str| a.bones.iter().position(|b| b.name == n);
-        let pmx = |n: &str| {
-            pose.and_then(|p| {
-                p.bones.iter().position(|pb| {
-                    pb.custom.0.get("mmd_bone").and_then(|m| m.get("name_j")).and_then(Value::as_str) == Some(n)
-                })
-            })
-        };
-        let bone = by_name(name)
-            .or_else(|| bone_names.get(&scene.objects[object].name).and_then(|m| m.get(name)).and_then(|b| by_name(b)))
-            .or_else(|| pmx(name))
-            .ok_or_else(|| {
-                anyhow!("bone '{name}' is not a bone of '{arm}' (a semantic name needs its resolution: `bone_names`)")
-            })?;
         return Ok(PointAt::Bone { object, bone, tail: tail.then_some(a.bones[bone].length) });
     }
     const HEAD: &str = "(lambda o: o.matrix_world @ Vector(o.data.splines[";

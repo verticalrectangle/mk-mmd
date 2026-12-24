@@ -751,7 +751,8 @@ fn same_eval(ea: &Evaluator, eb: &Evaluator, frames: &[f64]) {
         k
     };
     let (ka, kb) = (keyed(ea), keyed(eb));
-    assert!(ka.iter().map(|x| &x.0).eq(kb.iter().map(|x| &x.0)), "the slot lists differ");
+    let only = |a: &[(String, usize)], b: &[(String, usize)]| -> Vec<String> { a.iter().filter(|x| !b.iter().any(|y| y.0 == x.0)).map(|x| x.0.clone()).collect() };
+    assert!(ka.iter().map(|x| &x.0).eq(kb.iter().map(|x| &x.0)), "the slot lists differ: {:?} against {:?}", only(&ka, &kb), only(&kb, &ka));
     let (mut fa, mut fb) = (ea.new_frame(), eb.new_frame());
     let (mut sa, mut sb) = (ea.state(), eb.state());
     for &f in frames {
@@ -897,6 +898,129 @@ fn first_animation_of_an_old_object() {
         }
     }
     assert!(objects >= 3 && armatures >= 3, "{objects} objects, {armatures} armatures");
+}
+
+/// More curves on an action an object plays: its bones (or itself) take their channels from them, at once.
+#[test]
+fn an_action_grows() {
+    let (mut objects, mut armatures) = (0, 0);
+    for name in ["keyed_influence", "bone_target_empty", "cross_armature", "scaled_bone_parent"] {
+        let mut model = Model::read(&eval_dir(name));
+        let doc = model.doc.clone();
+        let whole = model.reread();
+        let start = whole.scene.frame_start as f64;
+        let frames = [start, start + 7.5, start + 23.0, start + 61.25, start + 140.0];
+        for ad in doc["anim"].as_array().unwrap() {
+            let plain = ad["drivers"].as_array().unwrap().is_empty() && ad["nla_tracks"].as_array().unwrap().is_empty();
+            if ad["owner"]["collection"] != "objects" || ad["action"].is_null() || !plain {
+                continue;
+            }
+            let at = doc["actions"].as_array().unwrap().iter().position(|a| a["name"] == ad["action"]).unwrap();
+            let n = doc["actions"][at]["fcurves"].as_array().unwrap().len();
+            for had in [0, 1, n / 2, n - 1] {
+                model.doc = doc.clone();
+                model.doc["actions"][at]["fcurves"].as_array_mut().unwrap().truncate(had);
+                let before = model.reread();
+                let ev = Evaluator::new(&before, false).unwrap();
+                let (derived, cuts_hold) = ev.derive_cuts(&whole).unwrap_or_else(|| panic!("{name} {}: not derived", ad["owner"]["name"]));
+                assert!(!cuts_hold);
+                same_eval(&derived, &Evaluator::new(&whole, false).unwrap(), &frames);
+            }
+            let owner = doc["objects"].as_array().unwrap().iter().find(|o| o["name"] == ad["owner"]["name"]).unwrap();
+            if owner["type"] == "ARMATURE" {
+                armatures += 1;
+            } else {
+                objects += 1;
+            }
+        }
+    }
+    assert!(objects >= 3 && armatures >= 3, "{objects} objects, {armatures} armatures");
+}
+
+/// More curves on an action shape keys play, a driver having read the block they now write as a constant, by way of the
+/// object whose data the keys are: the evaluator says it cannot be derived, or the driver follows them.
+#[test]
+fn a_driver_reads_what_an_action_grows_by() {
+    let mut model = Model::read(&eval_dir("hidden_and_excluded"));
+    let mut tried = 0;
+    for a in model.doc["anim"].as_array_mut().unwrap() {
+        let Some(of) = a["owner"]["name"].as_str().and_then(|n| n.strip_suffix("_driven")).map(str::to_owned) else { continue };
+        let v = &mut a["drivers"][0]["variables"][0];
+        v["type"] = json!("SINGLE_PROP");
+        let t = &mut v["targets"][0];
+        t["id"]["name"] = json!(format!("{of}_Keys"));
+        t["data_path"] = json!("data.shape_keys.key_blocks[\"k\"].value");
+        t["value"] = json!(0.0);
+    }
+    let doc = model.doc.clone();
+    let whole = model.reread();
+    let start = whole.scene.frame_start as f64;
+    let frames = [start, start + 7.5, start + 23.0, start + 61.25];
+    for ad in doc["anim"].as_array().unwrap() {
+        if ad["owner"]["collection"] != "shape_keys" {
+            continue;
+        }
+        let at = doc["actions"].as_array().unwrap().iter().position(|a| a["name"] == ad["action"]).unwrap();
+        model.doc = doc.clone();
+        model.doc["actions"][at]["fcurves"].as_array_mut().unwrap().clear();
+        let before = model.reread();
+        if let Some((derived, _)) = Evaluator::new(&before, false).unwrap().derive_cuts(&whole) {
+            same_eval(&derived, &Evaluator::new(&whole, false).unwrap(), &frames);
+        }
+        tried += 1;
+    }
+    assert!(tried == 3, "{tried} shape keys played");
+}
+
+/// Cameras made and keyed (they, and their lens), the scene's camera, its frame and a text it keeps changed: the evaluator takes them in, and
+/// a cut of the old one still holds.
+#[test]
+fn new_cameras() {
+    let mut model = Model::read(&eval_dir("keyed_influence"));
+    let before = model.reread();
+    let other: Value = serde_json::from_slice(&std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/values/scene_1/scene.json")).unwrap()).unwrap();
+    let mut lens = other["cameras"].as_array().unwrap().iter().find(|c| c["name"] == "PlainData").unwrap().clone();
+    let mut ob = other["objects"].as_array().unwrap().iter().find(|o| o["name"] == "Plain").unwrap().clone();
+    let doc = &mut model.doc;
+    let played = doc["anim"].as_array().unwrap().iter()
+        .find(|a| a["owner"]["collection"] == "objects" && !a["action"].is_null() && a["drivers"].as_array().unwrap().is_empty()).unwrap().clone();
+    let mut action = doc["actions"].as_array().unwrap().iter().find(|a| a["name"] == played["action"]).unwrap().clone();
+    for name in ["Shot", "Shot.001"] {
+        lens["name"] = json!(name);
+        ob["name"] = json!(name);
+        ob["data"] = json!(name);
+        doc["cameras"].as_array_mut().unwrap().push(lens.clone());
+        doc["objects"].as_array_mut().unwrap().push(ob.clone());
+        // Each its own action: a place, a lens, on the first keys of the scene's.
+        for (kind, path) in [("objects", "location"), ("cameras", "lens")] {
+            let mut c = doc["fcurves"][action["fcurves"][0].as_u64().unwrap() as usize].clone();
+            c["data_path"] = json!(path);
+            c["array_index"] = json!(0);
+            let at = doc["fcurves"].as_array().unwrap().len();
+            doc["fcurves"].as_array_mut().unwrap().push(c);
+            let of = format!("{name}_{kind}");
+            action["name"] = json!(of);
+            action["fcurves"] = json!([at]);
+            doc["actions"].as_array_mut().unwrap().push(action.clone());
+            action["fcurves"] = json!([0]);
+            let mut a = played.clone();
+            a["owner"] = json!({"collection": kind, "name": name, "embedded": null});
+            a["action"] = json!(of);
+            doc["anim"].as_array_mut().unwrap().push(a);
+        }
+    }
+    doc["scene"]["camera"] = json!("Shot");
+    doc["scene"]["custom"]["mk_shots"] = json!("[]");
+    doc["scene"]["frame_current"] = json!(doc["scene"]["frame_current"].as_i64().unwrap() + 5);
+    let whole = model.reread();
+    let start = whole.scene.frame_start as f64;
+    let ev = Evaluator::new(&before, false).unwrap();
+    let (derived, cuts_hold) = ev.derive_cuts(&whole).expect("derived");
+    assert!(cuts_hold);
+    assert_eq!(derived.layout().cameras.len(), before.cameras.len() + 2);
+    let built = Evaluator::new(&whole, false).unwrap();
+    assert_eq!((derived.work(), derived.ik_objects(), derived.exact_objects()), (built.work(), built.ik_objects(), built.exact_objects()));
+    same_eval(&derived, &built, &[start, start + 7.5, start + 23.0, start + 61.25]);
 }
 
 #[test]

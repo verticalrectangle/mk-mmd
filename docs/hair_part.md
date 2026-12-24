@@ -1,25 +1,24 @@
-# The hair part (`mkmmd/model/parts/hair*.py`)
+# The hair part (`mkr/mk-model-make/parts/hair*.shape`)
 
 One part, `hair`, built by `mk model build` after the body and head (`needs = ["body", "head"]`). It makes the head hair in one of two
 hairdos (`[hair] style`): `clumps` (default; a scalp cap, bangs, side locks and back hair as a few big clumps, what the bases wear) or
 `locks` (groups of locks combed over the head from guides: [the lock hairdo](#the-lock-hairdo-hair-style--locks)); then twin braids with
-bows and tufts, black cat ears and two cat tails, with their bones, dynamic chains, rigid bodies and joints. Everything is bpy-free (numpy
-only) and driven by `[hair]` in `hair.toml` ([Characters in design.md](design.md#characters-mk-model) has the spec and the builder
+bows and tufts, black cat ears and two cat tails, with their bones, dynamic chains, rigid bodies and joints. Everything is driven by `[hair]` in `hair.toml` ([Characters in design.md](design.md#characters-mk-model) has the spec and the builder
 framework).
 
 | Module | What |
 |---|---|
-| `hair.py` | the builder: `HeadFit` from the head part's info, palette from `[colors.hair]`, head hair, then the slices below, merged into one `Part` (materials de-duplicated, display frames 髪 三つ編 猫耳 尻尾) |
-| `hair_fit.py` | `Skull` (radial skin surface about the head centre, ray-cast from the head part's closed `info["skin"]` shell), `HeadFit` (hairline, lower cap boundary `cap_phi(theta)`, eyes, ears, cat-ear anchors), `Volume` (how far the hair stands off the skin) |
-| `hair_geo.py` | swept clumps (`sweep`: lens-shaped closed shells with pointed / round / blunt tips; `place` lays a clump's rings on a surface), polylines, `MeshAccum`, `strip_normals`, `split_shell` and `shell_normals` (a thin shell whose two sides are shaded apart), `Piece` |
-| `hair_rig.py` | `Rig.chain`: connected bones, one dynamic capsule per bone, joints, collision groups; `Chain.weights` (smooth partition of unity along a chain) |
-| `hair_tex.py` | hair atlas (height gradient + fibre tiles), warm toon ramp, additive sphere ring, palette |
-| `hair_head.py` | the clump hairdo: scalp cap, crown clumps, bangs (two staggered layers + long strands), side locks, back hair; `HeadHair`, what both hairdos share (the hull, the cap, chains, the shading proxy) |
-| `hair_locks.py` | the lock hairdo: partings, guides, the surface a group lies in, widths, free ends, chains (`LockHair`) |
-| `hair_paint.py` | the lock hairdo's texture: an atlas with a cell per lock (`Atlas`, `Cell`), painted by where each point is on the head (`paint_lock`), the sheen as one band (`Sheen`) |
-| `hair_clear.py` | `Surround`: the body's skin and the garments built before the hair as one field falling locks slide over and keep off |
-| `hair_braids*.py` | braids: three-strand weave, bows (band, knot, wings, notched tails), tuft, gather clumps |
-| `ears.py`, `tails.py`, `cat_*.py` | cat ears (twitch bone + chain) and tails |
+| `hair` | the builder: `HeadFit` from the head part's info, palette from `[colors.hair]`, head hair, then the slices below, merged into one `Part` (materials de-duplicated, display frames 髪 三つ編 猫耳 尻尾) |
+| `hair_fit` | `Skull` (radial skin surface about the head centre, ray-cast from the head part's closed `info["skin"]` shell), `HeadFit` (hairline, lower cap boundary `cap_phi(theta)`, eyes, ears, cat-ear anchors), `Volume` (how far the hair stands off the skin) |
+| `hair_geo` | swept clumps (`sweep`: lens-shaped closed shells with pointed / round / blunt tips; `place` lays a clump's rings on a surface), polylines, `MeshAccum`, `strip_normals`, `split_shell` and `shell_normals` (a thin shell whose two sides are shaded apart), `Piece` |
+| `hair_rig` | `Rig.chain`: connected bones, one dynamic capsule per bone, joints, collision groups; `Chain.weights` (smooth partition of unity along a chain) |
+| `hair_tex` | hair atlas (height gradient + fibre tiles), warm toon ramp, additive sphere ring, palette |
+| `hair_head` | the clump hairdo: scalp cap, crown clumps, bangs (two staggered layers + long strands), side locks, back hair; `HeadHair`, what both hairdos share (the hull, the cap, chains, the shading proxy) |
+| `hair_locks` | the lock hairdo: partings, guides, the surface a group lies in, widths, free ends, chains (`LockHair`) |
+| `hair_paint` | the lock hairdo's texture: an atlas with a cell per lock (`Atlas`, `Cell`), painted by where each point is on the head (`paint_lock`), the sheen as one band (`Sheen`) |
+| `hair_clear` | `Surround`: the body's skin and the garments built before the hair as one field falling locks slide over and keep off |
+| `hair_braids*` | braids: three-strand weave, bows (band, knot, wings, notched tails), tuft, gather clumps |
+| `ears`, `tails`, `cat_*` | cat ears (twitch bone + chain) and tails |
 
 Conventions: model space metres, Z up, the character faces -Y, her left is +X; `theta` = azimuth from the front towards +X, `phi` = polar
 angle from +Z. Hair surfaces are the skin plus `fit.vol(theta, phi)` (about 28 mm at the crown, 34 mm at the temples, 27 mm at the back) plus a
@@ -91,14 +90,14 @@ length, so the outline is slightly irregular.
   The braids keep `hair_tex.sphere_ring`.
 - **Braids and bows**: the hair part is built before the outfit and cannot see the dress, so `[hair.braids] clearance` (the gap kept to what the outfit will
   be, 0.008 by default) is a spec number: raise it (0.020) for a garment that stands 8-18 mm off the skin around the chest where the braids hang, and re-measure
-  when the dress changes (`tests/test_model_hair_real.py::test_braids_hang_clear_of_the_blouse`). Bow tails are branches (`リボン*`).
+  when the dress changes. Bow tails are branches (`リボン*`).
 - **Tails**: `[hair.tails] radius_tip` 6 mm, a soft S-curve (`path`), `spikes` small pointed clumps fanning from the last 5 cm; they rest low (`path.elev`): their apex
   stays below the shoulder line, so they do not frame the face from the front. They anchor on the body's `tail_root.L/R` and `tail_normal` as published (the first
   free bone starts 5 cm behind the root on 下半身; the first 2-4 cm of the tube are buried in the back and hidden by the dress).
 
 ## The lock hairdo (`[hair] style = "locks"`)
 
-A hairdo written down the way it is combed (`hair_locks.py`). `[hair.partings]` names lines on the scalp (`part = [[theta, phi], ...]`, a
+A hairdo written down the way it is combed (`hair_locks`). `[hair.partings]` names lines on the scalp (`part = [[theta, phi], ...]`, a
 curve through those points; the head's own `hairline` is always there). `[hair.locks.<name>]` is a group of locks: a few **guides** and
 the number of locks laid between them (`count`). A guide is one lock's course:
 
@@ -181,7 +180,7 @@ How a group lies (the group's keys and their defaults: `hair_locks.GROUP`):
   chain = { bones = 14, every = 1, radius = 0.030 }
   ```
 
-The texture (`hair_paint.py`) is an atlas with a cell per lock, painted by where each point of the lock is on the head: its colour down
+The texture (`hair_paint`) is an atlas with a cell per lock, painted by where each point of the lock is on the head: its colour down
 `[hair.paint] ramp` by its height (`[[share of the way down the hair, colour], ...]`, a colour a name of `[colors.hair]`, a mix
 `"base:shadow:0.6"` or `"#rrggbb"`), and the crown's sheen as one toothed band round the head (`Sheen`; `[hair.ring]`, `[hair.paint]
 sheen sheen_width tooth glow`) of which every lock paints its piece. So locks lying side by side carry one picture. `bands =
@@ -267,7 +266,7 @@ from the head's widest part onto the shoulders, it does not hug the neck); below
 | `[hair] inner_lit` | false | the lock hairdo: each lock's inner side takes the outer side's normals, so an underside seen through a gap shades as the top does (no dark slits) |
 | `[hair] inner_lit_free` | true | with `inner_lit`: false gives the inner side the outer side's normals only where the lock lies on the head (the crown has no dark slits); where it hangs free it keeps its own, so hair that swings up and shows its underside in motion shades as that side faces instead of going dark |
 | `[hair] own_form` | 0.6 | the lock hairdo: where a lock hangs free (a `mass` once it leaves the head) its normals are this much less like the head-shaped proxy's than `normal_mix`: with a high `normal_mix` the crown stays calm and 0.85 lets hanging hair shade by its own form (its waves show as bands of shade) |
-| `[hair] cast_shadow` | true | false: the material's "self shadow map" flag off, the hair casts no shadow onto her in MMD and in Blender (mmd_tools gives it shadow method NONE); mkr decides what casts shadows by object and does not read the flag, so in mk's own renders the hair still casts |
+| `[hair] cast_shadow` | true | false: the material's "self shadow map" flag off, the hair casts no shadow onto her in MMD; the renderer decides what casts shadows by object and does not read the flag, so in mk's own renders the hair still casts |
 | `[hair.paint] line_from`, `line_head` | `[0.25, 0.75]`, 0.25 | where down a lock its strand lines start; their strength where it lies on the head |
 | `[hair.paint] line_width` | 0.04 | a strand line's width, a share of the lock's |
 | `[hair_bow] loops`, `ring`, `tails.flat` | `"wing"`, -, false | open ring loops of flat ribbon; tails of flat ribbon |
@@ -301,23 +300,14 @@ thrown out by MMD's physics, so the build logs `WARNING hair chain <name>: <bone
 (`[hair.side.front]` the lock in front of a shoulder), `[hair.back] count width thick delta end_above_chin sway`, `[hair.ring] enabled drop
 width`, `[hair.lines] count strength`, `[hair.crown]`, `[hair.cap]`, `[hair.braids] enabled ...`, `[hair.ears] enabled ...`, `[hair.tails]
 enabled ...` (`false` removes the slice); with `style = "locks"`: `[hair.partings]`, `[hair.ties]`, `[hair.locks.<name>]`, `[hair.paint]`
-(and `volume`, `ring`, `cap` as above). Every key has a default in `DEFAULTS` of the module that reads it (`hair_head.py`, `hair_locks.py`
+(and `volume`, `ring`, `cap` as above). Every key has a default in `DEFAULTS` of the module that reads it (`hair_head`, `hair_locks`
 and its `GROUP` and `TIE`,
-`hair_paint.PAINT`, `hair_braids.py`, `ears.py`, `tails.py`). Colours: `[colors.hair]` (base shadow deep light highlight highlight_core rim
+`hair_paint.PAINT`, `hair_braids`, `ears`, `tails`). Colours: `[colors.hair]` (base shadow deep light highlight highlight_core rim
 toon_shadow_multiplier, and ring ring_core, tip), `[colors.ears]`, `[colors.black]`.
 
-## Run and test
+## Run
 
 ```sh
-mk model build model.toml --only hair --out /tmp/hair      # PMX + rig.json + review .blend
-mk model shoot model.toml --build --views head             # her head from six sides as mk's renderer draws it (~30 s)
-mk look /tmp/hair/<name>.blend --view front,3q,left,back --frames 1 --target "bone('head').head" --dist 1.15 --sheet
-pytest -q tests/test_model_hair.py tests/test_model_hair_locks.py tests/test_model_hair_braids.py tests/test_model_hair_cats.py \
-    tests/test_model_hair_real.py
+mk model build model.toml --only hair --out /tmp/hair      # PMX + rig.json
+mk model shoot model.toml --build --views head             # her head from six sides as mk's renderer draws it
 ```
-
-Tests run on stand-in head and body parts (`tests/hair_fixtures.py`) and cover chain families (`mkmmd.core.families.classify`), weight normalisation, scalp
-coverage (rays from the head centre meet the hair in the whole hair region), bangs above the eyes, human ears hidden, clearance from the static colliders and
-determinism. `tests/test_model_hair_real.py` (and the last tests of `test_model_hair.py`) build a complete model from a local spec instead (about 30 s, skipped
-when that spec is missing): braids against the blouse and the skin, tail roots and free length against the dress, every chain capsule against the real `col_*`
-bodies, the nape against the neck.

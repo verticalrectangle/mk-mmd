@@ -1,7 +1,7 @@
-// grid (mkmmd.framefx.cells, FrameFx._grid): the frame shrunk into boxes, each the whole frame contain-fitted and
+// grid (framefx.cells, FrameFx._grid): the frame shrunk into boxes, each the whole frame contain-fitted and
 // centred in it, the figure on the box's back. The figure's tile (its coverage and picture shrunk by area into a
 // padded tile, its ring, its shadow, its silkscreen plates) is made once (fx/grid.rs); `cell_back` lays a box's back
-// from the shrunk frame reflected past its edges (mkmmd.framefx._framed), `cell_put` lays the tile into a box, cut at
+// from the shrunk frame reflected past its edges (framefx._framed), `cell_put` lays the tile into a box, cut at
 // its edges.
 
 struct Params {
@@ -21,7 +21,7 @@ struct Params {
     fill: u32,          // cell_put: 0 the picture, 1 a flat colour
     shadow: u32,        // cell_put: 1 a shadow
     edged: u32,         // cell_put: 1 an edge
-    silk: u32,          // cell_put: 1 a silkscreen print (mkmmd.framefx.silk_print)
+    silk: u32,          // cell_put: 1 a silkscreen print (framefx.silk_print)
     steps: u32,         // its colour steps (inks - 2)
     pad0: u32,
     pad1: u32,

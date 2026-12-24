@@ -1,0 +1,534 @@
+"""Bedroom furniture of the 80s room: a writing desk and the desk chair that goes with it. Both register themselves with
+@register when imported. Materials are procedural (object coordinates, no image files); no custom properties, no lights.
+
+`[[prop]] slots = {pine = "#123456"}` overrides single slots. The non-colour keys named below choose which slot plays
+which role (`slots = {edge = "love"}`); each takes slot names, anything else is an error. Every part is an object
+`<name>_<part>` under the prop's root.
+
+bedroom_desk  An 80s writing desk of 1.20 x 0.60 x 0.74 m. Origin = the floor under the centre of the top, front = -Y (the
+              sitter's side), +Z up. The upper face of the top is at exactly z = 0.74. Options: `edge` (slot of the band
+              round the top, default pine), `drawers` (slots of the three drawer fronts, top to bottom, a list or a comma
+              separated string, default "foam,love,gold"). Parts:
+                top        0.03 m slab (z 0.71 .. 0.74), rounded corners (r 0.04), pale speckled laminate with fine
+                           scratches in patches and a thin clear coat; the edge band is the wall, a 6 mm round-over and an
+                           11 mm border on the top; the underside is plain
+                pedestal   the carcass of the three-drawer unit under the -X end, a moulded hollow tube (open at the foot
+                           and under the slab): plan a rounded rectangle x in [-0.5816, -0.2904], y in [-0.2666, 0.285]
+                           with 70 mm (front) / 100 mm (back) corner radii, z 0 .. 0.7099; the foot rolls inward (14 mm radius) over a recessed
+                           dark kick plate (z < 0.077, set in 22 mm); pale laminate walls. Geometry:
+                           bedroom_furniture_ped.py (shell toolkit, docs/modelling.md)
+                drawers    three pastel plastic fronts that wrap round the corners of the carcass: 10 mm thick shells
+                           (3.5 mm rounded rims), crowned 3 mm up their height on the flat of the front, running 35 mm
+                           past the corner arcs along the sides; x in [-0.592, -0.28], front face at y = -0.28; heights
+                           0.165 / 0.19 / 0.22 with 4 mm joints, the top one reaching z = 0.695, the lowest starting at
+                           0.112
+                joints     dark reveal strips on the carcass in the two 4 mm gaps between the fronts
+                handles    three chrome bar pulls (0.064 m between the round ends, radius 5.5 mm) on two posts, 10.5 mm in
+                           front of the fronts' middle row; the nearest point of the desk to the sitter is y = -0.2994, in
+                           front of the top's front edge at -0.30
+                frame      chrome-look tubular steel loop (tube radius 12.5 mm, bends 55 mm) in the plane x = 0.58 under
+                           the +X end: two legs at y = +-0.255, a rail on the floor and a rail tight under the top
+                panel      thin modesty panel at the back, x in [-0.37, 0.58] (its left end is buried in the rounded back
+                           corner of the carcass), y in [0.264, 0.28], z in [0.30, 0.71]
+              The kneehole is open: below the top (z < 0.66) nothing stands between x = -0.28 and x = 0.5675 except the
+              back panel (y >= 0.264), so a chair can be pulled in more than 0.5 m. Card: size [1.2, 0.6, 0.74], origin
+              "floor_center", front "-Y"; use.rest [top: plane, centre [0, 0, 0.74], normal [0, 0, 1], size [1.2, 0.6];
+              front: edge from [-0.3, -0.30, 0.74] to [0.3, -0.30, 0.74], normal [0, 0, 1]], use.look [top: [0, 0, 0.74]];
+              colliders (hidden boxes, rnd 0.008, tag = the prop name): `col_top` (the slab, 1.2 x 0.6 x 0.03) and
+              `col_pedestal` (x in [-0.592, -0.28], y in [-0.28, 0.285], z in [0, 0.71]).
+
+desk_chair    A chrome tubular-steel cantilever chair with a padded seat and a padded back, no arms, built to the numbers
+              of `cafe_chair`: the same `use.sit`, `use.feet` and collider geometry, so a character that sits on one sits
+              identically on the other. Origin = the floor under the seat's centre, front = -Y (the sitter faces -Y, the
+              backrest is at +Y), seat top at z = 0.45. Options: `upholstery` (slot of the fabric, default iris),
+              `accent` (slot of the stripe and the piping, default love). Parts:
+                seat       0.42 x 0.42 x 0.052 cushion (corners r 0.08, 18 mm round-over, z 0.398 .. 0.45): the flat top
+                           is at exactly z = 0.45 and nothing stands above it; accent piping (radius 3.5 mm) round the
+                           top edge, a dark underside
+                back       0.415 x 0.39 x 0.045 cushion (corners r 0.075) in the frame of the backrest collider (origin
+                           [0, 0.2086, 0.66], tilted 10.4 deg back about X; x across, y through the cushion, z up its
+                           face): the flat front face is the collider's front face (y = -0.015 there; the face a
+                           character's back and hair rest against, nothing stands in front of it) and covers x in
+                           +-0.1895, z in [-0.157, 0.197]; accent piping round the front edge, a horizontal accent stripe
+                           (z = 0.06, 0.04 wide) with double top-stitching, a hard plastic shell on the rear face
+                frame      one bent tube per side at x = +-0.2175 (radius 11.5 mm): a runner on the floor (y from 0.235
+                           forward), the C-shaped front (apex y = -0.225), the seat rail under the cushion (z = 0.3865)
+                           and the back post beside the backrest (through the middle of the cushion) with a rounded cap
+                           above it; cross tubes under the seat (y = -0.02 and 0.09) and on the floor (y = 0.20)
+                feet       dark plugs closing the runners; bolts   four chrome bolt heads on the posts
+              Size about [0.46, 0.51, 0.88]. Card: use.sit [seat: hip [0, 0.035, 0.525], facing [0, -1, 0], seat_z 0.45,
+              floor_z 0, pelvis_deg 6, back_deg 0, back_tilt_deg 10.4], use.feet [floor: L [0.115, -0.33, None], R
+              [-0.105, -0.36, None], floor_z 0], use.rest [seat_front: edge from [-0.15, -0.14, 0.45] to [0.15, -0.14,
+              0.45], normal [0, 0, 1]]; colliders (hidden boxes, rnd 0.012, tag = the prop name): `col_back` (0.38 x 0.030
+              x 0.46, centre [0, 0.2086, 0.66], rotated -10.4 deg about X) and `col_seat` (0.42 x 0.42 x 0.04, centre
+              [0, 0, 0.43]; a box, where cafe_chair describes the same mesh as a cylinder)."""
+import math
+
+import numpy as np
+
+# ---------------------------------------------------------------- measures
+PED_X = (-0.592, -0.28)            # outer extents with the drawer fronts on (the collider's box)
+PED_Y = (-0.28, 0.285)
+FRONT_T = 0.010                    # thickness of a drawer front = how far it stands proud of the carcass
+GAP = 0.0004                       # clearance between the fronts and the carcass
+CROWN = 0.003                      # crown of a front up its height (m at its middle row, on the flat of the front only)
+CARC_X = (PED_X[0] + FRONT_T + GAP, PED_X[1] - FRONT_T - GAP)      # the carcass inside the fronts
+CARC_Y = (PED_Y[0] + FRONT_T + GAP + CROWN, PED_Y[1])
+PLAN_R = (0.07, 0.10)              # plan corner radii of the carcass: front corners, back corners
+Z_TOP = 0.7099                     # top of the carcass (just under the slab)
+ROLL_R = 0.014                     # the foot rolls inward over this radius (convex) ...
+COVE_R = 0.008                     # ... and meets the recessed kick plate in a cove of this radius
+KICK_Z = 0.077                     # height of the underside of the roll (the kick plate's overhang)
+WALL_Z = KICK_Z + ROLL_R           # where the vertical wall begins
+WRAP = 0.035                       # how far a front runs on along the side walls past the corner arcs
+SEAT = 0.0008                      # a reveal strip stands this far off the carcass
+
+
+def drawer_rows(top=0.695, heights=(0.165, 0.19, 0.22), joint=0.004):
+    """(z bottom, z top) of the drawer fronts, top to bottom, with 4 mm joints."""
+    rows, z = [], top
+    for h in heights:
+        rows.append((z - h, z))
+        z -= h + joint
+    return rows
+
+
+ROWS = drawer_rows()
+JOINTS = [(ROWS[i + 1][1], ROWS[i][0]) for i in range(len(ROWS) - 1)]       # (z bottom, z top) of the gaps
+
+
+# ---------------------------------------------------------------- the plan outline as a path
+def outline(n=16, r=PLAN_R):
+    """Closed counter-clockwise plan outline (m, 2) of the carcass, the first point in the middle of the front. The front
+    corners (radius r[0]) stay within half of the front, so their arcs are exact."""
+    (x0, x1), (y0, y1) = CARC_X, CARC_Y
+    assert r[0] <= (x1 - x0) / 4 + 1e-9, "front corner radius: the arc may use at most half of half the front"
+    pts = [((x0 + x1) / 2, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
+    return geo.fillet(pts, [0.0, r[0], r[1], r[1], r[0]], n=n, closed=True)
+
+
+def Path(P):
+    """A closed counter-clockwise polygon (m, 2) as a path by arc length s from its first point: `at(s)` gives the position
+    and the unit outward normal (smoothly interpolated between the vertex normals), s wrapping round."""
+    self = record()
+
+    def at(s):
+        s = np.mod(np.asarray(s, float), self.total)
+        m = len(self.P)
+        i = np.clip(np.searchsorted(self.start, s, side="right") - 1, 0, m - 1)
+        t = ((s - self.start[i]) / self.seg[i])[:, None]
+        j = (i + 1) % m
+        pos = self.P[i] * (1.0 - t) + self.P[j] * t
+        n = self.N[i] * (1.0 - t) + self.N[j] * t
+        return pos, n / np.linalg.norm(n, axis=1, keepdims=True)
+
+    def arc_to(point_fn):
+        """Arc length from the first point to the first vertex (going counter-clockwise) where point_fn(P) is True."""
+        hit = np.flatnonzero(point_fn(self.P))
+        return float(self.start[hit[0]])
+
+    self.at = at
+    self.arc_to = arc_to
+    self.P = P = np.asarray(P, float)
+    E = np.roll(P, -1, axis=0) - P
+    self.seg = np.linalg.norm(E, axis=1)
+    T = E / self.seg[:, None]
+    self.start = np.concatenate([[0.0], np.cumsum(self.seg)])
+    self.total = float(self.start[-1])
+    nrm = np.stack([T[:, 1], -T[:, 0]], 1)
+    vn = np.roll(nrm, 1, axis=0) + nrm
+    self.N = vn / np.linalg.norm(vn, axis=1, keepdims=True)
+    return self
+
+
+def half_wrap(path, extra=WRAP):
+    """Half length of a drawer front along the outline: the straight front, the corner arc and `extra` on the side."""
+    x1 = CARC_X[1]
+    s_arc_end = path.arc_to(lambda P: P[:, 0] > x1 - 1e-6)            # first vertex on the right wall = end of the arc
+    return s_arc_end + extra
+
+
+# ---------------------------------------------------------------- the carcass
+def carcass(mat_wall=0, mat_kick=1):
+    """The carcass tube: open at the foot and the top, kick plate and roll in role `mat_kick`, walls in `mat_wall`."""
+    P = outline()
+    a = np.linspace(0.0, 0.5 * math.pi, 5)[1:]
+    cove = [(ROLL_R + COVE_R * math.sin(t), KICK_Z - COVE_R + COVE_R * math.cos(t)) for t in a[::-1]]
+    roll = [(ROLL_R * (1.0 - math.cos(t)), WALL_Z - ROLL_R * math.sin(t)) for t in list(a[::-1][1:]) + [0.0]]
+    # from the floor up: the kick wall, the cove, the underside of the overhang, the convex roll, the wall
+    profile = [(ROLL_R + COVE_R, 0.0)] + cove + [(ROLL_R, KICK_Z)] + roll + [(0.0, Z_TOP)]
+    rings = geo.offset_rings(P, profile)
+    m = geo.cage(rings, closed=True, caps=(None, None), mat=mat_wall)
+    m.assign(mat_kick, lambda c, n: c[:, 2] < WALL_Z - 1e-6)
+    return m
+
+
+# ---------------------------------------------------------------- fronts and joints
+def _bend(mesh, path, zc, gap, crown=0.0, h=1.0, t=1.0):
+    """Bend a flat part built in (s, v, w) = (x, y, z) onto the outline: position = outline(s) + normal(s) * (gap + w) at
+    height zc + v. The crown lifts the outer face by up to `crown` at the middle row (v = 0), nothing at the top and bottom
+    edges, and fades out round the corners (it is there only where the surface faces the front, never on the sides)."""
+    V = mesh.V
+    s, v, w = V[:, 0], V[:, 1], V[:, 2]
+    pos, n = path.at(s)
+    if crown:
+        f = np.clip((-n[:, 1] - 0.35) / 0.65, 0.0, 1.0)
+        w = w + crown * (f * f * (3.0 - 2.0 * f)) * np.clip(1.0 - (2.0 * v / h) ** 2, 0.0, 1.0) * np.clip(w / t, 0.0, 1.0)
+    out = np.column_stack([pos + n * (gap + w)[:, None], zc + v])
+    m = mesh.copy()
+    m.V = out
+    return m
+
+
+def front(path, z0, z1, half, mat=0, div=0.014):
+    """One drawer front between heights z0 and z1, running `half` either side of the middle of the front."""
+    h, t = z1 - z0, FRONT_T
+    box = geo.rounded_box((2.0 * half, h, t), center=(0.0, 0.0, t / 2), r=0.0035, k=2, div=div, mat=mat)
+    return _bend(box, path, (z0 + z1) / 2, GAP, CROWN, h, t)
+
+
+def joint(path, z0, z1, half, mat=0, div=0.012):
+    """The dark reveal strip of the gap between two fronts (z0..z1), lying on the carcass inside the gap."""
+    h, t = (z1 - z0) + 0.003, 0.0015
+    box = geo.rounded_box((2.0 * half - 0.02, h, t), center=(0.0, 0.0, t / 2), r=0.0006, k=1, div=div, mat=mat)
+    return _bend(box, path, (z0 + z1) / 2, SEAT, 0.0, h, t)
+
+
+def fronts(mats=(0, 1, 2)):
+    """The three drawer fronts merged into one mesh, front i in role mats[i]."""
+    path = Path(outline())
+    half = half_wrap(path)
+    return geo.merge([front(path, z0, z1, half, mat=mats[i]) for i, (z0, z1) in enumerate(ROWS)])
+
+
+def joints(mat=0):
+    path = Path(outline())
+    half = half_wrap(path)
+    return geo.merge([joint(path, z0, z1, half, mat=mat) for z0, z1 in JOINTS])
+
+
+def pull_centre():
+    """x of the middle of the front and y of the outer face of a front at its middle row (the crown included): PED_Y[0]."""
+    return (CARC_X[0] + CARC_X[1]) / 2, CARC_Y[0] - GAP - FRONT_T - CROWN
+
+
+# ================================================================= outlines
+def rrect(w, h, r, n=6, inset=0.0):
+    """Counter-clockwise outline (list of (x, y), 4 * (n + 1) points) of a w x h rectangle centred on the origin with
+    corner radius r, shrunk by `inset` on every side. The radius shrinks with the inset (never below 0.1 mm), so every
+    inset of the same (w, h, r, n) has the same point count and point k of one ring faces point k of the next."""
+    hw, hh = w / 2.0 - inset, h / 2.0 - inset
+    if hw <= 0 or hh <= 0:
+        raise ValueError(f"rrect {w} x {h} inset {inset}: nothing left")
+    rr = max(min(r - inset, hw, hh), 1e-4)
+    out = []
+    for cx, cy, a0 in ((hw - rr, hh - rr, 0.0), (rr - hw, hh - rr, 90.0), (rr - hw, rr - hh, 180.0),
+                       (hw - rr, rr - hh, 270.0)):
+        for k in range(n + 1):
+            a = math.radians(a0 + 90.0 * k / n)
+            out.append((cx + rr * math.cos(a), cy + rr * math.sin(a)))
+    return out
+
+
+# ================================================================= bent tubes
+def _sub(a, b):
+    return tuple(x - y for x, y in zip(a, b))
+
+
+def _add(a, b):
+    return tuple(x + y for x, y in zip(a, b))
+
+
+def _mul(a, s):
+    return tuple(x * s for x in a)
+
+
+def _dot(a, b):
+    return sum(x * y for x, y in zip(a, b))
+
+
+def _cross(a, b):
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+def _len(a):
+    return math.sqrt(_dot(a, a))
+
+
+def _unit(a):
+    n = _len(a)
+    if n < 1e-12:
+        raise ValueError("round_path: two corner points coincide")
+    return _mul(a, 1.0 / n)
+
+
+def _rotate(v, axis, ang):
+    """Rodrigues: v rotated about the unit `axis` by `ang`."""
+    c, s = math.cos(ang), math.sin(ang)
+    return _add(_add(_mul(v, c), _mul(_cross(axis, v), s)), _mul(axis, _dot(axis, v) * (1.0 - c)))
+
+
+def round_path(pts, radii, arc_deg=6.0, step=0.05, closed=False):
+    """Dense centre line through the corner points `pts` (3-tuples) with a circular fillet of radius radii[i] (a number or
+    one per point) at every corner: the interior corners of an open path, all corners of a closed one. Straight runs are
+    cut into pieces of at most `step`, arcs get a point per `arc_deg`. A fillet that would not fit between its
+    neighbours is shortened to half of the shorter adjacent run (so two fillets of one run never overlap). A closed path
+    does not repeat its first point. Returns a list of 3-tuples without repeated points."""
+    P = [tuple(float(c) for c in p) for p in pts]
+    n = len(P)
+    if n < 2:
+        raise ValueError("round_path needs at least two points")
+    rad = list(radii) if isinstance(radii, (list, tuple)) else [float(radii)] * n
+    corners = []                                     # per point: None or (A, B, centre, axis, turn angle)
+    for i in range(n):
+        if not closed and i in (0, n - 1):
+            corners.append(None)
+            continue
+        p0, p1, p2 = P[(i - 1) % n], P[i], P[(i + 1) % n]
+        d1, d2 = _unit(_sub(p1, p0)), _unit(_sub(p2, p1))
+        cosang = max(-1.0, min(1.0, _dot(d1, d2)))
+        turn = math.acos(cosang)
+        r = float(rad[i])
+        if turn < 1e-6 or r <= 0.0:
+            corners.append(None)
+            continue
+        if turn > math.pi - 1e-6:
+            raise ValueError(f"round_path: corner {i} doubles back")
+        t = r * math.tan(turn / 2.0)
+        tmax = 0.5 * min(_len(_sub(p1, p0)), _len(_sub(p2, p1)))
+        if t > tmax:
+            r, t = tmax / math.tan(turn / 2.0), tmax
+        axis = _unit(_cross(d1, d2))
+        a, b = _sub(p1, _mul(d1, t)), _add(p1, _mul(d2, t))
+        centre = _add(p1, _mul(_unit(_sub(d2, d1)), r / math.cos(turn / 2.0)))
+        corners.append((a, b, centre, axis, turn))
+
+    out = []
+
+    def emit(p):
+        if not out or _len(_sub(p, out[-1])) > 1e-9:
+            out.append(p)
+
+    def between(a, b):                              # points strictly between a and b, at most `step` apart
+        m = max(int(math.ceil(_len(_sub(b, a)) / step - 1e-9)), 1)
+        for k in range(1, m):
+            emit(_add(a, _mul(_sub(b, a), k / m)))
+
+    entry = [c[0] if c else P[i] for i, c in enumerate(corners)]       # where the path reaches / leaves corner i
+    leave = [c[1] if c else P[i] for i, c in enumerate(corners)]
+    for i in range(n):
+        c = corners[i]
+        if c is None:
+            emit(P[i])
+        else:
+            a, b, centre, axis, turn = c
+            m = max(int(math.ceil(math.degrees(turn) / arc_deg - 1e-9)), 1)
+            va = _sub(a, centre)
+            for k in range(m):
+                emit(_add(centre, _rotate(va, axis, turn * k / m)))
+            emit(b)
+        if closed:
+            between(leave[i], entry[(i + 1) % n])
+        elif i < n - 1:
+            between(leave[i], entry[i + 1])
+    if closed and len(out) > 1 and _len(_sub(out[0], out[-1])) < 1e-9:
+        out.pop()
+    return out
+
+
+# ================================================================= desk dimensions
+DESK_W, DESK_D, DESK_H = 1.20, 0.60, 0.74
+TOP_T = 0.03
+SLAB_Z0 = DESK_H - TOP_T
+LEG_X = 0.58                             # plane of the tubular loop
+LEG_Y = 0.255
+LEG_R = 0.0125
+PANEL_Y = (0.264, 0.28)
+PANEL_Z0 = 0.30
+
+
+# ================================================================= small helpers
+def _opt(K, key, default):
+    v = K.slots.get(key, default)
+    if v not in kit.DAWN:
+        raise ValueError(f"{K.name}: option {key!r} must be a palette slot ({', '.join(sorted(kit.DAWN))}), not {v!r}")
+    return v
+
+
+def _opt_list(K, key, default, n):
+    v = K.slots.get(key, default)
+    if isinstance(v, str):
+        v = [s.strip() for s in v.split(",") if s.strip()]
+    v = list(v) or list(default)
+    out = [v[i % len(v)] for i in range(n)]
+    for s in out:
+        if s not in kit.DAWN:
+            raise ValueError(f"{K.name}: option {key!r} must name palette slots ({', '.join(sorted(kit.DAWN))}), not {s!r}")
+    return out
+
+
+def _pastel(K, slot, lift=0.18, chroma=1.0):
+    """A palette slot lifted toward the text colour (a pastel plastic); `chroma` scales its saturation after the lift."""
+    w = {"text": lift}
+    w[slot] = w.get(slot, 0.0) + 1.0 - lift
+    return K.blend(chroma=chroma, **w)
+
+
+def _lofted(rings, mats, cap_a=None, cap_b=None, crisp=(False, False), smooth=True):
+    """Closed body from rings (lists of 3D points of equal length): quad strips between consecutive rings (material
+    mats[i] for strip i, smooth shaded) and n-gon caps on the first / last ring (material index or None; crisp = the
+    rim of the cap is a sharp edge). Normals are made to point outward. -> polygons."""
+    bm = geo.Poly()
+    vr = [[bm.vert(p) for p in ring] for ring in rings]
+    n = len(vr[0])
+    for i in range(len(vr) - 1):
+        for j in range(n):
+            bm.face((vr[i][j], vr[i][(j + 1) % n], vr[i + 1][(j + 1) % n], vr[i + 1][j]), mats[i], smooth)
+    for ring, mat, hard in ((vr[0], cap_a, crisp[0]), (vr[-1], cap_b, crisp[1])):
+        if mat is not None:
+            bm.face(ring, mat)
+            if hard:
+                bm.sharp([(ring[k], ring[(k + 1) % n]) for k in range(n)])
+    bm.recalc_face_normals()
+    return bm
+
+
+def _rbox(size, r, mat=0, seg=2):
+    """Box with rounded edges (radius r, seg segments), centred on the origin: flat faces flat, roundings smooth."""
+    b = geo.cube(1.0)
+    b.V = b.V * np.array(size)
+    b.bevel(r, seg)
+    b.mat = np.full(len(b.faces), mat)
+    b.smooth(abs(b.normals).max(axis=1) < 0.999)
+    return b
+
+
+def _put(bm, src, loc=(0.0, 0.0, 0.0), rot=None):
+    """Append (and free) `src` at `loc`; rot = a 3x3 / 4x4 matrix applied first."""
+    m = geo.translation(loc)
+    if rot is not None:
+        m = m @ rot
+    geo.bm_append(bm, src, m)
+
+
+def _tube(bm, pts, r, sides=16, mat=0, cap=("flat", "flat"), closed=False, up=(0, 0, 1)):
+    return geo.bm_tube(bm, [geo.vec(p) for p in pts], r, sides=sides, mat=mat, cap=cap, closed=closed, up=up, uv=False)
+
+
+def _chrome_mat(K, rough=0.16, metal=0.9):
+    """Chrome-look steel: metallic, low roughness, tinted from the text / subtle slots. A tenth of it is not metal, so a
+    tube still has a body (and does not turn black) where the room offers it nothing to reflect."""
+    return K.simple_mat("chrome", K.blend(text=.72, subtle=.28), rough=rough, metal=metal, spec=0.5)
+
+
+# ================================================================= desk
+def _desk_top(K, mats):
+    """The slab: rounded rectangle, rings from the underside up. Material 0 laminate (the top inside the band), 1 edge
+    band (wall, 6 mm round-over and a rim 11 mm wide on the top: a coloured border), 2 underside."""
+    rt, band = 0.006, 0.011
+    prof = [(0.0025, SLAB_Z0), (0.0, SLAB_Z0 + 0.0025)]
+    prof += [(rt - rt * math.sin(math.radians(a)), DESK_H - rt + rt * math.cos(math.radians(a)))
+             for a in (90.0, 67.5, 45.0, 22.5, 0.0)]
+    prof.append((band, DESK_H))
+    rings = [[(x, y, z) for x, y in rrect(DESK_W, DESK_D, 0.04, n=9, inset=i)] for i, z in prof]
+    bm = _lofted(rings, [1] * (len(rings) - 1), cap_a=2, cap_b=0, crisp=(True, True))
+    return K.to_obj("top", bm, mats)
+
+
+def _shell_obj(K, base, mesh, mats):
+    """A `core.shell.Mesh` as the object `<name>_<base>`; the roles of its faces index `mats`."""
+    return kit.mesh_object(K.oname(base), mesh, K.root, lambda role: mats[role])
+
+
+def _desk_pedestal(K, mats):
+    """The carcass: a hollow tube with big plan corners, laminate walls (role 0), the rolled foot and kick plate (role 1)."""
+    return _shell_obj(K, "pedestal", carcass(0, 1), mats)
+
+
+def _desk_drawers(K, mats):
+    """Three drawer fronts wrapped round the corners, one material each."""
+    return _shell_obj(K, "drawers", fronts((0, 1, 2)), mats)
+
+
+def _desk_joints(K, mat):
+    """Dark reveal strips in the gaps between the fronts."""
+    return _shell_obj(K, "joints", joints(0), [mat])
+
+
+def _desk_handles(K, mat):
+    """A chrome bar pull on the flat of each front, standing 5 mm off it on two posts."""
+    bm = geo.Poly()
+    xc, yf = pull_centre()
+    for za, zb in ROWS:
+        zc = (za + zb) / 2
+        _tube(bm, [(xc - 0.032, yf - 0.0105, zc), (xc + 0.032, yf - 0.0105, zc)], 0.0055, sides=14, cap=("round", "round"))
+        for s in (-1, 1):
+            _tube(bm, [(xc + s * 0.022, yf + 0.001, zc), (xc + s * 0.022, yf - 0.0105, zc)], 0.004, sides=10,
+                  cap=("none", "none"))
+    return K.to_obj("handles", bm, [mat])
+
+
+def _desk_frame(K, mat):
+    """One closed loop of tube in the plane x = LEG_X: floor rail, two legs, a rail tight under the top."""
+    bm = geo.Poly()
+    z_lo, z_hi = LEG_R, SLAB_Z0 - LEG_R - 0.0004
+    corners = [(LEG_X, -LEG_Y, z_lo), (LEG_X, -LEG_Y, z_hi), (LEG_X, LEG_Y, z_hi), (LEG_X, LEG_Y, z_lo)]
+    path = round_path(corners, 0.055, arc_deg=7.5, step=0.05, closed=True)
+    _tube(bm, path, LEG_R, sides=18, closed=True, up=(1, 0, 0))
+    return K.to_obj("frame", bm, [mat])
+
+
+def _desk_panel(K, mat):
+    """The modesty panel at the back; its left end is buried in the rounded back corner of the carcass."""
+    bm = geo.Poly()
+    x0, x1 = -0.37, LEG_X
+    z1 = SLAB_Z0 - 0.0001
+    p = _rbox((x1 - x0, PANEL_Y[1] - PANEL_Y[0], z1 - PANEL_Z0), 0.0025, mat=0)
+    _put(bm, p, ((x0 + x1) / 2, (PANEL_Y[0] + PANEL_Y[1]) / 2, (PANEL_Z0 + z1) / 2))
+    return K.to_obj("panel", bm, [mat])
+
+
+def _box_collider(K, base, size, centre, rot=(0.0, 0.0, 0.0)):
+    """Hidden box (not rendered, drawn as wire) for the solvers: a spec {"type": "box", "object": ...} takes its bounds."""
+    bm = geo.Poly()
+    geo.bm_box(bm, size, (0, 0, 0))
+    return K.collider(K.to_obj(base, bm, [], loc=centre, rot=rot))
+
+
+def bedroom_desk(name, root, slots=None):
+    K = kit.Kit(name, root, slots)
+    edge_slot = _opt(K, "edge", "pine")
+    drawer_slots = _opt_list(K, "drawers", ("foam", "love", "gold"), 3)
+    laminate = kit.materials.bedroom_furniture.laminate_mat(K, K.blend(text=.62, subtle=.28, gold=.10), K.blend(text=.50, subtle=.40, gold=.10),
+                             K.blend(text=.9, gold=.1))
+    edge = kit.materials.bedroom_furniture.paint_mat(K, "edge", _pastel(K, edge_slot, 0.10), rough=0.4, coat=0.12)
+    under = K.simple_mat("underside", K.blend(subtle=.3, overlay=.7), rough=0.65, spec=0.3)
+    plinth = K.simple_mat("plinth", K.blend(overlay=.7, muted=.3), rough=0.6, spec=0.3)
+    joint = K.simple_mat("joint", K.blend(base=.85, overlay=.15), rough=0.85, spec=0.1)
+    drawers = [kit.materials.bedroom_furniture.paint_mat(K, f"drawer{i + 1}", _pastel(K, s), rough=0.36, coat=0.2) for i, s in enumerate(drawer_slots)]
+    chrome = _chrome_mat(K)
+    panel = kit.materials.bedroom_furniture.paint_mat(K, "panel", K.blend(text=.55, subtle=.30, gold=.08, overlay=.07), rough=0.5, coat=0.05)
+    _desk_top(K, [laminate, edge, under])
+    _desk_pedestal(K, [laminate, plinth])
+    _desk_drawers(K, drawers)
+    _desk_joints(K, joint)
+    _desk_handles(K, chrome)
+    _desk_frame(K, chrome)
+    _desk_panel(K, panel)
+    px0, px1 = PED_X
+    py0, py1 = PED_Y
+    col_top = _box_collider(K, "col_top", (DESK_W, DESK_D, TOP_T), (0.0, 0.0, DESK_H - TOP_T / 2))
+    col_ped = _box_collider(K, "col_pedestal", (px1 - px0, py1 - py0, SLAB_Z0),
+                            ((px0 + px1) / 2, (py0 + py1) / 2, SLAB_Z0 / 2))
+    use = {
+        "rest": [{"name": "top", "type": "plane", "center": [0.0, 0.0, DESK_H], "normal": [0, 0, 1],
+                  "size": [DESK_W, DESK_D]},
+                 {"name": "front", "type": "edge", "a": [-0.3, -DESK_D / 2, DESK_H], "b": [0.3, -DESK_D / 2, DESK_H],
+                  "normal": [0, 0, 1]}],
+        "look": [{"name": "top", "point": [0.0, 0.0, DESK_H]}],
+    }
+    colliders = [{"type": "box", "object": o.name, "rnd": 0.008, "tag": name} for o in (col_top, col_ped)]
+    return K.card(use=use, colliders=colliders, origin="floor_center", front="-Y")
+
+
+kit.card(bedroom_desk(kit.name, kit.root, slots))

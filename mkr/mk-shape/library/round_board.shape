@@ -1,0 +1,204 @@
+"""    [[prop]]
+    name = "tightrope"
+    card = "library:line"
+    at = [-2.0, 0.0, 0.0]
+    slots = { length = 40, ticks = 0.6, bar = 4, ripples = [[3.79, 4.5, -0.04]] }   # [t, x, amp]
+    [[key]]                                   # the line retracts into its +X end and shoots back out
+    target = "tightrope"
+    prop = "extent"
+    keys = [[17.36, 1.0], [17.42, 0.0], [17.83, 0.0], [17.86, 1.0]]
+
+    [[prop]]
+    name = "bh"
+    card = "library:hole"                     # a black sphere: root property `breathe` scales it
+    at = [38.0, 0.0, 0.0]
+    slots = { radius = 1.6 }
+
+    [[prop]]
+    name = "board"
+    card = "library:round_board"              # rings `board_r<i>` turn by omega_i * `phase`; overlays `board_hot_r<i>s<j>`
+    at = [38.0, 0.0, 0.0]
+    slots = { inner = 2.4, width = 0.9, rings = 6, sectors = 16 }
+
+    [[prop]]
+    name = "knight1"
+    card = "library:chess"
+    parent = "board_r3"                       # it rides the ring
+    slots = { piece = "knight", height = 2.2, color = "#F4F6FF", metal = 0.6 }
+
+    [[prop]]
+    name = "sky"
+    card = "library:stars"                    # flat stars facing -Y: [x, z, size, t] in the root's frame
+    at = [0.0, 3.0, 0.0]
+    slots = { points = [[1.0, 2.2, 1.0, 0.0], [1.6, 2.6, 0.8, 0.38]], lines = true }
+
+    [[prop]]
+    name = "ground"
+    card = "library:floor"                    # to the horizon: mirror | chess | grid | asphalt
+    slots = { kind = "chess", cell = 2.0, color = "text", fade = [40, 220] }   # fade_to = "clear": the world beyond
+
+    [[prop]]
+    name = "warp"
+    card = "library:starfield"                # streaks along -X past the root, two tiles leapfrogging
+    slots = { speed = 14, streak = 1.2, surge = [[11.0, 0.0], [12.2, 90.0]] }
+
+    [[prop]]
+    name = "accretion"
+    card = "library:disc"                     # a glowing ring round the hole, its streaks orbiting (Kepler)
+    at = [38.0, 0.0, 0.0]
+    rot = [12.0, 0.0, 0.0]
+    slots = { inner = 2.0, outer = 7.5, color = "iris", spin = 0.3 }
+
+Objects: line `<name>_seg<k>` (k from the anchor) and `<name>_tick<j>` (tagged `mk_line`), hole `<name>_shadow` (tagged
+`mk_hole` = its radius), board `<name>_r<i>` and `<name>_hot_r<i>s<j>` (hidden: a [[key]] on `hide_render` shows an
+attacked square), chess `<name>_piece`, stars `<name>_star<i>` and `<name>_line<i>` (from star i to i + 1), floor
+`<name>_floor`, starfield `<name>_tile0` / `<name>_tile1`, disc `<name>_disc`.
+Materials `<name>_line`, `<name>_shadow`, `<name>_light` / `<name>_dark` / `<name>_hot`, `<name>_piece`, `<name>_star`,
+`<name>_floor`, `<name>_disc`: a vector look's `[vector] materials` rules give them tones by these names."""
+import math
+
+import numpy as np
+
+BOARD = {"inner": 2.2, "width": 0.8, "rings": 6, "sectors": 16, "thick": 0.05, "gap": 0.03, "omega": 1.0,
+         "kepler": -1.5, "light": "text", "dark": "#000000", "hot": "love"}
+
+
+def options(defaults, slots, what):
+    """The prop's options: `defaults` with the `slots` given laid over them. A slot that is no option and no palette
+    colour override (`#hex` under a palette slot's name) is a SpaceError listing the options."""
+    out = {k: (dict(v) if isinstance(v, dict) else list(v) if isinstance(v, list) else v) for k, v in defaults.items()}
+    colours = set(kit.PALETTES["rose-pine"])
+    for k, v in (slots or {}).items():
+        if k in out:
+            out[k] = v
+        elif not (k in colours and isinstance(v, str)):
+            raise ValueError(f"{what}: unknown option {k!r} (options: {', '.join(sorted(defaults))})")
+    return out
+
+
+def _positive(o, keys, what):
+    for k in keys:
+        if not isinstance(o[k], (int, float)) or o[k] <= 0:
+            raise ValueError(f"{what}: {k} must be a positive number, not {o[k]!r}")
+
+
+# ================================================================================================================ board
+def board_options(slots):
+    o = options(BOARD, slots, "round_board")
+    _positive(o, ("inner", "width", "thick"), "round_board")
+    for k in ("rings", "sectors"):
+        if not isinstance(o[k], int) or o[k] < 1:
+            raise ValueError(f"round_board: {k} is a whole number of at least 1, not {o[k]!r}")
+    if o["sectors"] % 2:
+        raise ValueError("round_board: sectors must be even, or the colours do not alternate round a ring")
+    if not 0 <= o["gap"] < o["width"]:
+        raise ValueError("round_board: gap is metres between cells, less than a ring's width")
+    return o
+
+
+def radii(inner, width, rings):
+    """[(r0, r1)] of each ring from the centre out."""
+    return [(inner + i * width, inner + (i + 1) * width) for i in range(rings)]
+
+
+def omegas(o):
+    """Each ring's turn per unit of the root's `phase`: omega * (r_mid / r_mid_0) ** kepler."""
+    mids = [0.5 * (a + b) for a, b in radii(o["inner"], o["width"], o["rings"])]
+    return [float(o["omega"]) * (m / mids[0]) ** float(o["kepler"]) for m in mids]
+
+
+def light(ring, sector):
+    """True for a light cell: they alternate round a ring and from ring to ring."""
+    return (ring + sector) % 2 == 0
+
+
+def cell_mesh(r0, r1, a0, a1, thick, gap, mat=0, steps=None):
+    """An annular-sector slab from radius r0 to r1 and angle a0 to a1 (radians), its top at z = 0 and `thick` deep,
+    inset by gap / 2 on every side (radially and along the arc, in metres)."""
+    g = gap / 2.0
+    r0, r1 = r0 + g, r1 - g
+    da = g / max(0.5 * (r0 + r1), 1e-6)
+    a0, a1 = a0 + da, a1 - da
+    n = steps or max(2, int(math.ceil((a1 - a0) * r1 / 0.15)))
+    ang = np.linspace(a0, a1, n + 1)
+    c, s = np.cos(ang), np.sin(ang)
+    V = []
+    for z in (0.0, -thick):
+        for r in (r0, r1):
+            V.append(np.stack([r * c, r * s, np.full(n + 1, z)], 1))
+    V = np.concatenate(V)                         # blocks: top inner, top outer, bottom inner, bottom outer
+    ti, to, bi, bo = (np.arange(n + 1) + k * (n + 1) for k in range(4))
+    j, j1 = np.arange(n), np.arange(1, n + 1)
+    Q = [np.stack([ti[j], to[j], to[j1], ti[j1]], 1),             # top (normals up)
+         np.stack([bi[j], bi[j1], bo[j1], bo[j]], 1),             # bottom
+         np.stack([to[j], bo[j], bo[j1], to[j1]], 1),             # outer wall
+         np.stack([ti[j], ti[j1], bi[j1], bi[j]], 1),             # inner wall
+         np.array([[ti[0], bi[0], bo[0], to[0]], [ti[n], to[n], bo[n], bi[n]]])]   # the two ends
+    return geo.Mesh(V, np.concatenate(Q), mat=mat)
+
+
+def ring_mesh(o, ring):
+    """One ring's cells as one mesh: material 0 the light cells, 1 the dark."""
+    r0, r1 = radii(o["inner"], o["width"], o["rings"])[ring]
+    step = 2.0 * math.pi / o["sectors"]
+    return geo.merge([cell_mesh(r0, r1, k * step, (k + 1) * step, o["thick"], o["gap"], 0 if light(ring, k) else 1)
+                     for k in range(o["sectors"])])
+
+
+def hot_mesh(o, ring, sector, lift=0.004):
+    """The overlay of one cell: a thin slab just above it."""
+    r0, r1 = radii(o["inner"], o["width"], o["rings"])[ring]
+    step = 2.0 * math.pi / o["sectors"]
+    return cell_mesh(r0, r1, sector * step, (sector + 1) * step, 0.004, o["gap"]).moved((0.0, 0.0, lift))
+
+
+def _colour(spec, slots):
+    palette = {k: v for k, v in slots.items() if isinstance(v, str) and (v.startswith("#") or k in kit.PALETTES["rose-pine"])}
+    return kit.linear(kit.resolve(spec, palette))
+
+
+def _driver(owner, path, expr, root, prop, index=-1):
+    """A driver `expr` on owner[path] whose one variable is the root's custom property `prop`, by its first letter."""
+    kit.drive(owner, path, expr, index, (prop[0], root, f'["{prop}"]'))
+
+
+def _live(root, prop, value, doc):
+    kit.prop(prop, float(value), doc=doc)
+
+
+def _bounds(lo, hi):
+    return {"min": [round(float(v), 4) for v in lo], "max": [round(float(v), 4) for v in hi]}
+
+
+# ================================================================================================================ board
+
+
+name = kit.name
+root = kit.root
+o = board_options(slots)
+kit.clear_drivers(root)
+_live(root, "phase", 0.0, "how far the rings have turned: ring i is at omega_i * phase radians")
+s = slots or {}
+mats = [kit.materials.space.flat(f"{name}_light", _colour(o["light"], s), rough=0.25),
+        kit.materials.space.flat(f"{name}_dark", _colour(o["dark"], s), rough=0.5),
+        kit.materials.space.flat(f"{name}_hot", _colour(o["hot"], s), rough=0.5, glow=1.0)]
+om = omegas(o)
+rings = []
+for i in range(o["rings"]):
+    ob = kit.mesh_object(f"{name}_r{i}", ring_mesh(o, i), root, lambda role: mats[role])
+    ob.rotation_mode = "XYZ"
+    kit.exempt(ob, "a board's cells")
+    _driver(ob, "rotation_euler", f"p * {om[i]:.8g}", root, "phase", 2)
+    rings.append(ob.name)
+    for j in range(o["sectors"]):
+        hot = kit.mesh_object(f"{name}_hot_r{i}s{j}", hot_mesh(o, i, j), ob, lambda _r: mats[2])
+        hot.hide_render = True
+        hot.hide_viewport = False
+        kit.exempt(hot, "a highlight")
+R = o["inner"] + o["rings"] * o["width"]
+kit.card({"size": [2 * R, 2 * R, o["thick"]], "origin": "center", "front": "-Y", "blocks": False,
+        "bounds": _bounds((-R, -R, -o["thick"]), (R, R, 0.0)), "layers": [],
+        "board": {"rings": rings, "omega": [round(w, 6) for w in om], "sectors": o["sectors"],
+                  "radii": [[round(a, 4), round(b, 4)] for a, b in radii(o["inner"], o["width"], o["rings"])]},
+        "use": {"rest": [{"name": "top", "type": "plane", "center": [0.0, 0.0, 0.0], "radius": round(R, 4)}],
+                "look": [{"name": "centre", "point": [0.0, 0.0, 0.0]}]}})

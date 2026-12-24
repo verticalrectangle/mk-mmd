@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["mkr", "mkr-shade", "mkr-post", "mkr-gpulock", "mkr-solve", "mkr-rig"]
+members = ["mkr", "mkr-shade", "mkr-post", "mkr-gpulock", "mkr-solve", "mkr-rig", "mk-base", "mk-geo", "mk-mat", "mk-props", "mk-model", "mk-model-out", "mk-model-make", "mk-scene", "mk-build", "mk-film", "mk-tools", "mk", "mk-kit", "mk-shape", "mk-model-core", "mk-model-body", "mk-ctx", "mk-stage-body", "mk-stage-cut", "mk-stage-sim", "mk-bake", "mk-run", "mk-measure"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,15 +11,50 @@ publish = false
 [workspace.dependencies]
 mkr-shade = { path = "mkr-shade" }
 mkr-gpulock = { path = "mkr-gpulock" }
+mkr = { path = "mkr" }
+mkr-post = { path = "mkr-post" }
+mkr-rig = { path = "mkr-rig" }
+mkr-solve = { path = "mkr-solve" }
+mk-base = { path = "mk-base" }
+mk-geo = { path = "mk-geo" }
+mk-kit = { path = "mk-kit" }
+mk-shape = { path = "mk-shape" }
+mk-ctx = { path = "mk-ctx" }
+mk-stage-body = { path = "mk-stage-body" }
+mk-stage-cut = { path = "mk-stage-cut" }
+mk-stage-sim = { path = "mk-stage-sim" }
+mk-bake = { path = "mk-bake" }
+mk-run = { path = "mk-run" }
+mk-model-core = { path = "mk-model-core" }
+mk-model-body = { path = "mk-model-body" }
+mk-mat = { path = "mk-mat" }
+mk-props = { path = "mk-props" }
+mk-model = { path = "mk-model" }
+mk-model-out = { path = "mk-model-out" }
+mk-model-make = { path = "mk-model-make" }
+mk-scene = { path = "mk-scene" }
+mk-build = { path = "mk-build" }
+mk-film = { path = "mk-film" }
+mk-tools = { path = "mk-tools" }
+mk-measure = { path = "mk-measure" }
+toml = { version = "0.9", features = ["preserve_order"] }
+flate2 = "1"
+sha2 = "0.10"
+blake3 = { version = "1", features = ["pure"] }
+unicode-normalization = "0.1"
+ttf-parser = "0.25"
+realfft = "3"
+encoding_rs = "0.8"
+ab_glyph_rasterizer = "0.1"
 glam = { version = "0.34", features = ["serde", "bytemuck"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 anyhow = "1"
 bytemuck = { version = "1", features = ["derive"] }
 wgpu = "30"
 naga = { version = "30", features = ["wgsl-in"] }
 pollster = "1"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "tga"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "tga", "webp", "gif", "dds", "tiff", "hdr", "exr"] }
 png = "0.17"
 clap = { version = "4", features = ["derive"] }
 rayon = "1"
@@ -32,4 +67,4 @@ opt-level = 1
 opt-level = 3
 
 [profile.release]
-debug = 1
+debug = 0

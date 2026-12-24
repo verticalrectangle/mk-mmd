@@ -1,0 +1,1602 @@
+"""bedroom_80s: an 80s bedroom at night, built from the room outwards: striped wallpaper over a dark herringbone
+parquet, a picture rail with a pink neon tube, a teal six-panel door, a double-hung window with a venetian blind half
+raised, and behind the glass a lit city under a dark sky. A shell only: furniture, lamp, posters and rug are props the
+project places. Dusty violet and blue by night; the 80s is in the pastel trim, the teal door, the chrome and the neon.
+
+    [[set]]
+    name = "room"
+    kind = "bedroom_80s"
+    at = [0, 0, 0]                   # the props' placement rules assume this frame
+    yaw = 0
+
+Frame (metres, Z up, floor z = 0, root at the middle of the room). The interior is x -1.8 .. 1.8, y -1.6 .. 1.6,
+z 0 .. 2.55 (`size`). The window wall is the plane y = +1.6 ("back"; outside is +Y), the door wall x = +1.8 ("right"),
+the left wall x = -1.8 (the bed's), the front wall y = -1.6 (behind the cameras). Walls are 0.2 m thick (`wall`); the
+faces on the card sit exactly on the interior planes. Trim stands off the walls: skirting 0.022 m (0.134 m high),
+picture rail 0.028 m (its top 0.2 m under the ceiling: z 2.285 .. 2.35), casings 0.018 m, sockets 0.009 m, so props
+against a wall should keep about 0.025 m from its plane.
+
+The window. Opening x -0.25 .. 1.05 (centre 0.4, 1.3 m wide), z 0.95 .. 2.15 (1.2 m high) through the 0.2 m wall, so
+the reveal is deep. The painted frame sits 0.09 .. 0.15 m behind the wall face and the glass in its middle (y = 1.72);
+a meeting rail and a muntin make 2 x 2 panes; casing boards 0.075 m wide, an apron, and a sill board whose top is at
+exactly z = 0.95 and which reaches 0.06 m into the room. The venetian blind hangs in front of the casing (outside
+mount): a bullnose headrail above the opening (its bottom at z = 2.22), about 56 aluminium slats of 25 mm with ladder
+strings and a rounded bottom rail, 1.4 m wide, the tilt wand on the left, the lift cord and its tassel on the right.
+Raised half way, the lower part of the window is open and the upper part shows tilted slats. The glass is a clear
+night pane with a faint reflection (a planar probe: what it mirrors is the room, not the sky).
+The door: x = 1.8, y -1.45 .. -0.55, z 0 .. 2.05, a closed six-panel leaf sunk 0.04 m in a pocket of the wall, with
+casing, a lever handle (rose and escutcheon) on the y = -0.55 side and three hinges on the other.
+
+spec keys (all optional)
+    size       [3.6, 3.2, 2.55] interior width (x), depth (y) and height (z). The window and the door keep their
+               absolute positions, so a smaller room may need `window` / `door` too (the spec checks that they fit)
+    wall       0.2  wall thickness (0.16 .. 0.5)
+    open       []   walls and parts to leave out: any of "front", "back", "left", "right", "ceiling", "floor". An open
+               wall takes its skirting, rail and fittings with it. (`mk look --hide <name>_wall_front --hide
+               <name>_ceiling` hides them for one view instead.)
+    window     {x = 0.4, width = 1.3, height = 1.2, sill = 0.95, cols = 2, rows = 2}  centre x, size and sill height
+               of the opening (its top may not rise above H - 0.38); cols x rows panes (rows are sashes: meeting
+               rails; cols: muntins)
+    door       {y = -1.0, width = 0.9, height = 2.05}
+    floor      "herringbone" (0.07 x 0.28 m planks at 45 degrees) or "boards" (0.11 m boards, staggered joints)
+    pendant    true  the ceiling rose with a short flex and a bare bulb (off: a stub, not a lamp)
+    neon       true  the neon tube on the picture rail. false builds neither the tube nor its lights (the `neon`
+               property then stays 0); a number 0 .. 1 is the initial `neon` level (true: 0.7)
+    neon_wall  "left"  whose picture rail carries the tube: "back", "left", "right" or "front"
+    fill       1.0   strength of the ambient fill light under the ceiling, relative
+    seed       80    random tones of the planks
+    render     true  configure EEVEE Next (ray tracing, soft shadows, 48 samples) and AgX "Base Contrast"
+    city       true  the skyline. false builds no city at all (and no near layer); a table overrides the defaults of
+               the `skyline` set (every key of its docstring) and may add `drop` (default 10): how far below the floor
+               the street is, in metres. Defaults: shape "arc", az 90 (+Y), arc 100, distance 380, depth 240,
+               count 150, height [14, 95], footprint [14, 40], core 0.55, seed 7, lit 0.45, aviation 9 (red beacons)
+    near       follows `city`  a second, near layer of low buildings, so the lower half of the window shows rooftops
+               and lit windows instead of fog. false removes it; a table overrides its `skyline` keys (distance 200,
+               height [8, 24], dimmer windows, no beacons, no glow sheet)
+    sky        true  the night sky (the `night_sky` set, which replaces the scene's world). false leaves a plain dim
+               blue world; a table overrides its keys (sub-tables merge key by key). Defaults: zenith base, dome
+               surface, stars of density 3 (fading in between 1.5 and 14 degrees), no moon, a faint violet-rose city
+               glow toward the window (az 90 in the set's frame: the set's yaw is added, the sky itself is in world
+               angles) and thin clouds
+    colors     {role = slot or "#hex"}  overrides of single colour roles (bedroom_colors.roles): paper, paper_light,
+               paper_pin, paper_motif, frieze, ceiling, plaster, outside, trim, trim_dark, door, door_dark, floor_a,
+               floor_b, floor_groove, glass, slat, string, cord, metal, plate, rocker, insert, bulb, neon,
+               neon_tube, and the light tints key, glow, fill, neon_light, world
+    blinds, slat_angle, window_glow, city_glow, neon     initial values of the parameters below
+
+Animatable parameters: custom properties on the set root (key them with `[[key]] target = "room" prop = "blinds"`, or in
+an action). Every shader, light and modifier reads them through drivers; nothing in the set is keyed.
+    blinds       0..1     0 = the blind fully lowered over the window, 1 = fully raised (the slats piled under the
+                          headrail); the lift cord is pulled out as it rises (default 0.5)
+    slat_angle   -85..85  tilt of the slats in degrees: 0 flat; positive lifts the outer (street-side) edge, so the
+                          view looks down through the slats and light from above gets in; negative the other way
+                          (default 20). The key light shines 50 degrees down, so the slat shadows are strongest with
+                          the slats near flat; tilted parallel to the light (about 50) they let all of it through
+    window_glow  0..3     strength of the light that comes in through the window: the key and the soft area light
+                          (default 1)
+    city_glow    0..3     brightness of the city's lit windows, its glow and its beacons; the silhouettes keep their
+                          tone (default 1)
+    neon         0..1     the neon tube's emission and its two lights (default 0.7; 0 = off)
+
+Shapes. Nothing visible has a razor edge: every arris of a board, a reveal or a plate is bevelled (3 mm on the walls,
+casings and frames, 1 - 3.5 mm on the small parts, 3 or more segments), the skirting, the picture rail, the sill board
+and the headrail are swept from rounded sections (mitred at the corners), the parquet planks have a 0.8 mm chamfer, the
+blind's bottom rail, strings, cord and tassel are round. The blockiness audit finds no hard edge (75 degrees or more) in
+any object of the set. `mk_form_exempt` is set on the architecture, which is straight by nature (the four walls, floor,
+ceiling, skirting, picture rail, door casing, window frame and trim, the roof-shadow plane) and on everything outside
+(the far city is boxes at 150 .. 500 m); the door leaf, blind, headrail, fixtures, hardware, neon, clips and ceiling
+rose pass the `form` analysis on their own (scores 0 .. 0.03).
+
+Objects, all named "<name>_<part>", in the child collections <name>_room, _window, _outside and _lights:
+    wall_back, wall_left, wall_right, wall_front   one closed mesh each (slots: wallpaper, reveal paint, outside,
+        door pocket); wall_back has the window opening, wall_right the door pocket, lined in the trim paint. The back
+        and front slabs reach into the side walls, so a corner is two interior planes crossing
+    floor, ceiling, roof_shadow (an invisible plane at the ceiling that only the lights see: hiding `<name>_ceiling`
+    for a plan view does not let the sun and the sky in over the walls), skirting, picture_rail, door_casing,
+    door_leaf, door_hardware, fixtures, fixture_inserts (a light switch and a socket by the door, sockets on the window
+    wall), neon, neon_clips (four ring clips on tabs), ceiling_rose, ceiling_flex, ceiling_bulb
+    window_frame, window_trim (casing, sill board, apron), window_glass, window_mirror (the planar probe),
+    window_blind_head (the bullnose headrail, two brackets, the tilt wand), window_blinds (one mesh:
+    slats, bottom rail, ladder strings, lift cord and tassel, with shapes driven by `blinds` and `slat_angle`),
+    window_blind_slat (hidden: one slat alone)
+    outside (an empty `drop` m below the floor that the skylines hang from), skyline_city, skyline_glow,
+    skyline_land, skyline_beacons, skyline_halos (the city), near_city (the near layer), ground (a dark disc of
+    street level under the window)
+    the world <name>_sky and the node group <name>_params
+Walls are single objects so views can hide them. Materials are procedural nodes: wallpaper stripes, pin stripes,
+diamonds and paper grain (object coordinates), plank tone, grain, groove and varnish (UV maps "plank" and "rand"),
+brush marks on the paint, painted aluminium slats.
+
+Lights (the card's `lights`). window_key: a sun with a 1.5 degree disc that travels 22 degrees off the window's axis
+(towards -x) and 50 degrees down, so it falls on the desk zone, the chair and the rug, not on the far floor; cool
+violet, 1.1 W/m2 x window_glow; it casts the soft-edged shadows of the mullions and the slats (a wider disc would
+wash the slat stripes out: 2 m from the blind the penumbra of a 1.5 degree disc is 5 cm, of a 5 degree one 17 cm,
+seven slat pitches). window_glow: a 1.3 x 1.2 m area light just outside the opening, 22 W x window_glow (the glow on
+the reveals and the sill). fill: a dim blue-violet area light under the ceiling, 7 W, so that no corner is black.
+neon_light and neon_wash: area lights along the tube (one shines down the wall, one up at the frieze and the ceiling),
+9 W and 7 W x neon. The desk lamp, a prop, is meant to dominate the desk; the set alone is a dark, moody,
+blue-violet room.
+
+Notes. `mk look` orbit views use a camera that clips at 100 m, which cuts the city (150 .. 500 m) away: look through
+a [[shot]] camera (clip 5000 m) or `--cam`. Every
+colour is a blend of palette slots (bedroom_colors.py); the set is made for a dark palette (rose-pine-moon), other
+palettes recolour it consistently but the light ones lose the night.
+
+Card: kind "bedroom_80s", paths {}, lights [the light objects], colliders [{"type": "floor", "z": 0.0, "tag": name}],
+room {min [-1.8, -1.6, 0], max [1.8, 1.6, 2.55]}, params {name: initial value} (the five above), and
+    use.rest      floor: a plane at z = 0, normal +Z, size [3.6, 3.2] (the interior)
+    use.surface   wall_back (centre [0, 1.6, 1.275], normal [0, -1, 0], up +Z, size [3.6, 2.55]), wall_left (centre
+                  [-1.8, 0, 1.275], normal [1, 0, 0], size [3.2, 2.55]), wall_right (centre [1.8, 0, 1.275], normal
+                  [-1, 0, 0]), wall_front (centre [0, -1.6, 1.275], normal [0, 1, 0]); the normals point into the
+                  room. window: the glass (centre [0.4, 1.72, 1.55], normal [0, -1, 0], size [1.3, 1.2])
+    use.look      window [0.4, 1.6, 1.55] (the opening, interior side), city (a point of the skyline straight ahead
+                  of the window, about 380 m out), desk_zone [0.4, 1.0, 0.9], bed_zone [-1.3, 0.6, 0.6],
+                  room [0, 0, 1.2]
+    use.obstacles axis-aligned boxes in the set frame that props must not overlap: window (x -0.325 .. 1.125,
+                  y 1.5 .. 1.6, z 0.89 .. 2.265: casing, sill board, apron, blind and headrail) and door (x 1.7 ..
+                  1.8, y -1.525 .. -0.475, z 0 .. 2.125: leaf, handle, casing). The same list is also the card's
+                  top-level `obstacles`, which is where the placement stage reads it.
+Sizes follow the spec (`size`, `window`, `door`). Walls above z 2.28 (H - 0.27) belong to the picture rail, the frieze
+and the neon tube: hang things below that."""
+import math
+
+import numpy as np
+
+BUILD_KEYS = {"name", "kind", "at", "yaw"}                  # keys of the build stage itself
+WALLS = ("back", "left", "right", "front")                  # back = the window wall (+Y), right = the door wall (+X)
+OPENABLE = WALLS + ("ceiling", "floor")
+# animatable parameters: name -> (default, min, max, description); custom properties on the set root
+PARAMS = {
+    "blinds": (0.5, 0.0, 1.0, "venetian blind: 0 = fully lowered over the window, 1 = fully raised (piled at the top)"),
+    "slat_angle": (20.0, -85.0, 85.0, "slat tilt in degrees: 0 flat; positive lifts the outer (street-side) edge"),
+    "window_glow": (1.0, 0.0, 3.0, "strength of the light that comes in through the window (1 = as built)"),
+    "city_glow": (1.0, 0.0, 3.0, "brightness of the city's lit windows, glow and beacons (1 = as built)"),
+    "neon": (0.7, 0.0, 1.0, "the neon strip's brightness (0 = off)"),
+}
+KEYS = BUILD_KEYS | {"size", "wall", "open", "seed", "render", "window", "door", "floor", "pendant", "neon_wall",
+                     "fill", "city", "near", "sky", "colors"} | set(PARAMS)
+WINDOW = {"x": 0.4, "width": 1.3, "height": 1.2, "sill": 0.95, "cols": 2, "rows": 2}
+DOOR = {"y": -1.0, "width": 0.9, "height": 2.05}
+# depth coordinates w (m, outwards from the interior wall plane; negative = in the room)
+CASING_W, CASING_T = 0.075, 0.018        # architrave board: width, how far it stands off the wall
+FRAME_W0, FRAME_W1 = 0.09, 0.15          # window frame (lining): front and back faces; the glass sits half-way
+SILL_OUT = 0.06                          # the sill board's reach into the room
+BLIND_W = -0.035                         # centre plane of the blind's slats (in front of the casing)
+POCKET = 0.10                            # depth of the door pocket in the wall
+LEAF_W0, LEAF_W1 = 0.04, 0.08            # door leaf: front and back faces
+RAIL_DROP = 0.23                         # the picture rail's reference height is this far below the ceiling
+BLIND_OVER = 0.10                        # blind width = window width + this
+HEAD_OVER = 0.07                         # headrail bottom above the opening's top
+HEAD_H = 0.042                           # headrail height
+SLAT_C = 0.025                           # slat chord (m)
+PITCH_MIN = 0.0016                       # pitch of slats stacked on each other
+
+
+def _table(spec, key, defaults, who):
+    """A sub-table merged over its defaults; unknown keys are errors."""
+    over = spec.get(key, {})
+    if not isinstance(over, dict):
+        raise ValueError(f"{who}: {key} must be a table, not {over!r}")
+    bad = sorted(set(over) - set(defaults))
+    if bad:
+        raise ValueError(f"{who}: unknown keys {bad} in {key} (have {sorted(defaults)})")
+    return {**defaults, **over}
+
+
+def _option(spec, key, who):
+    """A true / false / table option -> None (off) or a dict of overrides (empty for true)."""
+    v = spec.get(key, True)
+    if v is False or v is None:
+        return None
+    if v is True:
+        return {}
+    if not isinstance(v, dict):
+        raise ValueError(f"{who}: {key} must be true, false or a table, not {v!r}")
+    return {k: x for k, x in v.items() if k != "on"} if v.get("on", True) else None
+
+
+def parse(name, spec):
+    """The spec with every default filled in and checked -> dict (see the builder's docstring for the keys)."""
+    who = f"bedroom_80s {name!r}"
+    bad = sorted(set(spec) - KEYS)
+    if bad:
+        raise ValueError(f"{who}: unknown keys {bad} (have {sorted(KEYS - BUILD_KEYS)})")
+    try:
+        W, D, H = (float(v) for v in spec.get("size", (3.6, 3.2, 2.55)))
+    except (TypeError, ValueError):
+        raise ValueError(f"{who}: size must be [width, depth, height], not {spec.get('size')!r}")
+    if min(W, D) < 2.0 or not 2.2 <= H <= 4.0:
+        raise ValueError(f"{who}: size must be [width >= 2, depth >= 2, height 2.2 .. 4], not {[W, D, H]}")
+    T = float(spec.get("wall", 0.2))
+    if not 0.16 <= T <= 0.5:
+        raise ValueError(f"{who}: wall must be 0.16 .. 0.5 m, not {T}")
+    shut = spec.get("open", [])
+    shut = [shut] if isinstance(shut, str) else [str(v) for v in shut]
+    if any(v not in OPENABLE for v in shut):
+        raise ValueError(f"{who}: open must list some of {list(OPENABLE)}, not {shut}")
+    win = _table(spec, "window", WINDOW, who)
+    win = {k: (int(v) if k in ("cols", "rows") else float(v)) for k, v in win.items()}
+    win.update(x0=win["x"] - win["width"] / 2, x1=win["x"] + win["width"] / 2, z0=win["sill"],
+               z1=win["sill"] + win["height"])
+    if win["cols"] < 1 or win["rows"] < 1 or win["cols"] > 4 or win["rows"] > 3:
+        raise ValueError(f"{who}: window cols 1 .. 4 and rows 1 .. 3, not {win['cols']} x {win['rows']}")
+    if win["width"] < 0.4 or win["height"] < 0.4 or win["x0"] < -W / 2 + 0.15 - 1e-9 or win["x1"] > W / 2 - 0.15 + 1e-9:
+        raise ValueError(f"{who}: the window (x {win['x0']:.2f} .. {win['x1']:.2f}) must fit the back wall with 0.15 m "
+                         f"to spare and be at least 0.4 m big")
+    if win["z0"] < 0.3 - 1e-9 or win["z1"] > H - 0.38 + 1e-9:
+        raise ValueError(f"{who}: the window (z {win['z0']:.2f} .. {win['z1']:.2f}) must keep 0.3 m to the floor and "
+                         f"0.38 m to the ceiling (headrail and picture rail)")
+    door = _table(spec, "door", DOOR, who)
+    door = {k: float(v) for k, v in door.items()}
+    door.update(y0=door["y"] - door["width"] / 2, y1=door["y"] + door["width"] / 2, z1=door["height"])
+    if (door["width"] < 0.5 or door["y0"] < -D / 2 + 0.15 - 1e-9 or door["y1"] > D / 2 - 0.15 + 1e-9 or
+            door["height"] > H - 0.35):
+        raise ValueError(f"{who}: the door (y {door['y0']:.2f} .. {door['y1']:.2f}, {door['height']} high) must fit "
+                         f"the right wall with 0.15 m to spare")
+    floor = spec.get("floor", "herringbone")
+    if floor not in ("herringbone", "boards"):
+        raise ValueError(f"{who}: floor must be 'herringbone' or 'boards', not {floor!r}")
+    neon = spec.get("neon", True)
+    if neon is True:
+        neon = PARAMS["neon"][0]
+    elif neon is False or neon is None:
+        neon = None
+    else:
+        neon = float(neon)
+    neon_wall = spec.get("neon_wall", "left")
+    if neon_wall not in WALLS:
+        raise ValueError(f"{who}: neon_wall must be one of {list(WALLS)}, not {neon_wall!r}")
+    params = {}
+    for k, (default, lo, hi, _) in PARAMS.items():
+        v = (0.0 if neon is None else neon) if k == "neon" else float(spec.get(k, default))
+        if not lo <= v <= hi:
+            raise ValueError(f"{who}: {k} must be in [{lo}, {hi}], not {v}")
+        params[k] = v
+    city = _option(spec, "city", who)
+    near = _option(spec, "near", who) if "near" in spec else (None if city is None else {})
+    cfg = {"name": name, "size": (W, D, H), "x0": -W / 2, "x1": W / 2, "y0": -D / 2, "y1": D / 2, "H": H, "T": T,
+           "rail_z": H - RAIL_DROP, "open": shut, "seed": int(spec.get("seed", 80)),
+           "render": bool(spec.get("render", True)),
+           "window": win, "door": door, "floor": floor, "pendant": bool(spec.get("pendant", True)), "neon": neon,
+           "neon_wall": neon_wall, "fill": float(spec.get("fill", 1.0)), "params": params,
+           "city": city, "near": near, "sky": _option(spec, "sky", who),
+           "colors": dict(spec.get("colors") or {})}
+    return cfg
+
+
+def wall_frame(cfg, wall):
+    """Frame of a wall: {"origin": a point of the interior plane at u = 0, "U": unit vector along the wall, "O": unit
+    vector into the wall, "n": the interior normal, "u0", "u1": the interior's extent in u}."""
+    x0, x1, y0, y1 = cfg["x0"], cfg["x1"], cfg["y0"], cfg["y1"]
+    if wall == "back":
+        o, U, O, ext = np.array([0.0, y1, 0.0]), np.array([1.0, 0.0, 0.0]), np.array([0.0, 1.0, 0.0]), (x0, x1)
+    elif wall == "front":
+        o, U, O, ext = np.array([0.0, y0, 0.0]), np.array([1.0, 0.0, 0.0]), np.array([0.0, -1.0, 0.0]), (x0, x1)
+    elif wall == "left":
+        o, U, O, ext = np.array([x0, 0.0, 0.0]), np.array([0.0, 1.0, 0.0]), np.array([-1.0, 0.0, 0.0]), (y0, y1)
+    elif wall == "right":
+        o, U, O, ext = np.array([x1, 0.0, 0.0]), np.array([0.0, 1.0, 0.0]), np.array([1.0, 0.0, 0.0]), (y0, y1)
+    else:
+        raise ValueError(f"no wall {wall!r} (have {list(WALLS)})")
+    return {"origin": o, "U": U, "O": O, "n": -O, "u0": ext[0], "u1": ext[1]}
+
+
+def to_world(fr, u, v, w):
+    """World point(s) of frame coordinates (broadcasts)."""
+    u, v, w = (np.asarray(a, float) for a in (u, v, w))
+    return fr["origin"] + u[..., None] * fr["U"] + v[..., None] * np.array([0.0, 0.0, 1.0]) + w[..., None] * fr["O"]
+
+
+def _breaks(*vals):
+    out = []
+    for v in sorted(vals):
+        if not out or v - out[-1] > 1e-9:
+            out.append(v)
+    return out
+
+
+def slab(rect, t, interior, hole=None, pocket=None):
+    """A wall slab in frame coordinates: the rectangle rect = (u0, u1, v0, v1), thickness t along w, with a rectangular
+    `hole` = (hu0, hu1, hv0, hv1) through it (or a pocket of depth `pocket` in the interior face). `interior` = (u0, u1,
+    v0, v1) is the part of the interior plane that is inside the room. Returns (V (n, 3) in (u, v, w), faces [(4
+    vertex indices)], normals (m, 3) the outward normal wanted for each face, tags): tags are "room" (the interior
+    face inside the room), "outer" (everything else on the outside), "reveal" (the sides of the hole or pocket) and
+    "pocket" (the back of a pocket). Every edge is shared by two faces (a closed surface)."""
+    u0, u1, v0, v1 = rect
+    iu0, iu1, iv0, iv1 = interior
+    ub = _breaks(u0, u1, iu0, iu1, *(hole[:2] if hole else ()))
+    vb = _breaks(v0, v1, iv0, iv1, *(hole[2:] if hole else ()))
+    ub = [u for u in ub if u0 - 1e-9 <= u <= u1 + 1e-9]
+    vb = [v for v in vb if v0 - 1e-9 <= v <= v1 + 1e-9]
+    verts, index, faces, normals, tags = [], {}, [], [], []
+
+    def vid(u, v, w):
+        k = (round(u, 6), round(v, 6), round(w, 6))
+        if k not in index:
+            index[k] = len(verts)
+            verts.append((u, v, w))
+        return index[k]
+
+    def quad(pts, n, tag):
+        faces.append([vid(*p) for p in pts])
+        normals.append(n)
+        tags.append(tag)
+
+    def in_hole(ua, ub_, va, vb_):
+        return (hole is not None and ua >= hole[0] - 1e-9 and ub_ <= hole[1] + 1e-9 and
+                va >= hole[2] - 1e-9 and vb_ <= hole[3] + 1e-9)
+
+    for i in range(len(ub) - 1):
+        for j in range(len(vb) - 1):
+            a, b, c, d = ub[i], ub[i + 1], vb[j], vb[j + 1]
+            inside_room = a >= iu0 - 1e-9 and b <= iu1 + 1e-9 and c >= iv0 - 1e-9 and d <= iv1 + 1e-9
+            hole_cell = in_hole(a, b, c, d)
+            if not hole_cell:
+                quad([(a, c, 0), (b, c, 0), (b, d, 0), (a, d, 0)], (0, 0, -1), "room" if inside_room else "outer")
+            if not hole_cell or pocket is not None:                  # a pocket is closed on the outside
+                quad([(a, c, t), (b, c, t), (b, d, t), (a, d, t)], (0, 0, 1), "outer")
+    for i in range(len(ub) - 1):                                    # bottom and top sides
+        quad([(ub[i], v0, 0), (ub[i + 1], v0, 0), (ub[i + 1], v0, t), (ub[i], v0, t)], (0, -1, 0), "outer")
+        quad([(ub[i], v1, 0), (ub[i + 1], v1, 0), (ub[i + 1], v1, t), (ub[i], v1, t)], (0, 1, 0), "outer")
+    for j in range(len(vb) - 1):                                    # left and right sides
+        quad([(u0, vb[j], 0), (u0, vb[j + 1], 0), (u0, vb[j + 1], t), (u0, vb[j], t)], (-1, 0, 0), "outer")
+        quad([(u1, vb[j], 0), (u1, vb[j + 1], 0), (u1, vb[j + 1], t), (u1, vb[j], t)], (1, 0, 0), "outer")
+    if hole is not None:
+        hu0, hu1, hv0, hv1 = hole
+        depth = t if pocket is None else pocket
+        us = [u for u in ub if hu0 - 1e-9 <= u <= hu1 + 1e-9]
+        vs = [v for v in vb if hv0 - 1e-9 <= v <= hv1 + 1e-9]
+        for i in range(len(us) - 1):                                # the sill and the head of the opening
+            quad([(us[i], hv0, 0), (us[i + 1], hv0, 0), (us[i + 1], hv0, depth), (us[i], hv0, depth)], (0, 1, 0),
+                 "reveal")
+            quad([(us[i], hv1, 0), (us[i + 1], hv1, 0), (us[i + 1], hv1, depth), (us[i], hv1, depth)], (0, -1, 0),
+                 "reveal")
+        for j in range(len(vs) - 1):                                # the jambs
+            quad([(hu0, vs[j], 0), (hu0, vs[j + 1], 0), (hu0, vs[j + 1], depth), (hu0, vs[j], depth)], (1, 0, 0),
+                 "reveal")
+            quad([(hu1, vs[j], 0), (hu1, vs[j + 1], 0), (hu1, vs[j + 1], depth), (hu1, vs[j], depth)], (-1, 0, 0),
+                 "reveal")
+        if pocket is not None:
+            for i in range(len(us) - 1):
+                for j in range(len(vs) - 1):
+                    quad([(us[i], vs[j], depth), (us[i + 1], vs[j], depth), (us[i + 1], vs[j + 1], depth),
+                          (us[i], vs[j + 1], depth)], (0, 0, -1), "pocket")
+    return np.array(verts, float), faces, np.array(normals, float), tags
+
+
+def orient(V, faces, normals):
+    """Faces with their winding turned (when needed) so the geometric normal agrees with the wanted one."""
+    out = []
+    for f, n in zip(faces, normals):
+        p = V[f]
+        g = np.cross(p[2] - p[0], p[3] - p[1])
+        out.append(list(f) if np.dot(g, n) >= 0 else list(reversed(f)))
+    return out
+
+
+def wall_mesh(cfg, wall):
+    """The slab of one wall in set coordinates: (V (n, 3), faces, tags). The back wall has the window opening (through
+    the wall), the right wall the door pocket; the slab spans from below the floor to above the ceiling and reaches
+    into the neighbouring walls (the left and right slabs by T, the back and front ones by T / 2), so a corner of the
+    room is two interior planes crossing and no slab has an end face, a chamfer or a gap there."""
+    fr = wall_frame(cfg, wall)
+    T, H = cfg["T"], cfg["H"]
+    u0, u1 = fr["u0"], fr["u1"]
+    ext = T if wall in ("left", "right") else T / 2          # the back and front slabs end inside the side walls
+    rect = (u0 - ext, u1 + ext, -T, H + T)
+    hole = pocket = None
+    if wall == "back":
+        w = cfg["window"]
+        hole = (w["x0"], w["x1"], w["z0"], w["z1"])
+    elif wall == "right":
+        d = cfg["door"]
+        hole, pocket = (d["y0"], d["y1"], 0.0, d["z1"]), POCKET
+    V, faces, normals, tags = slab(rect, T, (u0, u1, 0.0, H), hole, pocket)
+    # frame -> world (w is measured outwards); the wanted normals map the same way
+    Wd = to_world(fr, V[:, 0], V[:, 1], V[:, 2])
+    nw = normals[:, 0:1] * fr["U"] + normals[:, 1:2] * np.array([0.0, 0.0, 1.0]) + normals[:, 2:3] * fr["O"]
+    return Wd, orient(Wd, faces, nw), tags
+
+
+def clip_rect(poly, x0, x1, y0, y1):
+    """Sutherland-Hodgman: a convex polygon [(x, y)] clipped to the rectangle."""
+    def clip(pts, inside, cut):
+        out = []
+        for i, p in enumerate(pts):
+            q = pts[(i + 1) % len(pts)]
+            pi, qi = inside(p), inside(q)
+            if pi:
+                out.append(p)
+            if pi != qi:
+                out.append(cut(p, q))
+        return out
+    pts = [tuple(p) for p in poly]
+    for inside, cut in (
+            (lambda p: p[0] >= x0, lambda p, q: (x0, p[1] + (q[1] - p[1]) * (x0 - p[0]) / (q[0] - p[0]))),
+            (lambda p: p[0] <= x1, lambda p, q: (x1, p[1] + (q[1] - p[1]) * (x1 - p[0]) / (q[0] - p[0]))),
+            (lambda p: p[1] >= y0, lambda p, q: (p[0] + (q[0] - p[0]) * (y0 - p[1]) / (q[1] - p[1]), y0)),
+            (lambda p: p[1] <= y1, lambda p, q: (p[0] + (q[0] - p[0]) * (y1 - p[1]) / (q[1] - p[1]), y1))):
+        if not pts:
+            break
+        pts = clip(pts, inside, cut)
+    return pts
+
+
+def inset_polygon(poly, d):
+    """A convex polygon [(x, y)] (counter-clockwise) shrunk by `d` all round, or None where it would collapse (a sliver
+    narrower than 2 d). Duplicate neighbouring points are ignored."""
+    pts = [tuple(p) for i, p in enumerate(poly)
+           if i == 0 or np.hypot(p[0] - poly[i - 1][0], p[1] - poly[i - 1][1]) > 1e-9]
+    if len(pts) > 1 and np.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]) <= 1e-9:
+        pts.pop()
+    P = np.asarray(pts, float)
+    n = len(P)
+    if n < 3:
+        return None
+    E = np.roll(P, -1, axis=0) - P
+    N = np.stack([-E[:, 1], E[:, 0]], 1) / np.linalg.norm(E, axis=1, keepdims=True)       # inward for a CCW polygon
+    out = np.array([P[i] + d * (N[i - 1] + N[i]) / (1.0 + float(N[i - 1] @ N[i])) for i in range(n)])
+    E2 = np.roll(out, -1, axis=0) - out
+    if np.any(np.einsum("ij,ij->i", E, E2) <= 0.0):                                       # an edge turned round
+        return None
+    return [(float(x), float(y)) for x, y in out]
+
+
+def poly_area(poly):
+    p = np.asarray(poly, float)
+    if len(p) < 3:
+        return 0.0
+    return 0.5 * abs(float(np.dot(p[:, 0], np.roll(p[:, 1], -1)) - np.dot(p[:, 1], np.roll(p[:, 0], -1))))
+
+
+def parquet(x0, x1, y0, y1, kind="herringbone", w=0.07, k=4, gap=0.0012, seed=1):
+    """Floor planks over the rectangle: a list of {"poly": [(x, y)], "c": (x, y) centre, "a": (x, y) unit vector along
+    the plank, "L": length, "w": width, "r": (r1, r2) two random numbers 0..1}, clipped to the rectangle and shrunk
+    by `gap` all round (the groove).
+
+    herringbone: planks w x (k w), square ended, in two directions at 45 degrees to the walls. In the plank frame
+    (p, q) (cells of w, planks along p or q) the horizontal plank n of band b has its lower-left cell at (n + 2 k b, n)
+    and the vertical plank at (n + 2 k - 1 + 2 k b, n): every cell of the plane is covered once. boards: planks
+    `w` x 0.9 .. 1.6 m along y, butt joints staggered."""
+    rng = np.random.default_rng(int(seed))
+    planks = []
+
+    def add(poly_world, axis, L, ww):
+        poly = clip_rect(poly_world, x0, x1, y0, y1)
+        if poly_area(poly) < 2.0e-5:
+            return
+        c = np.mean(np.asarray(poly_world), axis=0)                  # the plank's own centre, not the clipped one's
+        planks.append({"poly": poly, "c": (float(c[0]), float(c[1])), "a": axis, "L": L, "w": ww,
+                       "r": (float(rng.random()), float(rng.random()))})
+
+    if kind == "boards":
+        x = x0
+        while x < x1 - 1e-9:
+            xe = min(x + w, x1)
+            y = y0 - float(rng.uniform(0.0, 1.2))
+            while y < y1 - 1e-9:
+                ln = float(rng.uniform(0.9, 1.6))
+                a, b = max(y, y0), min(y + ln, y1)
+                if b - a > 0.03:
+                    g = gap
+                    poly = [(x + g, a + g), (xe - g, a + g), (xe - g, b - g), (x + g, b - g)]
+                    add(poly, (0.0, 1.0), ln, xe - x)
+                y += ln
+            x = xe
+        return planks
+    L = k * w
+    s = math.sqrt(0.5)
+    # world (x, y) = ((p - q) s, (p + q) s)  <=>  p = (x + y) s, q = (y - x) s
+    corners = np.array([(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
+    pp, qq = (corners[:, 0] + corners[:, 1]) * s, (corners[:, 1] - corners[:, 0]) * s
+    n0, n1 = int(math.floor(qq.min() / w)) - k - 2, int(math.ceil(qq.max() / w)) + 2
+    i0, i1 = int(math.floor(pp.min() / w)) - 2 * k - 2, int(math.ceil(pp.max() / w)) + 2
+    for n in range(n0, n1 + 1):
+        b0 = int(math.floor((i0 - n) / (2 * k))) - 1
+        b1 = int(math.ceil((i1 - n) / (2 * k))) + 1
+        for b in range(b0, b1 + 1):
+            for horiz in (True, False):
+                i = n + 2 * k * b + (0 if horiz else 2 * k - 1)
+                p0, q0 = i * w + gap, n * w + gap
+                dp, dq = (L, w) if horiz else (w, L)
+                hp, hq = p0 + dp - 2 * gap, q0 + dq - 2 * gap
+                rect = [(p0, q0), (hp, q0), (hp, hq), (p0, hq)]
+                poly = [((p - q) * s, (p + q) * s) for p, q in rect]
+                axis = (s, s) if horiz else (-s, s)
+                add(poly, axis, L, w)
+    return planks
+
+
+def signed_area(poly):
+    """Signed area of a closed polygon [(a, b)] (positive when counter-clockwise)."""
+    p = np.asarray(poly, float)
+    return 0.5 * float(np.dot(p[:, 0], np.roll(p[:, 1], -1)) - np.dot(p[:, 1], np.roll(p[:, 0], -1)))
+
+
+def fillet_polygon(poly, radii, seg=3):
+    """Round the corners of a closed polygon [(a, b)]: `radii` is one value or one per vertex (0 keeps a corner sharp).
+    A corner becomes an arc of seg + 1 points tangent to both edges; the radius is cut back where an edge is too short
+    (each corner may use at most half of each of its edges, so neighbouring arcs never overlap)."""
+    P = np.asarray(poly, float)
+    n = len(P)
+    r = np.broadcast_to(np.asarray(radii, float), (n,))
+    out = []
+    for i in range(n):
+        c, p, q = P[i], P[i - 1], P[(i + 1) % n]
+        u, v = p - c, q - c
+        lu, lv = float(np.linalg.norm(u)), float(np.linalg.norm(v))
+        theta = math.acos(float(np.clip((u @ v) / max(lu * lv, 1e-18), -1.0, 1.0))) if lu * lv > 0 else math.pi
+        if r[i] <= 0.0 or theta > math.pi - 1e-6 or theta < 1e-6:
+            out.append((float(c[0]), float(c[1])))
+            continue
+        u, v = u / lu, v / lv
+        t = min(r[i] / math.tan(theta / 2), 0.5 * lu, 0.5 * lv)       # distance from the corner to the tangent points
+        rr = t * math.tan(theta / 2)
+        bis = (u + v) / np.linalg.norm(u + v)
+        centre = c + bis * (rr / math.sin(theta / 2))
+        s0, s1 = c + u * t - centre, c + v * t - centre
+        a0, a1 = math.atan2(s0[1], s0[0]), math.atan2(s1[1], s1[0])
+        da = (a1 - a0 + math.pi) % (2.0 * math.pi) - math.pi            # the short way round
+        for k in range(seg + 1):
+            a = a0 + da * k / seg
+            out.append((float(centre[0] + rr * math.cos(a)), float(centre[1] + rr * math.sin(a))))
+    return out
+
+
+def wall_runs(cfg, gap=None):
+    """Polylines [(x, y)] along the interior planes of the walls that are not open, counter-clockwise round the room
+    (the room on their left), each with whether it is a closed loop: [(points, closed)]. `gap` = (y0, y1) leaves that
+    stretch of the right wall out (the door). Consecutive walls form one run, so a sweep along it is mitred at the
+    corners."""
+    x0, x1, y0, y1 = cfg["x0"], cfg["x1"], cfg["y0"], cfg["y1"]
+    back, left, front = ((x1, y1), (x0, y1)), ((x0, y1), (x0, y0)), ((x0, y0), (x1, y0))
+    if gap is None:
+        order = [("right", ((x1, y0), (x1, y1))), ("back", back), ("left", left), ("front", front)]
+    else:                                    # the loop is cut at the door: it starts after the gap and ends before it
+        order = [("right", ((x1, gap[1]), (x1, y1))), ("back", back), ("left", left), ("front", front),
+                 ("right", ((x1, y0), (x1, gap[0])))]
+    runs = []
+    for wall, (a, b) in order:
+        if wall in cfg["open"]:
+            continue
+        if runs and runs[-1][-1] == a:
+            runs[-1].append(b)
+        else:
+            runs.append([a, b])
+    if gap is None and len(runs) > 1 and runs[-1][-1] == runs[0][0]:     # a run that wraps round the start
+        runs[0] = runs.pop()[:-1] + runs[0]
+    if gap is None and len(runs) == 1 and runs[0][0] == runs[0][-1]:
+        return [(runs[0][:-1], True)]
+    return [(r, False) for r in runs]
+
+
+def sweep(points, profile, closed=False):
+    """Sweep a profile along a horizontal polyline. `points` [(x, y)] run counter-clockwise round the room (the room on
+    their left); `profile` [(d, z)] is a closed polygon in (distance from the path towards the room, height), either
+    way round. Every vertex of the polyline gets a ring of the profile in its mitre plane, so runs join at corners
+    without seams; an open run is closed with a cap at each end. Returns (V (n, 3), faces [[vertex index]], rings
+    (number of rings)) with every face wound counter-clockwise seen from outside (positive volume)."""
+    P = np.asarray(points, float)
+    m = len(P)
+    prof = [tuple(q) for q in profile]
+    if signed_area(prof) < 0:
+        prof = prof[::-1]
+    k = len(prof)
+    seg = P[(np.arange(m) + 1) % m] - P if closed else P[1:] - P[:-1]
+    t = seg / np.linalg.norm(seg, axis=1, keepdims=True)
+    nrm = np.stack([-t[:, 1], t[:, 0]], 1)                        # the left normal of every segment
+    ring_dir = []
+    for i in range(m):
+        if closed:
+            a, b = nrm[i - 1], nrm[i]
+        elif i == 0:
+            a = b = nrm[0]
+        elif i == m - 1:
+            a = b = nrm[-1]
+        else:
+            a, b = nrm[i - 1], nrm[i]
+        ring_dir.append((a + b) / (1.0 + float(a @ b)))           # the mitre: d along each wall's normal
+    V = np.array([(P[i][0] + ring_dir[i][0] * d, P[i][1] + ring_dir[i][1] * d, z)
+                  for i in range(m) for d, z in prof], float)
+    faces = []
+    spans = m if closed else m - 1
+    for i in range(spans):
+        i2 = (i + 1) % m
+        for j in range(k):
+            j2 = (j + 1) % k
+            faces.append([i * k + j, i * k + j2, i2 * k + j2, i2 * k + j])
+    if not closed:
+        faces.append(list(range(k))[::-1])
+        faces.append([(m - 1) * k + j for j in range(k)])
+    return V, faces, m
+
+
+# profiles (distance from the wall plane towards the room, height); the first 4 mm of the depth is buried in the wall
+bedroom_maths_BURY = 0.004
+SKIRT_PROFILE = [(-bedroom_maths_BURY, 0.0), (0.016, 0.0), (0.016, 0.098), (0.0185, 0.103), (0.0215, 0.111), (0.0215, 0.123),
+                 (0.017, 0.134), (-bedroom_maths_BURY, 0.134)]
+SKIRT_FILLET = [0.0015, 0.0015, 0.0025, 0.004, 0.004, 0.0055, 0.0045, 0.0015]
+RAIL_PROFILE = [(-bedroom_maths_BURY, -0.035), (0.016, -0.035), (0.016, -0.012), (0.0215, -0.005), (0.028, 0.004), (0.028, 0.022),
+                (0.022, 0.030), (-bedroom_maths_BURY, 0.030)]
+RAIL_FILLET = [0.0015, 0.003, 0.003, 0.004, 0.004, 0.004, 0.006, 0.0015]
+HEAD_BACK, HEAD_FRONT = 0.020, 0.058    # the headrail's section spans these distances from the wall plane (d)
+
+
+def head_profile(seg=10):
+    """The headrail's section in (d, z), z from its bottom: a bullnose, flat at the back, top and bottom, rolled in
+    front over a half ellipse (semi-axes 0.024 x 0.021) so that no flat face looks into the room."""
+    h = HEAD_H / 2.0
+    ad = HEAD_FRONT - HEAD_BACK - 0.014               # the ellipse's depth: it starts 14 mm from the back
+    c = HEAD_FRONT - ad
+    pts = [(HEAD_BACK, 0.0), (c, 0.0)]
+    for k in range(1, seg):
+        a = -math.pi / 2 + math.pi * k / seg
+        pts.append((c + ad * math.cos(a), h + h * math.sin(a)))
+    pts += [(c, HEAD_H), (HEAD_BACK, HEAD_H)]
+    return pts
+
+
+HEAD_PROFILE = head_profile()
+HEAD_FILLET = [0.002, 0.0, *([0.0] * 9), 0.0, 0.002]     # the back corners only; the rest is already round
+
+
+def moulding(profile, fillet, seg=3):
+    """A moulding's section: the profile with its corners rounded."""
+    return fillet_polygon(profile, fillet, seg)
+
+
+def sill_profile():
+    """The window sill board's section in (d, z): d = -w, so the nosing reaches 0.06 m into the room, the back 0.15 m
+    behind the wall face; 35 mm thick with a rounded nosing."""
+    return fillet_polygon([(-FRAME_W1, -0.035), (SILL_OUT, -0.035), (SILL_OUT, 0.0), (-FRAME_W1, 0.0)],
+                          [0.003, 0.005, 0.014, 0.003], 4)
+
+
+def blind_layout(cfg):
+    """Constants of the venetian blind (set frame; z values relative to the bottom of the headrail `top`)."""
+    w = cfg["window"]
+    top = w["z1"] + HEAD_OVER
+    n = max(8, int(round((top - w["z0"]) / 0.0225)))
+    rail_t = 0.012
+    lowered_rail = w["z0"] + rail_t + 0.002                   # top of the bottom rail resting on the sill
+    first = 0.012                                             # the first slat hangs this far below the headrail
+    pitch = (top - first - PITCH_MIN - lowered_rail) / (n - 1)
+    return {"n": n, "top": top, "pitch": pitch, "pitch_min": PITCH_MIN, "first": first, "rail_t": rail_t,
+            "width": w["width"] + BLIND_OVER, "x": w["x"], "chord": SLAT_C}
+
+
+def _round(v, n=4):
+    """Floats rounded to `n` places, through nested dicts and lists."""
+    if isinstance(v, float):
+        return round(v, n) + 0.0
+    if isinstance(v, dict):
+        return {k: _round(x, n) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_round(x, n) for x in v]
+    return v
+
+
+def card(cfg, lights, params, city_point):
+    """The set's card (docs: sets/__init__ and the builder's docstring)."""
+    x0, x1, y0, y1, H = cfg["x0"], cfg["x1"], cfg["y0"], cfg["y1"], cfg["H"]
+    W, D = x1 - x0, y1 - y0
+    w, d = cfg["window"], cfg["door"]
+    zc = H / 2
+    glass_y = y1 + (FRAME_W0 + FRAME_W1) / 2
+    lay = blind_layout(cfg)
+    head_top = lay["top"] + HEAD_H + 0.003
+    up = [0.0, 0.0, 1.0]
+    surfaces = [
+        {"name": "wall_back", "center": [0.0, y1, zc], "normal": [0.0, -1.0, 0.0], "up": up, "size": [W, H]},
+        {"name": "wall_left", "center": [x0, 0.0, zc], "normal": [1.0, 0.0, 0.0], "up": up, "size": [D, H]},
+        {"name": "wall_right", "center": [x1, 0.0, zc], "normal": [-1.0, 0.0, 0.0], "up": up, "size": [D, H]},
+        {"name": "wall_front", "center": [0.0, y0, zc], "normal": [0.0, 1.0, 0.0], "up": up, "size": [W, H]},
+        {"name": "window", "center": [w["x"], glass_y, (w["z0"] + w["z1"]) / 2], "normal": [0.0, -1.0, 0.0],
+         "up": up, "size": [w["width"], w["height"]]},
+    ]
+    wc = CASING_W
+    obstacles = [
+        {"name": "window", "min": [w["x0"] - wc, y1 - 0.10, w["z0"] - 0.06], "max": [w["x1"] + wc, y1, head_top]},
+        {"name": "door", "min": [x1 - 0.10, d["y0"] - wc, 0.0], "max": [x1, d["y1"] + wc, d["z1"] + wc]},
+    ]
+    return _round({
+        "kind": "bedroom_80s", "paths": {},
+        "use": {"rest": [{"name": "floor", "type": "plane", "center": [0.0, 0.0, 0.0], "normal": [0.0, 0.0, 1.0],
+                          "size": [W, D]}],
+                "surface": surfaces,
+                "look": [{"name": "window", "point": [w["x"], y1, (w["z0"] + w["z1"]) / 2]},
+                         {"name": "city", "point": [float(v) for v in city_point]},
+                         {"name": "desk_zone", "point": [w["x"], y1 - 0.6, 0.9]},
+                         {"name": "bed_zone", "point": [x0 + 0.5, y1 - 1.0, 0.6]},
+                         {"name": "room", "point": [0.0, 0.0, 1.2]}],
+                "obstacles": obstacles},
+        "obstacles": obstacles,                          # also at the top level, where the placement stage looks
+        "colliders": [{"type": "floor", "z": 0.0, "tag": cfg["name"]}],
+        "lights": list(lights),
+        "room": {"min": [x0, y0, 0.0], "max": [x1, y1, H]},
+        "params": dict(params),
+    })
+
+
+def hide_from_rays(o, shadow=False, glossy=True, diffuse=True, transmission=True, volume=False):
+    o.visible_shadow = shadow
+    o.visible_glossy = glossy
+    o.visible_diffuse = diffuse
+    o.visible_transmission = transmission
+    o.visible_volume_scatter = volume
+
+
+# ================================================================= meshes
+def box_geo(bm, x0, x1, y0, y1, z0, z1):
+    geo.bm_box(bm, (x1 - x0, y1 - y0, z1 - z0), ((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2))
+
+
+def axis_mat(normal, mats):
+    """Face material index by dominant axis: mats maps '+x','-x','+y','-y','+z','-z' (or 'any') to a slot index."""
+    a = max(range(3), key=lambda i: abs(normal[i]))
+    k = ("+" if normal[a] >= 0 else "-") + "xyz"[a]
+    return mats.get(k, mats.get("any", 0))
+
+
+def hexof(palette, c):
+    """Slot name or '#rrggbb' -> '#rrggbb'. A 'slot:slot:t' string mixes two slots (t = share of the second)."""
+    if isinstance(c, str) and c.count(":") == 2:
+        a, b, t = c.split(":")
+        return kit.mix_hex(kit.resolve(a, palette), kit.resolve(b, palette), float(t))
+    return kit.resolve(c, palette)
+
+
+def rgb(palette, c, k=1.0):
+    """Linear RGB tuple of a slot or hex, times k."""
+    return tuple(x * k for x in kit.linear(hexof(palette, c)))
+
+
+def haze_hex(palette):
+    """The colour far things fade into: the horizon of the night sky (iris over hl_med)."""
+    return kit.mix_hex(palette["hl_med"], palette["iris"], 0.30)
+
+
+KEY_E = 1.1                      # strength (W/m2) of the window's slat-shadow light at window_glow = 1
+KEY_AZ, KEY_EL = 22.0, 50.0      # it travels 22 degrees off the window's axis (towards -x) and 50 degrees downwards
+KEY_ANGLE = 1.5                  # degrees: soft-edged slat and mullion shadows, no razor-edged patch on the floor
+GLOW_E = 22.0                    # W of the soft area light in the opening
+FILL_E = 7.0                     # W of the ambient fill under the ceiling
+NEON_E = 9.0                     # W of the neon's light at neon = 1
+CITY = {"shape": "arc", "az": 90.0, "arc": 100.0, "distance": 380.0, "depth": 240.0, "count": 150,
+        "height": [14.0, 95.0], "footprint": [14.0, 40.0], "core": 0.55, "seed": 7, "lit": 0.45, "aviation": 9}
+NEAR = {"shape": "arc", "az": 90.0, "arc": 110.0, "distance": 200.0, "depth": 120.0, "count": 70,
+        "height": [8.0, 24.0], "footprint": [12.0, 30.0], "core": 0.1, "seed": 11, "lit": 0.22, "aviation": 0,
+        "window": {"gold": 6.0, "rose": 1.0, "foam": 1.2, "text": 0.8, "strength": 0.75},
+        "backdrop": False, "ground": False, "haze": {"distance": 380.0}}
+GROUND_R = 240.0                 # radius (m) of the dark foreground plane under the near buildings
+CITY_DROP = 10.0                 # the room is this far above the street (m); city.drop overrides it
+GROUND_TONE = 0.3                # the dark land's tone (skyline.py: base .. hl_low), kept by the foreground plane
+SKY = {"zenith": "base", "dome": "surface",
+       "stars": {"density": 3.0, "fade": [1.5, 14.0]},
+       "moon": False,
+       "glow": {"az": 90.0, "width": 110.0, "height": 4.5, "strength": 0.8, "core": "rose", "rim": "iris"},
+       "clouds": {"cover": 0.35, "opacity": 0.25, "wind": 100.0}}
+
+
+def merge(base, over):
+    """`over` laid over `base`, sub-tables merged key by key (anything that is not a table replaces)."""
+    out = dict(base)
+    for k, v in (over or {}).items():
+        out[k] = merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+
+
+def make_light(R, name, kind, loc, direction, energy=1.0, color=(1.0, 1.0, 1.0, 1.0), size=(1.0, 1.0), angle=0.0, specular=1.0):
+    """Light object "<set>_<name>" in the lights collection. `direction` is where it shines (lights look along -Z)."""
+    more = {"shape": "RECTANGLE", "size": size[0], "size_y": size[1]} if kind == "AREA" else {"angle": math.radians(angle)}
+    o = kit.light(f"{kit.name}_{name}", kind, kit.root, loc, energy=energy, color=color[:3], specular_factor=specular, **more)
+    kit.aim(o, direction)
+    return kit.put_in(o, "lights")
+
+
+def key_direction():
+    """Unit vector the window's key light travels along (into the room, downwards)."""
+    az, el = math.radians(KEY_AZ), math.radians(KEY_EL)
+    return geo.vec((-math.sin(az) * math.cos(el), -math.cos(az) * math.cos(el), -math.sin(el)))
+
+
+def build_lights(R, cfg, L, neon_line=None):
+    """window_key (a sun: the slat shadows), window_glow (a soft area light in the opening), fill (ambient light under
+    the ceiling), neon_light and neon_wash (along the neon tube: one shines down the wall, one up at the frieze and the
+    ceiling). Returns the light objects."""
+    w, T, H = cfg["window"], cfg["T"], cfg["H"]
+    y1 = cfg["y1"]
+    lights = []
+    glow_k = cfg["params"]["window_glow"]
+    key = make_light(R, "window_key", "SUN", (w["x"], y1 + 6.0, H + 3.0), key_direction(), KEY_E * glow_k, L["key"],
+                     angle=KEY_ANGLE, specular=0.6)
+    kit.drive(key.data, "energy", f"{KEY_E} * glow", var=("glow", kit.root, '["window_glow"]'))
+    glow = make_light(R, "window_glow", "AREA", (w["x"], y1 + T + 0.12, (w["z0"] + w["z1"]) / 2), (0.0, -1.0, 0.0),
+                      GLOW_E * glow_k, L["glow"], size=(w["width"], w["height"]), specular=0.4)
+    kit.drive(glow.data, "energy", f"{GLOW_E} * glow", var=("glow", kit.root, '["window_glow"]'))
+    fill = make_light(R, "fill", "AREA", (0.0, 0.0, H - 0.05), (0.0, 0.0, -1.0), FILL_E * cfg["fill"], L["fill"],
+                      size=(cfg["x1"] - cfg["x0"] - 0.5, cfg["y1"] - cfg["y0"] - 0.5), specular=0.15)
+    lights += [key, glow, fill]
+    if neon_line is not None:
+        a, b, n = neon_line
+        mid = (a + b) / 2
+        size = ((b - a).length, 0.06)
+        for tag, d, k in (("neon_light", (n * 0.55 + geo.vec((0.0, 0.0, -0.83))).normalized(), 1.0),
+                          ("neon_wash", (n * 0.5 + geo.vec((0.0, 0.0, 0.86))).normalized(), 0.8)):
+            lt = make_light(R, tag, "AREA", tuple(mid + n * 0.03), d, NEON_E * k * cfg["params"]["neon"],
+                            L["neon_light"], size=size, specular=0.3)
+            kit.drive(lt.data, "energy", f"{NEON_E * k} * neon", var=("neon", kit.root, '["neon"]'))
+            lights.append(lt)
+    return lights
+
+
+def setup_render():
+    """Ray tracing and soft shadows, AgX Base Contrast (what the set's lighting is made for)."""
+    for k, v in {"taa_render_samples": 48, "use_shadows": True, "shadow_ray_count": 2, "shadow_step_count": 6, "use_raytracing": True,
+                 "ray_tracing_method": "SCREEN", "ray_tracing_options.resolution_scale": "1", "ray_tracing_options.trace_max_roughness": 0.6,
+                 "ray_tracing_options.use_denoise": True, "fast_gi_method": "GLOBAL_ILLUMINATION"}.items():
+        kit.render_setting(f"eevee.{k}", v)
+    for k, v in {"view_transform": "AgX", "look": "AgX - Base Contrast", "exposure": 0.0, "gamma": 1.0}.items():
+        kit.render_setting(f"view_settings.{k}", v)
+    kit.render_setting("display_settings.display_device", "sRGB")
+    kit.render_setting("render.film_transparent", False)
+
+
+def build_ground(R, sub, palette, haze):
+    """A dark disc of street level under the window (emission only, so no light of the room or the sun lands on it): the
+    skyline's own land starts further out and is pale at its near edge, which would show as fog below the window."""
+    name = f"{kit.name}_ground"
+    m = kit.materials.bedroom_lights.ground(name, rgb(palette, f"base:hl_low:{GROUND_TONE}"), rgb(palette, haze["colour"]), haze["distance"], haze["cap"])
+    bm = geo.Poly()
+    bm.face([bm.vert((-GROUND_R * math.sin(a), GROUND_R * math.cos(a), 0.0)) for a in (2 * math.pi * i / 72 for i in range(72))])
+    o = kit.poly_object(name, bm, sub, [m])
+    o.visible_shadow = False
+    return kit.put_in(o, "outside")
+
+
+def build_outside(R, cfg, palette):
+    """The city (skyline set), its near low-rise layer and the night sky (night_sky set) behind the window. The
+    skylines hang from an empty `<set>_outside` that sits `drop` m below the floor, so the room is on an upper floor;
+    the sky is in world angles and follows the set's yaw. Returns {"objects": [...], "lights": [light names],
+    "city_point": [x, y, z] in the set frame}."""
+    out = {"objects": [], "lights": [], "city_point": None}
+    kit.collection("outside")
+    if cfg["city"] is not None or cfg["near"] is not None:
+        spec = merge(CITY, cfg["city"] or {})
+        drop = float((cfg["city"] or {}).get("drop", CITY_DROP))
+        spec.pop("drop", None)
+        sub = kit.put_in(kit.empty(f"{kit.name}_outside", kit.root, loc=(0.0, 0.0, -drop)), "outside")
+        for tag, key, layer in (("skyline", "city", spec), ("near", "near", merge(NEAR, cfg["near"] or {}))):
+            if cfg[key] is None:
+                continue
+            made = kit.thing(f"{kit.name}_{tag}", "skyline", sub, layer, lit=(R, "city_glow"))
+            out["objects"] += [kit.put_in(o, "outside") for o in made["objects"]]
+            if key == "city":
+                mid = next(p["point"] for p in made["card"]["use"]["look"] if p["name"] == "skyline")
+                out["city_point"] = [mid[0], mid[1], mid[2] - drop]
+        out["objects"].append(build_ground(R, sub, palette, {"colour": haze_hex(palette), "distance": spec["distance"], "cap": 0.55}))
+    if cfg["sky"] is not None:
+        spec = merge(SKY, cfg["sky"])
+        yaw = math.degrees(kit.root.rotation_euler[2])
+        for table in ("glow", "moon"):                  # azimuths are given in the set's frame; the sky is the world's
+            if isinstance(spec.get(table), dict) and "az" in spec[table]:
+                spec[table] = {**spec[table], "az": float(spec[table]["az"]) + yaw}
+        made = kit.thing(f"{kit.name}_sky", "night_sky", kit.root, spec)
+        for o in made["objects"]:
+            kit.put_in(o, "outside")
+        out["lights"] = list(made["card"]["lights"])
+    return out
+
+
+HARD = 75.0        # the dihedral angle the blockiness audit counts as a hard edge
+
+
+def exempt(objects):
+    """Tag objects `mk_form_exempt`: the `form` check lists them but does not score them. Used for architecture (walls,
+    floor, ceiling, trim: boards are straight by nature) and for what is not modelled form at all (the far city, the
+    roof-shadow plane)."""
+    for o in objects:
+        o["mk_form_exempt"] = 1
+
+
+def bevel_hard(bm, width, segments=3):
+    """Bevel every edge of `bm` whose two faces meet at `HARD` or more; the strips are shaded smooth and of the
+    first material."""
+    bm.bevel(width, segments, angle=HARD, clamp=True, smooth=True, mat=0)
+
+
+def box_bm(groups, face_slot=None):
+    """A mesh of boxes (x0, x1, y0, y1, z0, z1) in set coordinates, every arris bevelled. `groups` is a list of
+    (boxes, bevel width, segments); each group is bevelled on its own, so a small moulding keeps its own radius. With
+    `face_slot(normal) -> material index` the faces get their slot before the bevel (the strips inherit it)."""
+    bm = geo.Poly()
+    for boxes, width, segments in groups:
+        part = geo.Poly()
+        for b in boxes:
+            box_geo(part, *b[:6])
+        if face_slot is not None:
+            part.mat = [face_slot(n) for n in part.normals]
+        bevel_hard(part, width, segments)
+        geo.bm_append(bm, part)
+    return bm
+
+
+def to_object(R, base, bm, mats, group="room", smooth=False):
+    """Polygons -> object "<set>_<base>" with the materials in slot order."""
+    if smooth:
+        bm.smooth()
+    return kit.put_in(kit.poly_object(f"{kit.name}_{base}", bm, kit.root, mats), group)
+
+
+def boxes_obj(R, base, groups, mats, group="room", face_slot=None):
+    """One object from rounded boxes (see `box_bm`); `groups` may also be a plain list of boxes (3 mm, 3 segments)."""
+    if groups and not isinstance(groups[0][0], (list, tuple)):
+        groups = [(groups, 0.003, 3)]
+    return to_object(R, base, box_bm(groups, face_slot), mats, group)
+
+
+def sweep_bm(bm, points, profile, closed=False, mat=0):
+    """Sweep `profile` along `points` into `bm` (bedroom_maths.sweep). Flat shading on the end caps, smooth on the rest."""
+    V, faces, _ = sweep(points, profile, closed)
+    at = len(bm.V)
+    for v in V:
+        bm.vert(v)
+    for f in faces:
+        bm.face([at + i for i in f], mat, len(f) == 4)
+
+
+def moulded_obj(R, base, runs, profile, mats, group="room", cap_bevel=0.0012):
+    """One object from sweeps of one section along several runs [(points, closed)] (e.g. `BM.wall_runs`)."""
+    bm = geo.Poly()
+    for points, closed in runs:
+        part = geo.Poly()
+        sweep_bm(part, points, profile, closed)
+        bevel_hard(part, cap_bevel, 2)                   # the rims of the end caps and the folds at the mitres
+        geo.bm_append(bm, part)
+    return to_object(R, base, bm, mats, group)
+
+
+SLOT = {"room": 0, "reveal": 1, "outer": 2, "pocket": 3}       # material slots of a wall object
+
+
+def wbox(fr, u0, u1, v0, v1, w0, w1):
+    """A box given in a wall's frame as (x0, x1, y0, y1, z0, z1) in set coordinates."""
+    a, b = to_world(fr, u0, v0, w0), to_world(fr, u1, v1, w1)
+    return (min(a[0], b[0]), max(a[0], b[0]), min(a[1], b[1]), max(a[1], b[1]), min(a[2], b[2]), max(a[2], b[2]))
+
+
+def _face(bm, pts, normal, mat=0, uvs=None, smooth=False):
+    """A polygon whose winding is turned to agree with `normal`. `uvs` maps UV layers to one (u, v) per vertex."""
+    bm.face([bm.vert(p) for p in pts], mat, smooth, facing=normal, **(uvs or {}))
+
+
+def build_shell(R, cfg, mats):
+    """{object name without the set's prefix: object} of the four walls (wall_back, wall_left, wall_right, wall_front),
+    the ceiling, the roof-shadow plane and the floor (planks)."""
+    out = {}
+    for wall in WALLS:
+        if wall in cfg["open"]:
+            continue
+        V, faces, tags = wall_mesh(cfg, wall)
+        bm = geo.Poly()
+        for p in V:
+            bm.vert(p)
+        for f, t in zip(faces, tags):
+            bm.face(f, SLOT[t])
+        bevel_hard(bm, 0.003, 3)         # the arrises of the opening and the pocket, the hidden outer edges
+        paper = mats["paper_x"] if wall in ("back", "front") else mats["paper_y"]
+        reveal = mats["trim"] if wall == "right" else mats["reveal"]       # the door's lining: painted like its casing
+        out[f"wall_{wall}"] = to_object(R, f"wall_{wall}", bm, [paper, reveal, mats["outside"], mats["door_dark"]])
+    x0, x1, y0, y1, H, T = cfg["x0"], cfg["x1"], cfg["y0"], cfg["y1"], cfg["H"], cfg["T"]
+    if "ceiling" not in cfg["open"]:         # over the whole footprint: its rounded edges are inside the walls
+        out["ceiling"] = boxes_obj(R, "ceiling", [([(x0 - T, x1 + T, y0 - T, y1 + T, H, H + T)], 0.003, 3)],
+                                      [mats["ceiling"], mats["outside"]],
+                                      face_slot=lambda n: axis_mat(n, {"-z": 0, "any": 1}))
+        out["roof_shadow"] = build_roof_shadow(R, cfg)
+    if "floor" not in cfg["open"]:
+        out["floor"] = build_floor(R, cfg, mats)
+    return out
+
+
+def build_roof_shadow(R, cfg):
+    """`<name>_roof_shadow`: the roof as the lights see it. An invisible plane over the interior at the ceiling
+    (camera, reflection and bounce rays pass through it, shadow rays do not), so hiding `<name>_ceiling` for a plan
+    view takes the ceiling out of the picture but not out of the lighting: the sun does not pour over the wall tops
+    and light the far floor with a crisp-edged patch, and the sky does not light the room from above.
+    `open = ["ceiling"]` leaves the room open to the sky and builds no shadow plane."""
+    x0, x1, y0, y1, H = cfg["x0"], cfg["x1"], cfg["y0"], cfg["y1"], cfg["H"]
+    bm, z = geo.Poly(), H + 0.002
+    bm.face([bm.vert(p) for p in ((x0, y0, z), (x1, y0, z), (x1, y1, z), (x0, y1, z))])
+    o = to_object(R, "roof_shadow", bm, [])
+    o.visible_camera = False
+    o.visible_diffuse = False
+    o.visible_glossy = False
+    o.visible_transmission = False
+    o.visible_volume_scatter = False
+    return o
+
+
+CHAMFER = 0.0008                 # the planks' arris: 0.8 mm at 45 degrees (varnished parquet is never razor-edged)
+
+
+def build_floor(R, cfg, mats):
+    """Parquet: every plank is a top face with its own UVs ("plank": 0..1 along and across, "rand": two random numbers),
+    a 0.8 mm chamfer all round and four short sides down to the dark underlay, so the groove between planks is a real
+    gap with soft edges. (A sliver too narrow for the chamfer keeps a square edge.)"""
+    x0, x1, y0, y1, T = cfg["x0"], cfg["x1"], cfg["y0"], cfg["y1"], cfg["T"]
+    planks = parquet(x0, x1, y0, y1, kind=cfg["floor"], seed=cfg["seed"])
+    bm = geo.Poly()
+    depth, ch = 0.004, CHAMFER
+    for pk in planks:
+        poly = pk["poly"]
+        c, a = pk["c"], pk["a"]
+        b = (-a[1], a[0])
+
+        def uvs(pts):
+            return {"plank": [((((x - c[0]) * a[0] + (y - c[1]) * a[1]) / pk["L"]) + 0.5,
+                            (((x - c[0]) * b[0] + (y - c[1]) * b[1]) / pk["w"]) + 0.5) for x, y in pts],
+                    "rand": [pk["r"]] * len(pts)}
+        n = len(poly)
+        top = inset_polygon(poly, ch)
+        if top is not None and len(top) == n:
+            _face(bm, [(x, y, 0.0) for x, y in top], (0, 0, 1), 0, uvs(top))
+            for i in range(n):
+                i2 = (i + 1) % n
+                quad = [top[i], top[i2], poly[i2], poly[i]]
+                (xa, ya), (xb, yb) = poly[i], poly[i2]
+                _face(bm, [(*top[i], 0.0), (*top[i2], 0.0), (*poly[i2], -ch), (*poly[i], -ch)],
+                      ((yb - ya), -(xb - xa), ch), 0, uvs(quad))
+            z0 = -ch
+        else:
+            _face(bm, [(x, y, 0.0) for x, y in poly], (0, 0, 1), 0, uvs(poly))
+            z0 = 0.0
+        for i in range(n):
+            (xa, ya), (xb, yb) = poly[i], poly[(i + 1) % n]
+            _face(bm, [(xa, ya, z0), (xb, yb, z0), (xb, yb, -depth), (xa, ya, -depth)], (yb - ya, -(xb - xa), 0.0), 1)
+    _face(bm, [(x0, y0, -depth), (x1, y0, -depth), (x1, y1, -depth), (x0, y1, -depth)], (0, 0, 1), 1)
+    for p, q, nrm in (((x0, y0), (x1, y0), (0, -1, 0)), ((x1, y0), (x1, y1), (1, 0, 0)),
+                      ((x1, y1), (x0, y1), (0, 1, 0)), ((x0, y1), (x0, y0), (-1, 0, 0))):
+        _face(bm, [(p[0], p[1], -depth), (q[0], q[1], -depth), (q[0], q[1], -T), (p[0], p[1], -T)], nrm, 2)
+    _face(bm, [(x0, y0, -T), (x1, y0, -T), (x1, y1, -T), (x0, y1, -T)], (0, 0, -1), 2)
+    return to_object(R, "floor", bm, [mats["parquet"], mats["groove"], mats["outside"]])
+
+
+def build_trim(R, cfg, mats):
+    """Skirting and picture rail (sections swept round the room, mitred at the corners; the skirting stops at the door
+    casing) and the casing of the door (bevelled boards)."""
+    d = cfg["door"]
+    CW, CT, BURY = CASING_W, CASING_T, bedroom_maths_BURY
+    out = {}
+    gap = (d["y0"] - CW, d["y1"] + CW) if "right" not in cfg["open"] else None
+    runs = wall_runs(cfg, gap)
+    if runs:
+        out["skirting"] = moulded_obj(R, "skirting", runs, moulding(SKIRT_PROFILE, SKIRT_FILLET, 4),
+                                         [mats["trim"]])
+        rail = [(dd, z + cfg["rail_z"]) for dd, z in moulding(RAIL_PROFILE, RAIL_FILLET, 4)]
+        out["picture_rail"] = moulded_obj(R, "picture_rail", wall_runs(cfg), rail, [mats["trim"]])
+    if "right" not in cfg["open"]:
+        fr = wall_frame(cfg, "right")
+        zt = d["z1"]
+        cas = [wbox(fr, d["y0"] - CW, d["y0"], 0.0, zt + CW, -CT, BURY),
+               wbox(fr, d["y1"], d["y1"] + CW, 0.0, zt + CW, -CT, BURY),
+               wbox(fr, d["y0"] - CW - 0.012, d["y1"] + CW + 0.012, zt, zt + CW, -CT - 0.004, BURY)]
+        out["door_casing"] = boxes_obj(R, "door_casing", [(cas, 0.003, 3)], [mats["trim"]])
+    return out
+
+
+def build_door(R, cfg, mats):
+    """The closed six-panel door in its pocket of the right wall: leaf (stiles and rails stand proud of the recessed
+    panels, a bead round every panel), three hinges on the front-wall side, a lever handle with rose and escutcheon
+    on the other. Objects: door_leaf (door paint), door_hardware (metal)."""
+    if "right" in cfg["open"]:
+        return {}
+    d = cfg["door"]
+    fr = wall_frame(cfg, "right")
+    wl0, wl1 = LEAF_W0, LEAF_W1
+    recess = wl0 + 0.012
+    u0, u1 = d["y0"] + 0.004, d["y1"] - 0.004
+    z0, z1 = 0.012, d["z1"] - 0.004
+    sw, tr, br, mr = 0.105, 0.105, 0.19, 0.055
+    boxes = [wbox(fr, u0, u1, z0, z1, recess, wl1)]            # the core, behind the panels
+    beads = []
+    panels = 3
+    ph = (z1 - z0 - br - tr - (panels - 1) * mr) / panels
+    cw = (u1 - u0 - 3 * sw) / 2
+    vedges = [z0 + br + i * (ph + mr) for i in range(panels)]
+    uedges = [u0 + sw, u0 + 2 * sw + cw]
+    boxes += [wbox(fr, u0, u1, z0, z0 + br, wl0, recess), wbox(fr, u0, u1, z1 - tr, z1, wl0, recess)]
+    boxes += [wbox(fr, u0, u1, v + ph, v + ph + mr, wl0, recess) for v in vedges[:-1]]
+    boxes += [wbox(fr, u0, u0 + sw, z0, z1, wl0, recess), wbox(fr, u1 - sw, u1, z0, z1, wl0, recess),
+              wbox(fr, u0 + sw + cw, u0 + 2 * sw + cw, z0, z1, wl0, recess)]
+    bead, bw0 = 0.011, recess - 0.006
+    for ua in uedges:                                           # a bead round the panel recess
+        ub = ua + cw
+        for v in vedges:
+            vt = v + ph
+            beads += [wbox(fr, ua, ub, v, v + bead, bw0, recess), wbox(fr, ua, ub, vt - bead, vt, bw0, recess),
+                      wbox(fr, ua, ua + bead, v, vt, bw0, recess), wbox(fr, ub - bead, ub, v, vt, bw0, recess)]
+    out = {"door_leaf": boxes_obj(R, "door_leaf", [(boxes, 0.003, 3), (beads, 0.0015, 3)], [mats["door"]])}
+    out["door_hardware"] = build_hardware(R, cfg, fr, u0, u1, z0, z1, mats)
+    return out
+
+
+def _frame(ex, ey, ez, origin):
+    """The matrix that takes the axes to ex, ey, ez and the origin to `origin`."""
+    return [(ex[i], ey[i], ez[i], origin[i]) for i in range(3)] + [(0.0, 0.0, 0.0, 1.0)]
+
+
+def _turned(bm, ring, fr, origin):
+    """Place a lathe made about +Z on a wall: its axis along the wall's interior normal (towards the room), its x along
+    up and its y along the wall."""
+    up, n = geo.vec((0.0, 0.0, 1.0)), geo.vec(fr["n"])
+    u = geo.vec(fr["U"])
+    if up.cross(u).dot(n) < 0:                                  # keep the mapping a rotation, not a mirror
+        u = -u
+    geo.bm_transform(bm, [v for rg in ring for v in rg], _frame(up, u, n, origin))
+
+
+# a lever rose: a flat disc with a soft shoulder (radius, height)
+ROSE = [(0.0, 0.0), (0.024, 0.0), (0.026, 0.0015), (0.026, 0.0035), (0.0245, 0.0052), (0.021, 0.006), (0.0, 0.006)]
+
+
+def build_hardware(R, cfg, fr, u0, u1, z0, z1, mats):
+    """Metal parts of the door: a lever handle (rose, spindle, grip) and an escutcheon on the latch side (u1), three
+    hinges (flap and barrel) on the other. Flaps are bevelled, barrels and the grip have rounded ends."""
+    bm = geo.Poly()
+    wl0 = LEAF_W0
+    hu, hz = u1 - 0.07, 1.0
+
+    def at(u, v, w):
+        return geo.vec(to_world(fr, u, v, w))
+    for (cv, scale) in ((hz, 1.0), (hz - 0.20, 0.6)):           # rose of the lever and the escutcheon below it
+        ring = geo.bm_lathe(bm, [(r * scale, z * scale) for r, z in ROSE], segs=24, mat=0, smooth=True, uv=False)
+        _turned(bm, ring, fr, at(hu, cv, wl0))
+    geo.bm_tube(bm, [at(hu, hz, wl0 - 0.006), at(hu, hz, wl0 - 0.034)], 0.0075, sides=12, mat=0, cap="none", smooth=True,
+            uv=False)
+    grip = [at(hu, hz, wl0 - 0.034), at(hu - 0.040, hz - 0.003, wl0 - 0.036), at(hu - 0.115, hz - 0.011, wl0 - 0.036)]
+    geo.bm_tube(bm, grip, 0.0085, sides=10, mat=0, cap="round", smooth=True, uv=False)
+    hinges = (z0 + 0.20, (z0 + z1) / 2 + 0.03, z1 - 0.20)
+    for hzv in hinges:
+        geo.bm_tube(bm, [at(u0, hzv - 0.045, wl0 + 0.004), at(u0, hzv + 0.045, wl0 + 0.004)], 0.0052, sides=10, mat=0,
+                cap="round", smooth=True, uv=False)
+    flaps = box_bm([([wbox(fr, u0, u0 + 0.036, hzv - 0.045, hzv + 0.045, wl0 - 0.002, wl0) for hzv in hinges],
+                        0.0007, 2)])
+    geo.bm_append(bm, flaps)
+    return to_object(R, "door_hardware", bm, [mats["metal"]])
+
+
+def build_fixtures(R, cfg, mats):
+    """A light switch and a double socket by the door, two sockets on the window wall (plates of ivory plastic)."""
+    plates, inserts = [], []
+    d, w = cfg["door"], cfg["window"]
+
+    def plate(wall, u, v, pw, ph, rocker=False, sockets=0):
+        fr = wall_frame(cfg, wall)
+        plates.append(wbox(fr, u - pw / 2, u + pw / 2, v - ph / 2, v + ph / 2, -0.009, bedroom_maths_BURY))
+        if rocker:                                              # inserts stand on the plate, their backs sunk 1.5 mm in
+            inserts.append(wbox(fr, u - 0.014, u + 0.014, v - 0.028, v + 0.028, -0.013, -0.0075))
+        for k in range(sockets):
+            su = u + (k - (sockets - 1) / 2) * 0.072
+            inserts.append(wbox(fr, su - 0.024, su + 0.024, v - 0.024, v + 0.024, -0.0115, -0.0075))
+
+    if "right" not in cfg["open"]:
+        u = d["y1"] + CASING_W + 0.13
+        plate("right", u, 1.25, 0.085, 0.085, rocker=True)
+        plate("right", u, 0.30, 0.085, 0.085, sockets=1)
+    if "back" not in cfg["open"]:
+        plate("back", w["x1"] + CASING_W + 0.32, 0.30, 0.155, 0.085, sockets=2)
+        plate("back", w["x0"] - CASING_W - 0.30, 0.30, 0.085, 0.085, sockets=1)
+    out = {}
+    if plates:
+        out["fixtures"] = boxes_obj(R, "fixtures", [(plates, 0.0035, 4)], [mats["plate"]])      # a soft front face
+        out["fixture_inserts"] = boxes_obj(R, "fixture_inserts", [(inserts, 0.0009, 3)], [mats["insert"]])
+    return out
+
+
+def neon_line(cfg):
+    """End points (set coordinates) of the neon tube and the outward-into-the-room direction of its wall."""
+    fr = wall_frame(cfg, cfg["neon_wall"])
+    v = cfg["rail_z"] + 0.030 + 0.0085
+    a = to_world(fr, fr["u0"] + 0.14, v, -0.014)
+    b = to_world(fr, fr["u1"] - 0.14, v, -0.014)
+    return geo.vec(a), geo.vec(b), geo.vec(fr["n"])
+
+
+CLIP_RING = [(0.0080, -0.0050), (0.0097, -0.0050), (0.0105, -0.0042), (0.0105, 0.0042), (0.0097, 0.0050),
+             (0.0080, 0.0050), (0.0076, 0.0046), (0.0076, -0.0046), (0.0080, -0.0050)]    # (radius, along the tube)
+
+
+def _oriented(bm, rings, origin, axis, up=(0.0, 0.0, 1.0)):
+    """Place a lathe made about +Z: its axis along `axis`, its x as close to `up` as the axis allows, at `origin`."""
+    ez = geo.vec(axis).normalized()
+    ex = geo.vec(up) - ez * geo.vec(up).dot(ez)
+    ex = ex.normalized() if ex.length > 1e-6 else geo.vec((1.0, 0.0, 0.0))
+    ey = ez.cross(ex)
+    geo.bm_transform(bm, [v for rg in rings for v in rg], _frame(ex, ey, ez, origin))
+
+
+def build_neon(R, cfg, mats):
+    """A pink neon tube lying on the picture rail of one wall (spec neon_wall), held by four ring clips on tabs."""
+    if cfg["neon"] is None or cfg["neon_wall"] in cfg["open"]:
+        return {}
+    a, b, _ = neon_line(cfg)
+    bm = geo.Poly()
+    n = 24
+    geo.bm_tube(bm, [a.lerp(b, i / n) for i in range(n + 1)], 0.0075, sides=12, mat=0, cap="round", smooth=True, uv=False)
+    tube = to_object(R, "neon", bm, [mats["neon"]], smooth=True)
+    fr = wall_frame(cfg, cfg["neon_wall"])
+    vc = cfg["rail_z"] + 0.030 + 0.0085
+    clips = geo.Poly()
+    length = fr["u1"] - fr["u0"] - 0.28
+    for i in range(4):
+        u = fr["u0"] + 0.14 + length * i / 3
+        centre = geo.vec(to_world(fr, u, vc, -0.014))
+        ring = geo.bm_lathe(clips, CLIP_RING, segs=16, mat=0, smooth=True, uv=False)
+        _oriented(clips, ring, centre, fr["U"])
+        geo.bm_tube(clips, [centre, geo.vec(to_world(fr, u, vc, bedroom_maths_BURY))], 0.0045, sides=8, mat=0, cap="none",
+                smooth=True, uv=False)
+    return {"neon": tube, "neon_clips": to_object(R, "neon_clips", clips, [mats["trim_dark"]], smooth=True)}
+
+
+def build_pendant(R, cfg, mats):
+    """Ceiling rose with a short flex and a bare (off) bulb holder: a stub, not a lamp."""
+    if not cfg["pendant"] or "ceiling" in cfg["open"]:
+        return {}
+    H = cfg["H"]
+    bm = geo.Poly()
+    geo.bm_lathe(bm, [(0.0, -0.026), (0.030, -0.026), (0.066, -0.016), (0.0735, -0.010), (0.0745, -0.005), (0.0725, -0.001),
+                  (0.0685, 0.0), (0.0, 0.0)], segs=32, mat=0, smooth=True, uv=False, center=(0.0, 0.0, H))
+    rose = to_object(R, "ceiling_rose", bm, [mats["plate"]], smooth=True)
+    bm = geo.Poly()
+    geo.bm_tube(bm, [geo.vec((0, 0, H - 0.024)), geo.vec((0, 0, H - 0.30))], 0.0035, sides=8, mat=0, cap="none", smooth=True,
+            uv=False)
+    geo.bm_lathe(bm, [(0.0, -0.354), (0.012, -0.354), (0.018, -0.351), (0.021, -0.345), (0.0205, -0.330), (0.0185, -0.315),
+                  (0.0165, -0.307), (0.012, -0.301), (0.0, -0.300)],
+             segs=16, mat=0, smooth=True, uv=False, center=(0.0, 0.0, H))
+    flex = to_object(R, "ceiling_flex", bm, [mats["rocker"]], smooth=True)
+    bm = geo.Poly()
+    geo.bm_lathe(bm, [(0.0, -0.462), (0.016, -0.458), (0.030, -0.436), (0.034, -0.402), (0.026, -0.372), (0.012, -0.352),
+                  (0.0, -0.350)], segs=20, mat=0, smooth=True, uv=False, center=(0.0, 0.0, H))
+    bulb = to_object(R, "ceiling_bulb", bm, [mats["bulb"]], smooth=True)
+    return {"ceiling_rose": rose, "ceiling_flex": flex, "ceiling_bulb": bulb}
+
+
+RING = 0.055                 # width of the frame's outer members
+BAR = 0.035                  # muntin width
+MEET = 0.05                  # meeting rail width
+
+
+def frame_boxes(cfg):
+    """Boxes (wall frame u0, u1, v0, v1, w0, w1) of the window's lining, meeting rails and muntins."""
+    w = cfg["window"]
+    x0, x1, z0, z1, rows, cols = w["x0"], w["x1"], w["z0"], w["z1"], w["rows"], w["cols"]
+    W0, W1 = FRAME_W0, FRAME_W1
+    bottom = z0 + 0.05
+    boxes = [(x0, x0 + RING, z0, z1, W0, W1), (x1 - RING, x1, z0, z1, W0, W1),
+             (x0 + RING, x1 - RING, z0, bottom, W0, W1), (x0 + RING, x1 - RING, z1 - RING, z1, W0, W1)]
+    rails = [z0 + w["height"] * k / rows for k in range(1, rows)]
+    boxes += [(x0 + RING, x1 - RING, z - MEET / 2, z + MEET / 2, W0 - 0.012, W1) for z in rails]
+    lows = [bottom] + [z + MEET / 2 for z in rails]
+    highs = [z - MEET / 2 for z in rails] + [z1 - RING]
+    for lo, hi in zip(lows, highs):
+        for k in range(1, cols):
+            xc = x0 + w["width"] * k / cols
+            boxes.append((xc - BAR / 2, xc + BAR / 2, lo, hi, W0 + 0.010, W1 - 0.010))
+    return boxes
+
+
+SILL_THICK = 0.035           # the sill board (stool)
+
+
+def trim_boxes(cfg):
+    """Casing, head and apron boards in the wall frame (their backs sunk into the wall); the sill board is a sweep."""
+    w = cfg["window"]
+    CW, CT, B = CASING_W, CASING_T, bedroom_maths_BURY
+    x0, x1, z0, z1 = w["x0"], w["x1"], w["z0"], w["z1"]
+    return [(x0 - CW, x0, z0, z1 + CW, -CT, B), (x1, x1 + CW, z0, z1 + CW, -CT, B),
+            (x0 - CW - 0.012, x1 + CW + 0.012, z1, z1 + CW, -CT - 0.004, B),
+            (x0 - CW, x1 + CW, z0 - SILL_THICK - 0.065, z0 - SILL_THICK, -CT, B)]
+
+
+def sill_bm(cfg):
+    """The sill board: a rounded section (nosing 0.06 m into the room, back flush with the frame) swept along the wall,
+    from the right to the left so that the room is on the sweep's left."""
+    w = cfg["window"]
+    ext = CASING_W + 0.022
+    profile = [(d, z + w["z0"]) for d, z in sill_profile()]
+    bm = geo.Poly()
+    sweep_bm(bm, [(w["x1"] + ext, cfg["y1"]), (w["x0"] - ext, cfg["y1"])], profile)
+    bevel_hard(bm, 0.0012, 2)                     # the rims of the two ends
+    return bm
+
+
+def head_bm(cfg, lay):
+    """The headrail: a rounded channel section swept along the window wall (see bedroom_maths.HEAD_PROFILE)."""
+    half = lay["width"] / 2 + 0.012
+    profile = [(d, z + lay["top"]) for d, z in moulding(HEAD_PROFILE, HEAD_FILLET, 4)]
+    bm = geo.Poly()
+    sweep_bm(bm, [(lay["x"] + half, cfg["y1"]), (lay["x"] - half, cfg["y1"])], profile)
+    bevel_hard(bm, 0.0012, 2)
+    return bm
+
+
+def slat_bm(length, chord, sag=0.0022, thick=0.0004, seg=6):
+    """One slat: a shallow cove (middle lower than the edges) of the given chord, centred on the origin, running along
+    x; smooth shaded across the arc."""
+    bm = geo.Poly()
+    ys = [(-0.5 + i / seg) * chord for i in range(seg + 1)]
+    zt = [sag * ((2 * y / chord) ** 2 - 0.5) for y in ys]
+    hx = length / 2
+    for i in range(seg):
+        pa, pb = (ys[i], zt[i]), (ys[i + 1], zt[i + 1])
+        up = (0.0, 0.0, 1.0)
+        _face(bm, [(-hx, pa[0], pa[1]), (hx, pa[0], pa[1]), (hx, pb[0], pb[1]), (-hx, pb[0], pb[1])], up, smooth=True)
+        _face(bm, [(-hx, pa[0], pa[1] - thick), (hx, pa[0], pa[1] - thick), (hx, pb[0], pb[1] - thick),
+                   (-hx, pb[0], pb[1] - thick)], (0.0, 0.0, -1.0), smooth=True)
+    for y, z, n in ((ys[0], zt[0], (0, -1, 0)), (ys[-1], zt[-1], (0, 1, 0))):
+        _face(bm, [(-hx, y, z), (hx, y, z), (hx, y, z - thick), (-hx, y, z - thick)], n)
+    for x, n in ((-hx, (-1, 0, 0)), (hx, (1, 0, 0))):
+        pts = [(x, y, z) for y, z in zip(ys, zt)] + [(x, y, z - thick) for y, z in zip(ys[::-1], zt[::-1])]
+        _face(bm, pts, n)
+    return bm
+
+
+def blind(R, cfg, lay, slat, mats):
+    """The blind in the frame of the headrail's bottom centre (z down): the slats, the bottom rail, the ladder strings, the
+    lift cord and its tassel, as the root's `blinds` (0 lowered .. 1 raised) and `slat_angle` (degrees) say. Every point
+    moves in a straight line with the cosine and the sine of the angle and with the raise, but for a slat, which waits until
+    the pile under it reaches it: a shape for each of the three and one for each slat, driven by the root."""
+    n, pf, pm, first = lay["n"], lay["pitch"], lay["pitch_min"], lay["first"]
+    width, chord = lay["width"], lay["chord"]
+    z_low = -first - (n - 1) * pf - pm
+    up = -first - n * pm - z_low                                # how far the bottom rail rises
+    lift, angle = cfg["params"]["blinds"], math.radians(cfg["params"]["slat_angle"])
+    c, s = math.cos(angle), math.sin(angle)
+    rail = z_low + lift * up                                    # top of the bottom rail
+    bm = geo.Poly()
+    S = slat.V
+    slats = []                                                  # (the raise at which it is reached, its first point)
+    for i in range(n):
+        meets = 1.0 - i / (n - 1)
+        slats.append((meets, len(bm.V)))
+        z = -first - i * pf + max(0.0, lift - meets) * up
+        geo.bm_append(bm, slat, geo.translation((0.0, 0.0, z)) @ geo.rotation(angle, "X"))
+    turns = len(bm.V)
+    flat = np.tile(S, (n, 1))
+
+    def add(part, mat, smooth, at, size=(1.0, 1.0, 1.0), turn=np.eye(4)):
+        """Adds a piece; the numbers of its points."""
+        part.mat = [mat] * len(part.faces)
+        if smooth:
+            part.smooth()
+        i = len(bm.V)
+        geo.bm_append(bm, part, geo.translation(at) @ turn @ geo.scaling(size))
+        return np.arange(i, len(bm.V))
+    # bottom rail: a flat tube (20 x 12 mm) with rounded ends, no sharp edge
+    zr = rail - lay["rail_t"] / 2
+    rides = [add(geo.cone(16, 0.5, 0.5, width, caps=False), 0, True, (0.0, 0.0, zr), (0.012, 0.020, 1.0), geo.rotation(math.pi / 2, "Y"))]
+    rides += [add(geo.uvsphere(16, 8, 0.5), 0, True, (side * width / 2, 0.0, zr), (0.012, 0.020, 0.012)) for side in (-1.0, 1.0)]
+    # ladder strings: a front and a back string (round threads) at three places along the blind
+    quarter = geo.rotation(math.pi / 2, "Z")
+    long, off = -rail - 0.002, chord / 2 - 0.0025
+    strings = []
+    for x in (-(width / 2 - 0.10), 0.0, width / 2 - 0.10):
+        for side in (1.0, -1.0):
+            strings.append((side * off, add(geo.cone(6, 0.0007, 0.0007, 1.0, caps=False), 1, False,
+                                            (x, side * off * c, -0.002 - long / 2), (1.0, 1.0, long), quarter)))
+    # lift cord and tassel on the right: the cord is pulled out as the blind goes up
+    xc, yc = width / 2 - 0.03, -0.017                      # 1.7 cm in front of the slats' plane
+    pull = 0.7
+    cl = 0.45 + pull * lift
+    cord = add(geo.cone(6, 0.0016, 0.0016, cl, caps=False), 2, True, (xc, yc, -cl / 2 - 0.002), turn=quarter)
+    tassel = add(geo.uvsphere(12, 8, 0.5), 2, True, (xc, yc, -cl - 0.0215), (0.020, 0.020, 0.045))
+    V = bm.V
+    o = to_object(R, "window_blinds", bm, mats, "window")
+    o.location = to_world(wall_frame(cfg, "back"), lay["x"], lay["top"], BLIND_W)
+
+    def shape(name, move, expr, prop):
+        kit.drive(kit.shape_key(o, name, V + move, max=2.0, min=-2.0), f'key_blocks["{name}"].value', expr, var=("p", kit.root, f'["{prop}"]'))
+    move = np.zeros_like(V)
+    move[:turns, 1], move[:turns, 2] = flat[:, 1], flat[:, 2]
+    for y, i in strings:
+        move[i, 1] = y
+    shape("tilt_cos", move, f"cos(radians(p)) - {c:.9f}", "slat_angle")
+    move = np.zeros_like(V)
+    move[:turns, 1], move[:turns, 2] = -flat[:, 2], flat[:, 1]
+    shape("tilt_sin", move, f"sin(radians(p)) - {s:.9f}", "slat_angle")
+    move = np.zeros_like(V)
+    for i in rides:
+        move[i, 2] = up
+    move[slats[-1][1]:turns, 2] = up                            # the lowest slat lies on the rail
+    for _y, i in strings:
+        move[i[V[i, 2] < -0.01], 2] = up
+    move[cord[V[cord, 2] < -0.01], 2] = -pull
+    move[tassel, 2] = -pull
+    shape("raise", move, f"p - {lift:.9f}", "blinds")
+    for k, (meets, i) in enumerate(slats[1:-1]):
+        move = np.zeros_like(V)
+        move[i:i + len(S), 2] = up
+        shape(f"slat{k + 2}", move, f"max(p, {meets:.9f}) - {max(lift, meets):.9f}", "blinds")
+    return o
+
+
+def _glass(R, cfg, fr, mats):
+    """The pane (one quad over the opening, no shadow) and the planar probe on it: what the faint reflection shows is
+    the room, not the sky."""
+    w = cfg["window"]
+    gw = (FRAME_W0 + FRAME_W1) / 2
+    corners = ((w["x0"], w["z0"]), (w["x1"], w["z0"]), (w["x1"], w["z1"]), (w["x0"], w["z1"]))
+    bm = geo.Poly()
+    bm.face([bm.vert(to_world(fr, u, v, gw)) for u, v in corners], uv=[(0, 0), (1, 0), (1, 1), (0, 1)])
+    glass = to_object(R, "window_glass", bm, [mats["glass"]], "window")
+    hide_from_rays(glass, shadow=False)
+    at = to_world(fr, w["x"], (w["z0"] + w["z1"]) / 2, gw - 0.004)
+    mirror = kit.mirror(f"{kit.name}_window_mirror", kit.root, at, (math.pi / 2, 0.0, 0.0), (w["width"] / 2, w["height"] / 2, 1.0))
+    return glass, kit.put_in(mirror, "window")
+
+
+def _headrail(R, cfg, fr, lay, mats):
+    """The static part of the blind: the headrail (a rounded channel), two brackets, the tilt wand with its knob."""
+    bx, top, wy = lay["x"], lay["top"], BLIND_W
+    half = lay["width"] / 2 + 0.012
+    bm = head_bm(cfg, lay)
+    brackets = box_bm([([wbox(fr, ub - 0.012, ub + 0.012, top + 0.006, top + HEAD_H - 0.006, wy + 0.015, bedroom_maths_BURY)
+                            for ub in (bx - half + 0.12, bx + half - 0.12)], 0.0015, 3)])
+    geo.bm_append(bm, brackets)
+    wu, ww = bx - lay["width"] / 2 + 0.03, wy - 0.0175
+    end = top - 0.92
+
+    def at(v):
+        return geo.vec(to_world(fr, wu, v, ww))
+    geo.bm_tube(bm, [at(top), at(end)], 0.0032, sides=8, mat=0, cap="none", smooth=True, uv=False)
+    geo.bm_tube(bm, [at(end), at(end - 0.045)], 0.0052, sides=10, mat=0, cap="round", smooth=True, uv=False)
+    return to_object(R, "window_blind_head", bm, [mats["slat"]], "window")
+
+
+def _blinds(R, cfg, fr, lay, mats):
+    """The blind, and one slat of it alone (hidden)."""
+    slat = slat_bm(lay["width"] - 0.004, lay["chord"])
+    src = to_object(R, "window_blind_slat", slat, [], "window")
+    src.hide_render = True
+    src.hide_viewport = True
+    return blind(R, cfg, lay, slat, [mats["slat"], mats["string"], mats["cord"]]), src
+
+
+def build_window(R, cfg, mats):
+    """Objects: window_frame, window_trim, window_glass, window_mirror (planar probe), window_blind_head, window_blinds
+    and window_blind_slat (hidden: one slat alone). Returns {name without the set's prefix:
+    object}."""
+    if "back" in cfg["open"]:
+        return {}
+    fr = wall_frame(cfg, "back")
+    lay = blind_layout(cfg)
+    trim = box_bm([([wbox(fr, *b) for b in trim_boxes(cfg)], 0.003, 3)])
+    sill = sill_bm(cfg)
+    geo.bm_append(trim, sill)
+    out = {"window_frame": boxes_obj(R, "window_frame", [([wbox(fr, *b) for b in frame_boxes(cfg)], 0.003, 3)],
+                                        [mats["trim"]], "window"),
+           "window_trim": to_object(R, "window_trim", trim, [mats["trim"]], "window")}
+    out["window_glass"], out["window_mirror"] = _glass(R, cfg, fr, mats)
+    out["window_blind_head"] = _headrail(R, cfg, fr, lay, mats)
+    out["window_blinds"], out["window_blind_slat"] = _blinds(R, cfg, fr, lay, mats)
+    return out
+
+
+def roles(C, over=None):
+    """{role: linear RGBA} for the set; light tints are normalised to their brightest channel (hue only)."""
+    b, L = C.blend, C.light
+    paper = b(overlay=.52, muted=.28, iris=.20)
+    out = {
+        # walls and ceiling
+        "paper": paper,                                              # wallpaper: the wide stripe
+        "paper_light": b(muted=.46, overlay=.32, iris=.22),          # the narrow lighter stripe
+        "paper_pin": b(rose=.32, muted=.68),                         # the pin stripe between them
+        "paper_motif": b(iris=.4, muted=.6),                         # the small diamonds in the light stripe
+        "frieze": kit.mix(b(overlay=.7, muted=.3), b(iris=1), 0.12),     # plain band above the picture rail
+        "ceiling": b(subtle=.42, muted=.38, text=.20, k=.64),
+        "plaster": b(muted=.5, overlay=.3, iris=.2),                 # reveals and anything else painted wall colour
+        "outside": b(base=1),                                        # the faces nobody sees
+        # paint and wood
+        "trim": b(text=.58, subtle=.30, gold=.08, rose=.04),         # skirting, casings, window frame
+        "trim_dark": b(subtle=.55, muted=.35, overlay=.10),          # the shadow side of mouldings
+        "door": b(foam=.30, pine=.30, text=.20, overlay=.20),        # a pastel teal door
+        "door_dark": b(pine=.5, overlay=.5),
+        # floor
+        "floor_a": b(gold=.14, rose=.18, overlay=.48, base=.20),
+        "floor_b": b(gold=.22, rose=.20, overlay=.42, base=.16),
+        "floor_groove": b(base=.6, overlay=.3, gold=.1, k=.55),
+        # window, blind
+        "glass": L(text=.55, foam=.35, iris=.10),                    # a faint cool tint, nearly clear
+        "slat": b(text=.50, subtle=.34, iris=.16),
+        "string": b(text=.5, subtle=.5),
+        "cord": b(subtle=.6, rose=.2, text=.2),
+        "metal": b(gold=.30, subtle=.50, text=.20),
+        # fixtures
+        "plate": b(text=.62, gold=.14, subtle=.24),
+        "rocker": b(text=.5, subtle=.3, gold=.2),
+        "insert": b(overlay=.7, muted=.3),
+        "bulb": b(text=.7, gold=.3),
+        "neon": b(love=.82, rose=.18),
+        "neon_tube": b(text=.6, love=.3, rose=.1),
+        # light tints (hue and saturation only; the strength is set by the light)
+        "key": L(iris=.42, foam=.38, rose=.20),
+        "glow": L(iris=.40, foam=.42, rose=.18),
+        "fill": L(iris=.38, pine=.62),
+        "neon_light": L(love=.85, iris=.15),
+        "world": b(iris=.3, pine=.2, base=.5),
+    }
+    for k, v in (over or {}).items():
+        if k not in out:
+            raise ValueError(f"bedroom_80s colors: no role {k!r} (have {sorted(out)})")
+        out[k] = (*kit.linear(v), 1.0) if str(v).startswith("#") else C.slot(v)
+    return out
+
+
+# architecture: straight boards and slabs by nature; the `form` check lists them but does not score them (everything
+# else passes on its own: the door leaf, the blind, the fixtures, the hardware, the neon, the ceiling rose)
+EXEMPT = ("wall_back", "wall_left", "wall_right", "wall_front", "floor", "ceiling", "roof_shadow", "skirting",
+          "picture_rail", "door_casing", "window_frame", "window_trim")
+
+
+def make_materials(R, L, cfg):
+    """Every material of the set by role name (bedroom_mats)."""
+    herring = cfg["floor"] == "herringbone"
+    return {
+        "paper_x": kit.materials.bedroom_mats.mat_wallpaper(R, L, "x", cfg["rail_z"], "WallpaperX"),
+        "paper_y": kit.materials.bedroom_mats.mat_wallpaper(R, L, "y", cfg["rail_z"], "WallpaperY"),
+        "reveal": kit.materials.bedroom_mats.mat_plaster(R, "Reveal", L["plaster"], scale=9.0, rough=0.8),
+        "outside": kit.materials.bedroom_mats.mat_plain(R, "Outside", L["outside"], 1.0),
+        "door_dark": kit.materials.bedroom_mats.mat_plain(R, "DoorDark", L["door_dark"], 0.8),
+        "ceiling": kit.materials.bedroom_mats.mat_plaster(R, "Ceiling", L["ceiling"]),
+        "trim": kit.materials.bedroom_mats.mat_paint(R, "Trim", L["trim"]),
+        "trim_dark": kit.materials.bedroom_mats.mat_paint(R, "TrimDark", L["trim_dark"]),
+        "door": kit.materials.bedroom_mats.mat_paint(R, "Door", L["door"], rough=0.36),
+        "parquet": kit.materials.bedroom_mats.mat_parquet(R, L, 0.28 if herring else 1.2, 0.07 if herring else 0.11),
+        "groove": kit.materials.bedroom_mats.mat_plain(R, "Groove", L["floor_groove"], 0.7),
+        "glass": kit.materials.bedroom_mats.mat_glass(R, L),
+        "slat": kit.materials.bedroom_mats.mat_slat(R, L),
+        "string": kit.materials.bedroom_mats.mat_plain(R, "String", L["string"], 0.9),
+        "cord": kit.materials.bedroom_mats.mat_plain(R, "Cord", L["cord"], 0.7),
+        "metal": kit.materials.bedroom_mats.mat_plain(R, "Metal", L["metal"], rough=0.22, metal=1.0),
+        "plate": kit.materials.bedroom_mats.mat_plain(R, "Plate", L["plate"], rough=0.4, spec=0.4),
+        "insert": kit.materials.bedroom_mats.mat_plain(R, "Insert", L["insert"], rough=0.5),
+        "rocker": kit.materials.bedroom_mats.mat_plain(R, "Rocker", L["rocker"], rough=0.45),
+        "bulb": kit.materials.bedroom_mats.mat_plain(R, "Bulb", L["bulb"], rough=0.25, spec=0.6),
+        "neon": kit.materials.bedroom_mats.mat_neon(R, L),
+    }
+
+
+name = kit.name
+root = kit.root
+palette = kit.colors
+spec = slots
+cfg = parse(name, spec)
+L = roles(kit.Kit(name, root, palette), cfg["colors"])
+
+# ---- parameters: custom properties on the root, read through drivers
+root["mk_set"] = "bedroom_80s"
+for k, (default, lo, hi, doc) in PARAMS.items():
+    root[k] = float(cfg["params"][k])
+    kit.describe(root, k, min=lo, max=hi, default=default)
+R = kit.params(name, cfg["params"])
+if cfg["render"]:
+    setup_render()
+
+# ---- the room
+mats = make_materials(R, L, cfg)
+made = {}
+for build in (build_shell, build_trim, build_door, build_fixtures, build_neon, build_pendant,
+              build_window):
+    made.update(build(R, cfg, mats))
+
+# ---- outside, lights, world
+outside = build_outside(R, cfg, palette)
+exempt([made[k] for k in EXEMPT if k in made] + outside["objects"])
+neon = neon_line(cfg) if cfg["neon"] is not None and cfg["neon_wall"] not in cfg["open"] else None
+lights = build_lights(R, cfg, L, neon)
+if cfg["sky"] is None:
+    kit.materials.bedroom_lights.build_world(R, L)
+
+w = cfg["window"]
+city = outside["city_point"] or [w["x"], cfg["y1"] + 380.0, 5.0]
+kit.card(card(cfg, [o.name for o in lights] + outside["lights"], cfg["params"], city))

@@ -1,0 +1,208 @@
+"""Props), sized round a figure 1.5 m tall.
+
+    [[prop]]
+    name = "pointer"
+    card = "library:paper_pointer"
+    attach = "<cast>:wrist.R"                    # in a hand (use.grip `handle`); its tip: "pointer:tip"
+    slots = { tip = "star" }
+
+    [[prop]]
+    name = "stamp"
+    card = "library:paper_stamp"                 # its face: "stamp:face"
+
+    [[prop]]
+    name = "hat"
+    card = "library:paper_party_hat"
+    attach = "<cast>:head"
+
+    [[prop]]
+    name = "dolls"
+    card = "library:paper_doll_chain"
+    at = [0.0, 0.1, 0.0]
+    slots = { picture = "pictures/her_arms_out.png", count = 4, open = [[7.0436, 0], [8.1652, 4]], hop = [8.39],
+              hats = 23.025, step = 12 }
+
+    [[prop]]
+    name = "mask"
+    card = "library:paper_stick_mask"            # key its root (location, rotation_euler) to work it
+    slots = { picture = "pictures/face.png", height = 0.3, stick = 0.9 }
+
+The pointer: `<name>_stick` (turned wood, its cap and its tape), `<name>_tip` (the paper star or hand), the empty
+`<name>_tip_point`. The stamp: `<name>_stamp` (block, neck, knob, rubber) and `<name>_relief` (the hanamaru in relief on
+its face). The hat: `<name>_hat`. The chain: the empty `<name>_body` (the hop: its location z and scale z) and under it
+per side and place `<name>_R<p>` / `<name>_L<p>` (a doll: its origin the hand it hangs on, turned about z as it
+unfolds, keyed on the `step` grid), its hat `<name>_R<p>_hat` (hidden until `hats`), the empties `<name>_hand_R`,
+`<name>_hand_L` on the end dolls' free hands. The stick mask: `<name>_card` (the printed card) and `<name>_stick` (the
+dowel). Card and paper are flat on purpose (`mk_form_exempt`) but the turned pieces (the sticks, the stamp, the hat's
+cone)."""
+import math
+
+import numpy as np
+
+EARLY = 0.02                    # what lands on a moment is there this much before its held step starts (land)
+
+
+# ===================================================================================================================
+# motion (clip seconds t, arrays)
+# ===================================================================================================================
+def land(opts, t):
+    """When what lands on clip second t must be there: with `step`, a hair (EARLY, more than half a frame) before the
+    step of the set's grid that is held on t's frame (the last step at or before t: up to 1 / `step` s early, which is
+    ON the moment in a picture that changes `step` times a second); without it, a hair before t."""
+    step = opts["step"]
+    if step > 0.0:
+        t = opts["step_from"] + math.floor((t - opts["step_from"]) * step + 1e-6) / step
+    return t - EARLY
+
+
+# ===================================================================================================================
+# options and colours
+# ===================================================================================================================
+def _number(v, what, lo=None, hi=None):
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)):
+        raise ValueError(f"paper_theatre: {what} = {v!r} is not a number")
+    v = float(v)
+    if (lo is not None and v < lo) or (hi is not None and v > hi):
+        raise ValueError(f"paper_theatre: {what} = {v:g} is out of range ({lo:g} .. {hi:g})")
+    return v
+
+
+# ===================================================================================================================
+# 2D drawing: shapes as fields (positive inside), outlines by marching squares
+# ===================================================================================================================
+def polygon_area(P):
+    P = np.asarray(P, float)
+    return 0.5 * float(np.sum(P[:, 0] * np.roll(P[:, 1], -1) - np.roll(P[:, 0], -1) * P[:, 1]))
+
+
+def ccw(P):
+    P = np.asarray(P, float)
+    return P if polygon_area(P) > 0 else P[::-1].copy()
+
+
+# ===================================================================================================================
+# the pieces as drawn (each in its own frame, metres)
+# ===================================================================================================================
+def _rng(seed, *key):
+    return np.random.default_rng([int(seed), crc32(":".join(str(k) for k in key))])
+
+
+def star_outline(R, rng, points=5, ratio=0.46):
+    """A five-pointed star of radius R about the origin, one point up, cut by hand (every point a little off)."""
+    k = np.arange(2 * points)
+    a = 0.5 * math.pi + k * math.pi / points + rng.uniform(-0.045, 0.045, 2 * points)
+    rad = np.where(k % 2 == 0, R * rng.uniform(0.93, 1.05, 2 * points), R * ratio * rng.uniform(0.94, 1.06, 2 * points))
+    return ccw(geo.densify(np.stack([rad * np.cos(a), rad * np.sin(a)], 1), 0.006))
+
+
+# --- the star sticker (its frame: its middle at the origin, its face to -Y, +Z up)
+STAR = {"radius": 0.028, "rim": 0.0035, "card": 0.0012}
+STAR_ROLES = {"star": "gold", "rim": "surface"}
+STAR_SLOTS = {"size": STAR["radius"], "on": None, "step": 0.0, "step_from": 0.0}
+
+
+def _num(v, what, lo=None, hi=None):
+    try:
+        return _number(v, what, lo, hi)
+    except ValueError as e:
+        raise ValueError(str(e).replace("paper_theatre: ", "")) from None
+
+
+def _panel(outline, thick, mat, r=0.0015):
+    m = geo.rounded_panel(ccw(np.asarray(outline, float)), thick, r_edge=min(r, 0.45 * thick), mat=mat)
+    return m if m.volume() > 0 else m.flip()
+
+
+def _face_lens(m, at):
+    """A panel lying in (x, y) with its face up (+z) stood up facing -y (the lens), moved to `at`."""
+    out = m.apply(geo.rot_matrix(rx=90.0), at)
+    return out if out.volume() > 0 else out.flip()
+
+
+def hat_shown(o, t):
+    """Is the hat there at t: from `on` (on its steps), all along without it."""
+    t = np.asarray(t, float)
+    return np.ones(t.shape, bool) if o["on"] is None else t >= _land(o, o["on"])
+
+
+# ===================================================================================================================
+# the star sticker
+# ===================================================================================================================
+def star_options(slots):
+    """The star sticker's slots: size (its points' radius, m), on (a clip second it is there ON, hidden before; absent:
+    all along), step, step_from (the grid `on` lands on)."""
+    o = dict(STAR_SLOTS)
+    if "size" in slots:
+        o["size"] = _num(slots["size"], "paper_star_sticker: size", 0.005, 0.5)
+    if slots.get("on") is not None:
+        o["on"] = _num(slots["on"], "paper_star_sticker: on")
+    if "step" in slots:
+        o["step"] = _num(slots["step"], "paper_star_sticker: step", 0.0, 240.0)
+    if "step_from" in slots:
+        o["step_from"] = _num(slots["step_from"], "paper_star_sticker: step_from")
+    return o
+
+
+def star_meshes(o, seed=1):
+    """{"star": [Mesh], "rim": [Mesh]}: a five-pointed star of gold paper cut by hand, its face to -Y, on a card cut
+    STAR["rim"] wider round it (the sticker's die-cut rim) just behind it; its middle at the origin."""
+    R, w, c = o["size"], STAR["rim"] * o["size"] / STAR["radius"], STAR["card"]
+    star = star_outline(R, _rng(seed, "star sticker"))
+    rim = star_outline(R + w, _rng(seed, "star sticker"), ratio=(0.46 * R + w) / (R + w))
+    return {"star": [_face_lens(_panel(star, c, 0), (0.0, -0.5 * c, 0.0))],
+            "rim": [_face_lens(_panel(rim, c, 1), (0.0, 0.5 * c, 0.0))]}
+
+
+def star_card(name, o, roles):
+    R = o["size"] + STAR["rim"] * o["size"] / STAR["radius"]
+    return {"size": [round(2 * R, 4), round(2 * STAR["card"], 4), round(2 * R, 4)], "origin": "keep", "front": "-Y",
+            "blocks": False, "colliders": [], "slots": dict(roles),
+            "use": {"anchor": [{"name": "back", "point": [0.0, round(STAR["card"], 4), 0.0], "dir": [0.0, 0.0, 1.0],
+                                "normal": [0.0, -1.0, 0.0]}],
+                    "look": [{"name": "face", "point": [0.0, round(-STAR["card"], 4), 0.0]}]},
+            "star": {"size": o["size"], "on": o["on"]}}
+
+
+def _land(o, t):
+    """When what lands on clip second t must be there on the chain's steps (paper_theatre_pond.land)."""
+    return land(o, t)
+
+
+def _mats(name, roles, slots, kind):
+    mats = {}
+    for role, spec in roles.items():
+        c = kit.rgb(spec, slots, f"{kind}: {role}")
+        mats[role] = kit.materials.parent_cutout_mats.paper(f"{name}_{role}", c, tuple(min(1.0, 1.1 * v + 0.02) for v in c))
+    return mats
+
+
+def _object(name, meshes, parent, mats, order, loc=(0.0, 0.0, 0.0)):
+    o = kit.mesh_object(name, geo.merge(meshes), parent, lambda i: mats[order[i]], loc=loc)
+    o.rotation_mode = "XYZ"
+    return o
+
+
+def _key_shown(o, keys, shown):
+    """hide_render and hide_viewport keyed CONSTANT where `shown` (per key) changes, and on the first key."""
+    shown = np.asarray(shown, bool)
+    ch = np.concatenate([[True], shown[1:] != shown[:-1]])
+    for attr in ("hide_render", "hide_viewport"):
+        setattr(o, attr, not bool(shown[0]))
+        kit.set_fcurve(o, attr, 0, np.asarray(keys, float)[ch], (~shown[ch]).astype(float), interp="CONSTANT")
+
+
+name = kit.name
+root = kit.root
+slots = dict(slots or {})
+O = star_options(slots)
+roles = kit.roles(slots, STAR_ROLES, "paper_star_sticker")
+mats = _mats(name, roles, slots, "paper_star_sticker")
+meshes = star_meshes(O)
+o = kit.exempt(_object(f"{name}_star", meshes["star"] + meshes["rim"], root, mats, tuple(STAR_ROLES)),
+              "a paper sticker: flat by nature")
+if O["on"] is not None:
+    clock = kit.clock
+    f0, fps = clock.frame0, clock.fps
+    keys, times, _interp = kit.key_times(clock.start, clock.end, f0, fps, O["step"], O["step_from"])
+    _key_shown(o, keys, hat_shown(O, times))
+kit.card(star_card(name, O, roles))

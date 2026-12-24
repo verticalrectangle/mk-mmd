@@ -1,5 +1,5 @@
 //! The mesh of a ribbon's surface on one frame: what Blender's `mk_ribbon_<name>` geometry node tree
-//! (mkmmd/blender/build/ribbon_nodes.py `tree`) makes of the ribbon's centre line for a frame's (Grow, Tail, Thick),
+//! (ribbon_nodes `tree`) makes of the ribbon's centre line for a frame's (Grow, Tail, Thick),
 //! as the bake stores a by-frame mesh (positions, vertex normals, triangles with their material slot; the profile's
 //! unit position `mk_pv` per vertex). Built once from the centre line and the tree's constants ([`Ribbon::new`]),
 //! evaluated per frame without allocation ([`Ribbon::eval`] with a [`Work`] per thread).
@@ -482,7 +482,7 @@ pub fn vertex_normals(faces: &[[u32; 4]], pos: &[V3], sums: &mut Vec<V3>, out: &
 /// Blender's `acos` of a corner's cosine for vertex normals: a cubic in `|x|` times `sqrt(1 − |x|)`.
 fn acos_approx(x: f32) -> f32 {
     let m = x.abs().min(1.0);
-    let a = (1.0 - m).sqrt() * (1.570_796_3 + m * (-0.213_300_99 + m * (0.077_980_48 + m * -0.021_640_95)));
+    let a = (1.0 - m).sqrt() * (std::f32::consts::FRAC_PI_2 + m * (-0.213_300_99 + m * (0.077_980_48 + m * -0.021_640_95)));
     if x < 0.0 { std::f32::consts::PI - a } else { a }
 }
 

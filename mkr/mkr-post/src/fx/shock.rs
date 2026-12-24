@@ -1,5 +1,5 @@
-//! shock (mkmmd.framefx.shock): pressure rings running out from a point on the hits, bending the picture and lit at
-//! their fronts (shaders/fx_shock.wgsl); mkmmd.gpufx.shock works the waves out with FrameFx.shock_at.
+//! shock (framefx.shock): pressure rings running out from a point on the hits, bending the picture and lit at
+//! their fronts (shaders/fx_shock.wgsl); shock works the waves out with FrameFx.shock_at.
 
 use std::sync::Arc;
 

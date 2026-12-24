@@ -20,14 +20,14 @@
 //!   last stored geometry's shows that one; else each array equal to the last one's is shared. The geometries of one
 //!   object are one part of lit.bin (arrays 16-byte aligned from the part's start).
 //!
-//! An object no piece makes (text with keyed states, another modifier, a mesh without its dump, materials that read
-//! more than the piece gives) keeps the source bake's geometry and frames ([`Make::Copy`]).
+//! A text is a function of its keyed numbers ([`Make::Shaped`]). An object no piece makes (another modifier, a mesh without
+//! its data, materials that read more than the piece gives) is an `Err` when it shows ([`Make::Nothing`]).
 
 use std::sync::Arc;
 
 use anyhow::{bail, ensure, Result};
 
-use super::json::J;
+use serde_json::{Map, Value, json};
 use super::plan::Src;
 use crate::curvemesh::{self, Tube};
 use crate::math::{DMat3, DMat4, DVec3};
@@ -46,19 +46,43 @@ pub const RIBBON_INPUTS: [&str; 3] = ["Grow", "Tail", "Thick"];
 /// How a by-frame object's mesh is made.
 #[derive(Debug, Clone)]
 pub enum Make {
-    /// A bevelled curve: its control points from `Frame::curves`, its bevel depth.
-    Tube { tube: Tube, depth: Src },
+    /// A bevelled curve: its control points from `Frame::curves`, its bevel depth, the share of its length that shows.
+    Tube { tube: Tube, depth: Src, end: Src },
     /// A mesh played from a point cache: its dump, its modifier's settings (the file's path as found), the settings
     /// the frames animate ([`CACHE_VALUES`]).
-    Cache { mesh: Arc<Mesh>, settings: Settings, values: [Src; 6] },
+    /// `columns`: what its materials read besides position and normal.
+    Cache { mesh: Arc<Mesh>, settings: Settings, values: [Src; 6], columns: Arc<Vec<CornerColumn>> },
     /// A ribbon's surface (`ribbonmesh`) from its tree's inputs ([`RIBBON_INPUTS`]); `attrs`: the arrays its
     /// materials read besides position and normal, in bake_lit's order.
     Ribbon { ribbon: Arc<Ribbon>, inputs: [Src; 3], attrs: Vec<RibbonAttr> },
     /// A mesh whose modifiers make the same mesh on every frame: the dump of its evaluated mesh, and per triangle
     /// (`tri_corners`) its material slot.
     Dump { mesh: Arc<Mesh>, slots: Arc<Vec<u32>> },
-    /// None: the source bake's geometry and frames lists are kept (why). `lit_frames`: its lit `frames`.
-    Copy { why: String, lit_frames: Option<Vec<i64>> },
+    /// Made by a maker outside this crate from the numbers `values`, and, with `follows`, where that object is on the
+    /// surface's own plane (x, y); `attrs`: the columns its materials read besides position and normal.
+    Shaped { by: Arc<dyn Shaped>, values: Vec<Src>, follows: Option<usize>, attrs: Vec<(String, usize)> },
+    /// No surface: a curve without a bevel (`None`), or what no piece makes (why).
+    Nothing(Option<String>),
+}
+
+/// A surface that is a function of numbers a frame gives.
+pub trait Shaped: std::fmt::Debug + Send + Sync {
+    /// Moments with equal keys have one surface.
+    fn key(&self, values: &[f64]) -> Vec<u64>;
+    fn surface(&self, values: &[f64]) -> Shape;
+}
+
+/// A surface in its object's space (Blender's axes), a vertex for every distinct normal and column; no triangle: nothing.
+#[derive(Debug, Default)]
+pub struct Shape {
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    /// Grouped by material slot.
+    pub triangles: Vec<[u32; 3]>,
+    /// Slot, first triangle, count.
+    pub slots: Vec<[u32; 3]>,
+    /// As [`Make::Shaped`]'s `attrs` name them, flat.
+    pub columns: Vec<Vec<f32>>,
 }
 
 /// An array of a ribbon's lit geometry besides position and normal.
@@ -100,19 +124,36 @@ impl ByFrame {
     /// The values a frame gives it beyond its matrix and visibility (columns of a frame's scratch row).
     pub(crate) fn inputs(&self) -> usize {
         match &self.make {
-            Make::Tube { tube, .. } => 1 + 4 * tube.points(),
+            Make::Tube { tube, .. } => 2 + 4 * tube.points(),
             Make::Cache { .. } => 6,
             Make::Ribbon { .. } => 3,
-            Make::Dump { .. } | Make::Copy { .. } => 0,
+            Make::Shaped { values, follows, .. } => values.len() + 2 * follows.is_some() as usize,
+            Make::Dump { .. } | Make::Nothing(_) => 0,
         }
     }
 
     /// The lit arrays besides position and normal: key and floats a vertex.
-    fn lit_attrs(&self) -> Vec<(&'static str, usize)> {
+    fn lit_attrs(&self) -> Vec<(&str, usize)> {
         match &self.make {
             Make::Ribbon { attrs, .. } => attrs.iter().map(|a| a.key()).collect(),
+            Make::Shaped { attrs, .. } => attrs.iter().map(|a| (a.0.as_str(), a.1)).collect(),
+            Make::Cache { columns, .. } => columns.iter().map(|c| (c.key.as_str(), c.comp)).collect(),
             _ => Vec::new(),
         }
+    }
+}
+
+/// What a material reads of a mesh, `comp` numbers a corner.
+#[derive(Debug, Clone)]
+pub struct CornerColumn {
+    pub key: String,
+    pub comp: usize,
+    pub values: Vec<f32>,
+}
+
+impl CornerColumn {
+    fn at(&self, corner: u32) -> &[f32] {
+        &self.values[corner as usize * self.comp..][..self.comp]
     }
 }
 
@@ -127,10 +168,14 @@ pub(crate) struct Made {
     pub lit_frames: Vec<i64>,
     /// Its lit.bin part, and its geometries' records (offsets from the part's start).
     pub lit_part: Vec<u8>,
-    pub lit_geoms: Vec<J>,
+    pub lit_geoms: Vec<Value>,
+    /// The object's material slots its geometries' runs number, in the order the frames first show them.
+    pub lit_slots: Vec<u32>,
     /// Caps whose triangulation may be another than Blender's (curvemesh's height ties), and frames with one.
     pub ties: usize,
     pub tie_frames: usize,
+    /// It passed [`BAKE_BIN_CAP`]: bake.bin does not hold it.
+    pub over: bool,
 }
 
 /// One frame's mesh, in both forms.
@@ -183,6 +228,8 @@ pub(crate) struct Work {
     prev_inputs: Vec<u64>,
     prev_bb: bool,
     prev_lit: bool,
+    /// A [`Make::Shaped`]'s last surface and its key.
+    shape: Option<(Vec<u64>, Shape)>,
 }
 
 impl Work {
@@ -273,7 +320,7 @@ pub(crate) struct Maker<'a> {
 }
 
 impl<'a> Maker<'a> {
-    /// `fps` the scene's. A copied object ([`Make::Copy`]) is an `Err`.
+    /// `fps` the scene's. One not made in the walk is an `Err`.
     pub(crate) fn new(bf: &'a ByFrame, fps: f64) -> Result<Maker<'a>> {
         let parts = match &bf.make {
             Make::Cache { mesh, settings, .. } => {
@@ -300,8 +347,8 @@ impl<'a> Maker<'a> {
                 }
                 Some(MeshParts::new(mesh))
             }
-            Make::Tube { .. } | Make::Ribbon { .. } => None,
-            Make::Copy { .. } => bail!("'{}' is copied, not made", bf.name),
+            Make::Tube { .. } | Make::Ribbon { .. } | Make::Shaped { .. } => None,
+            Make::Nothing(_) => bail!("'{}' is not made in the walk", bf.name),
         };
         Ok(Maker { bf, parts })
     }
@@ -330,6 +377,7 @@ impl<'a> Maker<'a> {
             prev_inputs: Vec::new(),
             prev_bb: false,
             prev_lit: false,
+            shape: None,
         };
         match (&bf.make, parts) {
             (Make::Tube { tube, .. }, _) => {
@@ -396,8 +444,6 @@ pub(crate) struct Store {
     lit_at: Vec<Vec<usize>>,
     lit_counts: Vec<Vec<usize>>,
     lit_slots: Vec<Vec<[u32; 3]>>,
-    /// The object's merged slot list: its own slots in the order the frames first show them.
-    lit_mats: Vec<u32>,
     bb_size: usize,
 }
 
@@ -409,7 +455,6 @@ impl Store {
             lit_at: Vec::new(),
             lit_counts: Vec::new(),
             lit_slots: Vec::new(),
-            lit_mats: Vec::new(),
             bb_size: 0,
         }
     }
@@ -421,7 +466,9 @@ impl Store {
             made.ties += fm.ties;
             made.tie_frames += 1;
         }
-        if fm.bb && fm.bb_again {
+        if made.over {
+            // no more of it is kept
+        } else if fm.bb && fm.bb_again {
             made.bb_frames[k] = made.bb_frames[k - 1];
         } else if fm.bb {
             let same = made.bb_geoms.last().is_some_and(|&[vi, _, ti, _]| made.bb_verts[vi] == fm.bb_v && made.bb_tris[ti] == fm.bb_t);
@@ -443,8 +490,9 @@ impl Store {
                 made.bb_geoms.push([made.bb_verts.len() - 1, nv, ti, nt]);
                 made.bb_frames[k] = made.bb_geoms.len() as i64 - 1;
                 if self.bb_size > BAKE_BIN_CAP {
-                    bail!("by-frame mesh '{}': over bake.bin's cap ({} MB): left out by Blender's bake, not implemented",
-                        bf.name, BAKE_BIN_CAP * 4 / 1_000_000);
+                    made.over = true;
+                    (made.bb_verts, made.bb_tris, made.bb_geoms) = Default::default();
+                    made.bb_frames.fill(-1);
                 }
             }
         }
@@ -457,11 +505,11 @@ impl Store {
         }
         // the slots as the object's merged list numbers them
         for s in &mut fm.slots {
-            s[0] = match self.lit_mats.iter().position(|&m| m == s[0]) {
+            s[0] = match made.lit_slots.iter().position(|&m| m == s[0]) {
                 Some(i) => i as u32,
                 None => {
-                    self.lit_mats.push(s[0]);
-                    self.lit_mats.len() as u32 - 1
+                    made.lit_slots.push(s[0]);
+                    made.lit_slots.len() as u32 - 1
                 }
             };
         }
@@ -506,19 +554,20 @@ impl Store {
         let nv = fm.pos.len() / 3;
         let nt = fm.tri.len() / 3;
         let spec = |off: usize, comp: usize| {
-            J::Obj(vec![("offset".into(), J::int(off as u64)), ("comp".into(), J::int(comp as u64)), ("type".into(), J::str("f32"))])
+            json!({"offset": off, "comp": comp, "type": "f32"})
         };
-        let mut attributes = vec![("position".to_string(), spec(offs[0], 3)), ("normal".to_string(), spec(offs[1], 3))];
+        let mut attributes = Map::new();
+        attributes.insert("position".into(), spec(offs[0], 3));
+        attributes.insert("normal".into(), spec(offs[1], 3));
         for (i, (key, comp)) in keys.iter().enumerate() {
-            attributes.push((key.to_string(), spec(offs[2 + i], *comp)));
+            attributes.insert(key.to_string(), spec(offs[2 + i], *comp));
         }
-        let slots = fm.slots.iter().map(|s| J::Arr(s.iter().map(|&x| J::int(x as u64)).collect())).collect();
-        made.lit_geoms.push(J::Obj(vec![
-            ("vertices".into(), J::int(nv as u64)),
-            ("attributes".into(), J::Obj(attributes)),
-            ("triangles".into(), J::Obj(vec![("offset".into(), J::int(offs[arrays.len() - 1] as u64)), ("count".into(), J::int(nt as u64))])),
-            ("slots".into(), J::Arr(slots)),
-        ]));
+        made.lit_geoms.push(json!({
+            "vertices": nv,
+            "attributes": attributes,
+            "triangles": {"offset": offs[arrays.len() - 1], "count": nt},
+            "slots": fm.slots,
+        }));
         self.lit_counts.push(arrays.iter().map(|x| x.len() / 4).collect());
         self.lit_at.push(offs);
         self.lit_slots.push(fm.slots.clone());
@@ -561,6 +610,27 @@ fn frame_mesh(bf: &ByFrame, parts: Option<&MeshParts>, r: &Row, w: &mut Work, fm
         }
         return Ok(());
     }
+    if let Make::Shaped { by, .. } = &bf.make {
+        ensure!(!want_bb, "'{}': a surface of its own maker has no place in bake.bin", bf.name);
+        let key = by.key(r.inputs);
+        if w.shape.as_ref().is_none_or(|s| s.0 != key) {
+            w.shape = Some((key, by.surface(r.inputs)));
+        }
+        let s = &w.shape.as_ref().expect("just made").1;
+        fm.lit = !s.triangles.is_empty();
+        fm.lit_again = fm.lit && again.1;
+        if fm.lit && !fm.lit_again {
+            fm.pos.clear();
+            fm.nor.clear();
+            fm.pos.extend(s.positions.iter().flat_map(|p| gl3_sum(p.map(f64::from))).map(|x| x as f32));
+            fm.nor.extend(s.normals.iter().flat_map(|n| gl3_sum(unit(n.map(f64::from)))).map(|x| x as f32));
+            fm.attrs.clone_from(&s.columns);
+            fm.tri.clear();
+            fm.tri.extend_from_slice(s.triangles.as_flattened());
+            fm.slots.clone_from(&s.slots);
+        }
+        return Ok(());
+    }
     // the mesh in object space: positions per vertex, normals per vertex (POINT) or corner (CORNER, FACE), triangles
     // of vertices (POINT) or corners (CORNER, FACE), each one's material slot (`w.mat`, none: slot 0)
     let (nv, nt, point_domain, slotted) = match (&bf.make, parts) {
@@ -569,11 +639,13 @@ fn frame_mesh(bf: &ByFrame, parts: Option<&MeshParts>, r: &Row, w: &mut Work, fm
                 Some(last) => last,
                 None => {
                     let depth = r.inputs[0];
-                    for (p, c) in w.points.iter_mut().zip(r.inputs[1..].chunks_exact(4)) {
+                    let work = w.tube.as_mut().expect("a tube's work");
+                    work.set_end(r.inputs[1]);
+                    for (p, c) in w.points.iter_mut().zip(r.inputs[2..].chunks_exact(4)) {
                         *p = [c[0], c[1], c[2], c[3]];
                     }
                     ensure!(tube.material() == 0, "by-frame curve '{}': a material index other than 0 is not implemented", bf.name);
-                    let s = tube.eval(&w.points, depth, w.tube.as_mut().expect("a tube's work"), &mut w.p, &mut w.n, &mut w.t)?;
+                    let s = tube.eval(&w.points, depth, work, &mut w.p, &mut w.n, &mut w.t)?;
                     w.last = Some((s.vertices, s.triangles, s.ties));
                     (s.vertices, s.triangles, s.ties)
                 }
@@ -674,6 +746,7 @@ fn frame_mesh(bf: &ByFrame, parts: Option<&MeshParts>, r: &Row, w: &mut Work, fm
         fm.nor.clear();
         fm.tri.clear();
         fm.slots.clear();
+        let columns: &[CornerColumn] = if let Make::Cache { columns, .. } = &bf.make { columns } else { &[] };
         // _split: corners of one vertex with the same data are one vertex, vertices in Blender's order then their
         // first corner's
         w.first.clear();
@@ -685,20 +758,21 @@ fn frame_mesh(bf: &ByFrame, parts: Option<&MeshParts>, r: &Row, w: &mut Work, fm
                 w.rank.extend(0..nv as u32);
             }
             Some(c) => {
+                let alike = |a: u32, b: u32| columns.iter().all(|c| c.at(a) == c.at(b));
                 w.rank.resize(cv.len(), 0);
                 for v in 0..nv {
                     let start = w.first.len();
                     for &corner in &c.corners_at[c.corners_of[v] as usize..c.corners_of[v + 1] as usize] {
                         let key = |cc: u32| cnorm(w, cc as usize).map(|x| (x + 0.0).to_bits());
                         let id = match c.domain {
-                            NormalsDomain::Point => (w.first.len() > start).then_some(start),
+                            NormalsDomain::Point => (start..w.first.len()).find(|&i| alike(w.first[i], corner)),
                             NormalsDomain::Face => {
                                 let f = c.corner_face[corner as usize];
-                                (start..w.first.len()).find(|&i| c.corner_face[w.first[i] as usize] == f)
+                                (start..w.first.len()).find(|&i| c.corner_face[w.first[i] as usize] == f && alike(w.first[i], corner))
                             }
                             NormalsDomain::Corner => {
                                 let kc = key(corner);
-                                (start..w.first.len()).find(|&i| key(w.first[i]) == kc)
+                                (start..w.first.len()).find(|&i| key(w.first[i]) == kc && alike(w.first[i], corner))
                             }
                         };
                         let id = match id {
@@ -751,6 +825,13 @@ fn frame_mesh(bf: &ByFrame, parts: Option<&MeshParts>, r: &Row, w: &mut Work, fm
             let (q, m) = if matches!(bf.make, Make::Tube { .. }) { (gl3(q), gl3(m)) } else { (gl3_sum(q), gl3_sum(m)) };
             fm.pos.extend_from_slice(&[q[0] as f32, q[1] as f32, q[2] as f32]);
             fm.nor.extend_from_slice(&[m[0] as f32, m[1] as f32, m[2] as f32]);
+        }
+        if !columns.is_empty() {
+            fm.attrs.resize_with(columns.len(), Vec::new);
+            for (column, out) in columns.iter().zip(&mut fm.attrs) {
+                out.clear();
+                out.extend(w.first.iter().flat_map(|&f| column.at(f)));
+            }
         }
         if let Make::Ribbon { ribbon, attrs, .. } = &bf.make {
             fm.attrs.resize_with(attrs.len(), Vec::new);

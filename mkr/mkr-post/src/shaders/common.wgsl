@@ -4,7 +4,7 @@
 // numpy rounds them. OpenCV 5's warps and remaps sample at float coordinates, interpolating with fused multiply-adds:
 // `bilinear` does the same, bit for bit.
 
-const Y = vec3<f32>(0.2126, 0.7152, 0.0722);       // mkmmd.post.Y_W
+const Y = vec3<f32>(0.2126, 0.7152, 0.0722);       // post.Y_W
 
 fn luma(c: vec3<f32>) -> f32 {
     return c.x * Y.x + c.y * Y.y + c.z * Y.z;

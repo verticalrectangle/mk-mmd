@@ -1,9 +1,10 @@
-// mkmmd.mandala.MandalaFx._trails: a trail's copies laid on the picture `out` in place, oldest first, each over the box
+// mandala.MandalaFx._trails: a trail's copies laid on the picture `out` in place, oldest first, each over the box
 // of its figure's coverage (_box: past 1/512, a pixel more round it; `box` as fx_masked.wgsl's bbox leaves it), then
 // the figure of this frame laid back over them as it is.
 //   copy         its colour (with its own picture `pic`: pic + (colour - pic) * tint) laid on at a = alpha * coverage:
 //                over dst + (c - dst) a, screen 1 - (1 - dst)(1 - c a), add min(dst + c a, 1)
 //   figure_back  out * (1 - k) + img * k, k the figure's coverage, img the picture as it reached the trail (`pic`)
+//   keep         the picture back where the copies may not be: over a figure (mode 0), or all but it (1)
 // Each step in numpy's order and float32.
 
 struct Params {
@@ -65,6 +66,17 @@ fn figure_back(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let i = id.y * P.w + id.x;
     let k = cov[i].x;
+    let d = out[i];
+    out[i] = vec4<f32>(d.xyz * (1.0 - k) + pic[i].xyz * k, d.w);
+}
+
+@compute @workgroup_size(16, 16)
+fn keep(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= P.w || id.y >= P.h) {
+        return;
+    }
+    let i = id.y * P.w + id.x;
+    let k = select(cov[i].x, 1.0 - cov[i].x, P.mode == 1u);
     let d = out[i];
     out[i] = vec4<f32>(d.xyz * (1.0 - k) + pic[i].xyz * k, d.w);
 }

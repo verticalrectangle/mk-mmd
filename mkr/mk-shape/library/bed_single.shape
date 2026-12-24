@@ -1,0 +1,1270 @@
+"""The 80s bedroom's soft furnishings: `bed_single` (a single bed with a Memphis quilt) and `rug_80s` (a Memphis rug).
+
+Procedural props for the night room (palette `rose-pine-moon`): every colour is a palette slot blended in linear light,
+every material is procedural shader nodes for EEVEE Next (no image files), the geometry is built with numpy and is
+deterministic (no clock, no random state). Builder options are the non-colour entries of `[[prop]] slots` (below).
+Helper modules (they register nothing): `bedroom_soft_nodes` (a node expression builder and the print's shader),
+`bedroom_soft_mats` (the materials). tests/test_bedroom_soft.py checks the pure maths.
+
+Form. Nothing is a hard-edged cuboid: every board is a `shell.rounded_box` with real fillets (9-14 mm on the visible
+ones, so no edge turns more than 22 degrees), the posts are soft-cornered tapered legs with rounded ends, the finials
+are turned, cloth is wrapped from profiles.
+
+bed_single
+==========
+Frame. Origin = the floor under the centre of the footprint (1.00 x 2.00 m), +Z up, the HEAD end at local +Y (push it
+against a wall), the foot end at -Y, front = -Y (the side a person faces). Mattress top z = 0.50; headboard top 0.95,
+footboard and foot posts 0.55 (the quilt crosses the footboard and hangs outside it); side rails z 0.20-0.30, the
+mattress (0.96 x 1.89 m) rests on their top edge. The visible bounds (the card's `size`) are about 1.14 x 2.05 x 1.00:
+the quilt's hang adds up to 7 cm on each side and 5 cm at the foot, the finials the last 5 cm of height.
+
+Parts, as objects named `<name>_<part>`:
+  frame      one mesh of planed pine, 40 parts: four 55 mm posts (rounded-square section, legs tapering to 78 % at the
+             floor, rounded ends), two side rails 25 x 120 mm, slatted head and foot boards (rails 30 x 65-80 mm and nine
+             20 x 42 mm slats each, equal gaps), the cleats and base slats under the mattress. The posts are sweeps, the
+             boards `rounded_box`es (the visible edges rounded over 9-14 mm like a bullnose plane, the hidden ones 12-14
+             mm too), boards run 10 mm into the posts; custom normals (flat faces stay flat); UV: u along the board, v
+             across (grain). `frame = "tube"`: powder-coated steel tubes (posts, an arched head rail, 13 bars each end,
+             open ends inside the other parts) with the same rails and base.
+  headboard  only with `headboard = "padded"`: a tufted slab (`rounded_box`, 32 mm fillets; UV = x, z in metres) instead
+             of the slats.
+  finials    turned gold finials (collar, cove, neck, ball: 24-sided lathes, 5.2 cm tall) on the head posts.
+  mattress   a slab with 35 mm rounded edges and a diamond-stitched ticking; piping: two round seams (12-sided tubes,
+             z 0.395 and 0.335).
+  sheet      the fitted sheet: a thin shell over the top that wraps 6 cm down the four sides, slightly wrinkled.
+  quilt      the key piece: ONE closed shell (pattern side = material 0, lining = 1, binding rim = 2) made by wrapping a
+             flat 1.37 x 2.06 m sheet over the bed. It bends over the mattress edge and hangs 0.20 m below the mattress
+             top on both long sides, crosses the footboard and hangs 0.12 m outside it, and is ROLLED BACK at y = +0.495
+             (0.45 m from the head end of the mattress): a 0.27 m band of its lining lies over it (the fold's thickness
+             is modelled, the band's side flaps hang outside the lower layer's), exposing the sheet and the pillows. The
+             field sags and ripples softly (up to ~2 cm), the hang has pleats and a scalloped hem, and the corner draws
+             in round the post. A signed-distance push keeps the cloth out of the mattress, rails, foot posts and
+             footboard, then a constrained relaxation smooths the bulge the posts leave (no sharp fold).
+             UV "UVMap" = the flat sheet in metres (u across from the left edge, v along from the foot hem),
+             UV "edge" = the distance to the hem (u channel). About 22k triangles.
+  pillow_a, pillow_b   two plump pillows (the second leans on the first against the headboard) with pinched seams and
+             corners, a dent and an Oxford flange stitch 38 mm in; one pillowcase material.
+  col_top, col_bed, col_head   hidden colliders (see Card).
+About 47k triangles in all (quilt 22k, frame 12k, sheet 3k, pillows 3k each); the quilt's material has 360 nodes.
+
+The print. The quilt's flat sheet carries a lattice of 5 x 8 cells (0.27 x 0.26 m), each with one motif or none: a
+triangle, three dots, a ring, a squiggle, a zigzag, bold stripes, an arch (rainbow) or a plus, with a seeded random
+rotation, size and offset, never the same motif or colour as the cell to its left or below. The shader reads the cell's
+parameters from colour-ramp lookup tables (made by `bedroom_soft_pattern.layout / lut_stops`) and draws the motif as a
+signed-distance function (anti-aliased over 4 mm). It adds big soft tone-on-tone blobs and small specks between the
+motifs, the border bands (from the hem inwards: a 1.7 cm binding in `love`, a 3.4 cm band of ink = `base`, a thin `gold`
+line), the diamond quilting (11.5 cm pitch: puffs by bump, stitch lines by darkening, flat toward the hem) and a faint
+weave. Nothing is baked, so a project can change the palette.
+
+Slots (builder options; every colour option is a palette slot NAME, never a hex value)
+  pattern          "memphis" (default, all eight motifs), "zigzag" (waves and bars), "triangles", "plain" (only the
+                   quilting and the border)
+  seed             integer (default 7): the print's layout and the deterministic noise of the quilt, sheet and pillows
+  quilt_colors     2-8 slot names (a comma separated string or a list) the motifs are drawn in; the first acts as ink
+                   (default "base,love,gold,pine,iris,foam"); another list makes every colour equally likely (ink x2)
+  quilt_ground     slot of the quilt's ground (default: a blend of text, iris, rose and overlay, pale lavender)
+  pillowcase       slot of the pillowcase (default: a blend of rose and love, pink)
+  frame            "wood" (default: painted pine boards) or "tube" (steel tubes)
+  frame_color      slot of the paint or powder coat (default: a blend of pine, foam and text, a pale teal)
+  headboard        "slats" (default) or "padded";  headboard_color: slot of the padded slab (default "iris")
+The card's `options` echoes the resolved values.
+
+Card (numbers for the defaults)
+  size         [1.14, 2.05, 1.00]; origin "floor_center"; front "-Y"; slots: the palette slots used.
+  use.rest     "top": a plane, the quilt's upper surface over the mattress: centre [0, -0.2025, 0.542], normal
+               [0, 0, 1], size [0.90, 1.395] (x from -0.45 to 0.45, y from the foot edge -0.90 to the roll at +0.495
+               where the lining band begins; the field is flat to a centimetre or two)
+  use.look     "pillow": the highest point of the upper pillow, about [0.10, 0.85, 0.76]; "quilt": the centre of the
+               field [0, -0.2025, 0.542]
+  colliders    three hidden boxes tagged with the prop name: `<name>_col_top` (the mattress under its quilt, from the
+               foot hang to the roll: x +-0.51, y -1.03 .. +0.525, z 0.30 .. 0.56; rnd 0.02), `<name>_col_bed`
+               (mattress and sheet at the head end, behind the roll: x +-0.48, y 0.525 .. 0.945, z 0.30 .. 0.508;
+               rnd 0.01) and `<name>_col_head` (the headboard: x +-0.50, y 0.97 .. 1.00, z 0.40 .. 0.95; rnd 0.01)
+  frame_bounds the frame's own bounds {"min": [-0.5, -1.0, 0], "max": [0.5, 1.0, 0.95]}: the visible bounds are wider
+               because of the quilt, so place the bed against a wall by its frame, not by the quilt's flap.
+  options      the resolved builder options (pattern, seed, quilt_colors, frame, headboard).
+  No lights, no custom properties.
+
+rug_80s
+=======
+A rectangular wool rug. Origin = the floor under its centre, front = -Y, +Z up. The woven body is 1.80 (x) x 1.20 (y)
+x 0.012 (z) and lies flat (the card says `"flat": true`: people and furniture stand on it); the fringe of the two short
+edges reaches 5.8 cm past x = +-0.9, so the visible bounds (the card's `size`) are [1.916, 1.20, 0.013].
+
+Objects: `<name>_body` (a closed slab with a half-round edge of 6 mm radius and softly rounded plan corners, the top
+undulating by less than a millimetre; materials: wool on top, edge tape and felt for the rim and underside, about 5k
+triangles) and `<name>_fringe` (74 tassels per short edge, every 16 mm: a soft knot, a 24-quad lump, and two round yarn
+strands, 8-sided tubes tapering from 4 to 2 mm, 5.0-5.8 cm long beyond the edge, fanning out and wobbling, lying on the
+floor; about 21k triangles; plied-twist yarn shader).
+
+The wool shader: a Memphis print in the flat (x, y) metres of the top (UV "UVMap"): an 11.6 cm border (an ink edge
+line, a lavender band, a `love` line, a sawtooth of ink triangles on `gold`, a `love` line) round a `pine` teal field
+with the same lattice print as the quilt (7 x 4 cells; motifs in `base, love, gold, iris, foam` and a lavender),
+tone-on-tone blobs and specks. The pile is two layers of noise (fibres, tufts) as bump and as a darker tone down
+between the tufts, with a slow dye drift and a soft sheen. It reads as a mid-value teal rug with light and bright
+accents on a dark floor.
+
+Slots: `seed` (integer, default 5: the print and the fringe), `rug_ground` (slot of the field, default a blend of pine
+and overlay), `rug_colors` (2-8 slot names or the default "base,love,gold,iris,foam,lavender", where "lavender" stands
+for a blend of text and iris).
+
+Card: size [1.916, 1.20, 0.013]; `use.rest` "top": plane centre [0, 0, 0.012], normal [0, 0, 1], size [1.8, 1.2]; no
+colliders (an empty list); extra keys `flat` (true), `body` ([1.8, 1.2, 0.012]), `fringe` ({"length", "sides": ["-X",
+"+X"], "tassels_per_side": 74}) and `options`.
+"""
+import math
+
+import numpy as np
+
+bedroom_soft_TAU = 2.0 * math.pi
+# ===================================================================================================== the numbers
+# --- the frame (outer dimensions; centred on the footprint, the head is at +Y)
+FRAME_HX, FRAME_HY = 0.50, 1.00             # half footprint: 1.00 x 2.00
+POST_W = 0.055                              # square posts at the four corners
+HEAD_TOP, FOOT_TOP = 0.95, 0.55             # top of the head posts / of the foot posts and the footboard
+RAIL_T, RAIL_Z0, RAIL_Z1 = 0.025, 0.18, 0.30    # side rails: thickness, bottom, top (the mattress sits on them)
+BOARD_T = 0.030                             # thickness (along y) of the head and foot panels
+# --- the mattress
+MAT_HX, MAT_HY = 0.48, 0.945                # half width, half length
+MAT_Z0, MAT_Z1 = 0.30, 0.50                 # bottom, top
+MAT_R = 0.035                               # edge radius
+SHEET_T = 0.004                             # fitted sheet thickness over the top
+SHEET_Z = MAT_Z1 + SHEET_T                  # top of the sheet
+SHEET_HANG = 0.06                           # how far the fitted sheet reaches down the mattress side
+# --- the quilt
+QUILT_T, QUILT_T_EDGE = 0.030, 0.020        # thickness over the field / at the binding
+QUILT_GAP = 0.002                           # air between the sheet and the quilt
+HANG_SIDE, HANG_FOOT = 0.20, 0.12           # how far the outer surface hangs below the mattress top (z = MAT_Z1)
+FOLD_FROM_HEAD = 0.45                       # the quilt ends (rolls back) this far from the head end of the mattress
+BAND = 0.27                                 # length of the returned band
+ROLL = 0.012                                # extra thickness of the rolled hinge
+FAR_CORNER = 0.06                           # corner radius at the quilt's rolled end
+
+
+# ===================================================================================================== noise
+def _lattice(ix, iy, iz, seed):
+    """A number in [-1, 1] for each whole point: a hash of 32 bits."""
+    M = 0xFFFFFFFF
+    h = (ix * 0x9E3779B1 + iy * 0x85EBCA77 + iz * 0xC2B2AE3D + ((int(seed) * 0x27D4EB2F) & M)) & M
+    h = (h ^ h >> 16) * 0x7FEB352D & M
+    h = (h ^ h >> 15) * 0x846CA68B & M
+    h = h ^ h >> 16
+    return h.astype(np.float64) / 4294967296.0 * 2.0 - 1.0
+
+
+def _fade(f):
+    return f * f * f * (f * (f * 6.0 - 15.0) + 10.0)
+
+
+def vnoise3(x, y, z=0.0, seed=0):
+    """Smooth value noise in [-1, 1] (quintic interpolation of a hashed lattice); x, y, z broadcast."""
+    x, y, z = np.broadcast_arrays(np.asarray(x, float), np.asarray(y, float), np.asarray(z, float))
+    x0, y0, z0 = np.floor(x), np.floor(y), np.floor(z)
+    u, v, w = _fade(x - x0), _fade(y - y0), _fade(z - z0)
+    ix, iy, iz = x0.astype(np.int64), y0.astype(np.int64), z0.astype(np.int64)
+
+    def c(dx, dy, dz):
+        return _lattice(ix + dx, iy + dy, iz + dz, seed)
+
+    x00 = c(0, 0, 0) * (1 - u) + c(1, 0, 0) * u
+    x10 = c(0, 1, 0) * (1 - u) + c(1, 1, 0) * u
+    x01 = c(0, 0, 1) * (1 - u) + c(1, 0, 1) * u
+    x11 = c(0, 1, 1) * (1 - u) + c(1, 1, 1) * u
+    return (x00 * (1 - v) + x10 * v) * (1 - w) + (x01 * (1 - v) + x11 * v) * w
+
+
+def smoothstep(x):
+    x = np.clip(x, 0.0, 1.0)
+    return x * x * (3.0 - 2.0 * x)
+
+
+# ===================================================================================================== sampling
+def sample_line(lo, hi, zones=(), base=0.04):
+    """Increasing positions from `lo` to `hi` (both included) with spacing `base`, finer inside the zones (a, b, step)."""
+    xs = [float(lo)]
+    x = float(lo)
+    while x < hi - 1e-9:
+        step = base
+        for a, b, st in zones:
+            if a - 1e-9 <= x < b:
+                step = min(step, st)
+        x = min(x + step, float(hi))
+        xs.append(x)
+    if len(xs) > 2 and xs[-1] - xs[-2] < 0.35 * min(base, 0.02):
+        del xs[-2]
+    return np.array(xs)
+
+
+# ===================================================================================================== profiles
+def fillet_path(pts, radii, step=0.003):
+    """Dense polyline along `pts` (2D) with a circular fillet of radius radii[i] at each interior vertex."""
+    P = [np.asarray(p, float) for p in pts]
+    n = len(P)
+    seg = [P[i + 1] - P[i] for i in range(n - 1)]
+    ln = [float(np.hypot(*s)) for s in seg]
+    unit = [s / l for s, l in zip(seg, ln)]
+    T, ang = np.zeros(n), np.zeros(n)
+    for i in range(1, n - 1):
+        u0, u1 = -unit[i - 1], unit[i]
+        ang[i] = math.acos(max(-1.0, min(1.0, float(np.dot(u0, u1)))))          # interior angle between the segments
+        if radii[i] > 0 and 1e-6 < ang[i] < math.pi - 1e-6:
+            T[i] = radii[i] / math.tan(ang[i] / 2)
+    for i in range(n - 1):                                                         # fillets must fit on the segment
+        if T[i] + T[i + 1] > ln[i]:
+            k = ln[i] / (T[i] + T[i + 1])
+            T[i] *= k
+            T[i + 1] *= k
+    out = [P[0]]
+    for i in range(1, n - 1):
+        if T[i] <= 0:
+            out.append(P[i])
+            continue
+        u0, u1 = -unit[i - 1], unit[i]
+        r = T[i] * math.tan(ang[i] / 2)
+        A, B = P[i] + u0 * T[i], P[i] + u1 * T[i]
+        bis = (u0 + u1) / np.hypot(*(u0 + u1))
+        C = P[i] + bis * (r / math.sin(ang[i] / 2))
+        a0, a1 = math.atan2(*(A - C)[::-1]), math.atan2(*(B - C)[::-1])
+        sweep = (a1 - a0 + math.pi) % (2 * math.pi) - math.pi
+        m = max(2, int(math.ceil(abs(sweep) * r / step)))
+        for k in range(m + 1):
+            a = a0 + sweep * k / m
+            out.append(C + r * np.array([math.cos(a), math.sin(a)]))
+    out.append(P[-1])
+    return np.array(out)
+
+
+def Profile(pts, radii, step=0.003):
+    """A curve (a, b) of a cloth's cross-section, parametrised by the arc length d from its start; beyond both ends it
+    continues straight along the end tangents. `at(d)` -> a, b, da, db (unit tangent). `hang` is the arc length where
+    the last, nearly straight run begins (the cloth hangs from there)."""
+    self = record()
+
+    def at(d):
+        d = np.asarray(d, float)
+        dc = np.clip(d, 0.0, self.length)
+        ex = d - dc
+        a = np.interp(dc, self.d, self.a) + ex * np.where(ex < 0, self.ta[0], self.ta[-1])
+        b = np.interp(dc, self.d, self.b) + ex * np.where(ex < 0, self.tb[0], self.tb[-1])
+        ta, tb = np.interp(dc, self.d, self.ta), np.interp(dc, self.d, self.tb)
+        nrm = np.hypot(ta, tb)
+        return a, b, ta / nrm, tb / nrm
+
+    self.at = at
+    Q = fillet_path(pts, radii, step)
+    ln = np.hypot(*np.diff(Q, axis=0).T)
+    Q = Q[np.concatenate([[True], ln > 1e-9])]
+    self.d = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(Q, axis=0).T))])
+    self.a, self.b = Q[:, 0], Q[:, 1]
+    tg = np.gradient(Q, self.d, axis=0)
+    tg /= np.hypot(tg[:, 0], tg[:, 1])[:, None]
+    self.ta, self.tb = tg[:, 0], tg[:, 1]
+    for i, (p0, p1) in ((0, (pts[0], pts[1])), (-1, (pts[-2], pts[-1]))):     # straight end runs: exact tangents
+        v = np.asarray(p1, float) - np.asarray(p0, float)
+        self.ta[i], self.tb[i] = v / np.hypot(*v)
+    self.length = float(self.d[-1])
+    low = np.nonzero(np.abs(self.tb) < 0.985)[0]
+    self.hang = float(self.d[low[-1]]) if len(low) else 0.0
+    return self
+
+
+# ===================================================================================================== solid support
+def RoundBox(lo, hi, r=0.0):
+    """Axis-aligned box with rounded edges (signed distance: negative inside)."""
+    self = record()
+
+    def sdf(P):
+        q = np.abs(P - self.c) - (self.h - self.r)
+        return np.linalg.norm(np.maximum(q, 0.0), axis=-1) + np.minimum(q.max(axis=-1), 0.0) - self.r
+
+    self.sdf = sdf
+    lo, hi = np.asarray(lo, float), np.asarray(hi, float)
+    self.c, self.h, self.r = (lo + hi) / 2, (hi - lo) / 2, min(float(r), float(((hi - lo) / 2).min()))
+    return self
+
+
+def Support(boxes):
+    """A union of rounded boxes: the furniture a cloth must stay out of."""
+    self = record()
+
+    def sdf(P):
+        P = np.asarray(P, float)
+        return np.min([b.sdf(P) for b in self.boxes], axis=0)
+
+    def grad(P, eps=5e-4):
+        g = np.zeros_like(P)
+        for k in range(3):
+            e = np.zeros(3)
+            e[k] = eps
+            g[..., k] = (self.sdf(P + e) - self.sdf(P - e)) / (2 * eps)
+        n = np.linalg.norm(g, axis=-1, keepdims=True)
+        return g / np.maximum(n, 1e-9)
+
+    self.sdf = sdf
+    self.grad = grad
+    self.boxes = list(boxes)
+    return self
+
+
+def _softpos(v, s):
+    """max(v, 0) smoothed over [-s, s] (C1): 0 below -s, (v + s)^2 / 4s inside, v above s."""
+    v = np.asarray(v, float)
+    return np.where(v >= s, v, np.where(v <= -s, 0.0, (v + s) ** 2 / (4 * s)))
+
+
+def push_out(P, clearance, support, iters=4, soft=0.006):
+    """Move the points of P (..., 3) out of `support` until their distance to it is at least `clearance` (array or
+    number), along the field's gradient, smoothly (no crease where the push starts)."""
+    P = np.array(P, float)
+    flat = P.reshape(-1, 3)
+    clr = np.broadcast_to(np.asarray(clearance, float), P.shape[:-1]).reshape(-1)
+    for _ in range(iters):
+        amt = _softpos(clr - support.sdf(flat), soft)
+        m = amt > 1e-7
+        if not m.any():
+            break
+        flat[m] += support.grad(flat[m]) * amt[m][:, None]
+    return flat.reshape(P.shape)
+
+
+def dilate(mask, cells):
+    """Boolean mask grown by `cells` grid cells (4-neighbourhood, edges clamped)."""
+    m = np.asarray(mask, bool)
+    for _ in range(int(cells)):
+        p = np.pad(m, 1, mode="edge")
+        m = m | p[:-2, 1:-1] | p[2:, 1:-1] | p[1:-1, :-2] | p[1:-1, 2:]
+    return m
+
+
+def blur(x, passes=2):
+    """[1 2 1] / 4 smoothing of a 2D array along both grid axes (edges clamped)."""
+    x = np.asarray(x, float)
+    for _ in range(passes):
+        p = np.pad(x, ((1, 1), (0, 0)), mode="edge")
+        x = (p[:-2] + 2 * x + p[2:]) / 4.0
+        p = np.pad(x, ((0, 0), (1, 1)), mode="edge")
+        x = (p[:, :-2] + 2 * x + p[:, 2:]) / 4.0
+    return x
+
+
+def relax_clear(P, clearance, support, active, iters=40, step=0.5, soft=0.002):
+    """Smooth the cloth grid P (Nt, Ns, 3) where `active` (0..1, same grid) says so, keeping it `clearance` away from
+    `support`: Laplacian steps over the four grid neighbours alternate with push-outs, so a cloth that was shoved out of a
+    post by an abrupt push settles into a smooth bulge (the way a stiff cloth bridges an obstacle) with no folds."""
+    P = np.array(P, float)
+    w = (step * np.asarray(active, float))[..., None]
+    for _ in range(iters):
+        p = np.pad(P, ((1, 1), (1, 1), (0, 0)), mode="edge")
+        P += w * ((p[:-2, 1:-1] + p[2:, 1:-1] + p[1:-1, :-2] + p[1:-1, 2:]) / 4.0 - P)
+        P = push_out(P, clearance, support, iters=2, soft=soft)
+    return P
+
+
+def mattress_box(grow=0.0):
+    return RoundBox((-MAT_HX - grow, -MAT_HY - grow, MAT_Z0), (MAT_HX + grow, MAT_HY + grow, MAT_Z1 + grow),
+                    MAT_R + grow)
+
+
+def bed_support():
+    """The solids the quilt must stay out of: the mattress under its sheet, the side rails, the foot posts and the
+    footboard (the quilt ends before the head)."""
+    g = SHEET_T * 0.8
+    boxes = [RoundBox((-MAT_HX - g, -MAT_HY - g, MAT_Z0), (MAT_HX + g, MAT_HY + g, MAT_Z1 + SHEET_T), MAT_R + g)]
+    for sx in (-1, 1):
+        x0, x1 = sorted((sx * (FRAME_HX - RAIL_T), sx * FRAME_HX))
+        boxes.append(RoundBox((x0, -FRAME_HY, RAIL_Z0), (x1, FRAME_HY, RAIL_Z1), 0.003))
+        p0, p1 = sorted((sx * (FRAME_HX - POST_W), sx * FRAME_HX))
+        boxes.append(RoundBox((p0, -FRAME_HY, 0.0), (p1, -FRAME_HY + POST_W, FOOT_TOP), 0.004))
+    boxes.append(RoundBox((-FRAME_HX, -FRAME_HY, 0.20), (FRAME_HX, -FRAME_HY + BOARD_T, FOOT_TOP), 0.004))
+    return Support(boxes)
+
+
+# ===================================================================================================== outlines
+def round_corners(S, T, hw, t_lo, t_hi, lo_r, hi_r):
+    """Pull the points of the four corner rectangles of [-hw, hw] x [t_lo, t_hi] onto quarter ellipses (semi-axes
+    (rx, ry) = lo_r at t_lo, hi_r at t_hi) by the radial map L-inf -> L2 in the corner's own units: the outline becomes
+    a rectangle with elliptical corners and lines through the corner centres stay straight."""
+    S, T = np.asarray(S, float), np.asarray(T, float)
+    S2, T2 = S.copy(), T.copy()
+    for tc, sg, (rx, ry) in ((t_lo + lo_r[1], 1.0, lo_r), (t_hi - hi_r[1], -1.0, hi_r)):
+        sc = hw - rx
+        qx = np.maximum(np.abs(S) - sc, 0.0)
+        qy = np.maximum((tc - T) * sg, 0.0)
+        nx, ny = qx / rx, qy / ry
+        m2 = np.hypot(nx, ny)
+        k = np.where(m2 > 1e-12, np.maximum(nx, ny) / np.maximum(m2, 1e-12), 1.0)
+        inside = (qx > 0) & (qy > 0)
+        S2 = np.where(inside, np.sign(S) * (sc + qx * k), S2)
+        T2 = np.where(inside, tc - sg * qy * k, T2)
+    return S2, T2
+
+
+def loop_distance(points, loop):
+    """Distance from `points` (..., 2) to the closed polyline `loop` (n, 2)."""
+    return geo.distance(points, loop, least=1e-18)
+
+
+# ===================================================================================================== the drape
+def Drape(A, Y0, Y1, side, foot, head=None):
+    """Wraps a flat sheet's points over a horizontal top region [-A, A] x [Y0, Y1] and the profiles `side` (both long
+    sides), `foot` (y < Y0) and optionally `head` (y > Y1). A profile is a curve (h, z): h the distance outward from the
+    region's edge, z the absolute height of the cloth's mid-surface; each ends at the hem."""
+    self = record()
+
+    def wrap(S, Y):
+        """dict with P (..., 3) base points, nu (..., 3) outward-up unit normals, flat (1 on the horizontal region,
+        fading over the first 4 cm of the bend) and hang (0 on the field, 1 once the cloth hangs)."""
+        S, Y = np.asarray(S, float), np.asarray(Y, float)
+        sx = np.where(S < 0, -1.0, 1.0)
+        dx = np.maximum(np.abs(S) - self.A, 0.0)
+        df = np.maximum(self.Y0 - Y, 0.0)
+        dh = np.maximum(Y - self.Y1, 0.0) if self.head is not None else np.zeros_like(Y)
+        dl = df + dh
+        d = np.hypot(dx, dl)
+        ang = np.arctan2(dl, dx)
+        w = smoothstep(ang / (math.pi / 2))
+        Ls = self.side.length
+        Ll = np.where(dh > 0, self.head.length, self.foot.length) if self.head is not None else self.foot.length
+        # distance to the outline along this direction: radius of the quarter ellipse with semi-axes (Ls, Ll)
+        c, s_ = np.cos(ang), np.sin(ang)
+        dout = 1.0 / np.sqrt((c / Ls) ** 2 + (s_ / Ll) ** 2)
+        tau = np.minimum(d / dout, 1.0 + 1e-9)
+        ds, dlg = tau * Ls, tau * Ll
+        hs, zs, tas, tbs = self.side.at(ds)
+        hf, zf, taf, tbf = self.foot.at(dlg)
+        hang_l = smoothstep((dlg - self.foot.hang) / 0.09)
+        if self.head is not None:
+            hh, zh, tah, tbh = self.head.at(dlg)
+            ih = dh > 0
+            hf, zf, taf, tbf = np.where(ih, hh, hf), np.where(ih, zh, zf), np.where(ih, tah, taf), np.where(ih, tbh, tbf)
+            hang_l = np.where(ih, smoothstep((dlg - self.head.hang) / 0.09), hang_l)
+        h, z = (1 - w) * hs + w * hf, (1 - w) * zs + w * zf
+        ta, tb = (1 - w) * tas + w * taf, (1 - w) * tbs + w * tbf
+        inv = 1.0 / np.maximum(d, 1e-9)
+        dirx, diry = sx * dx * inv, (-df + dh) * inv
+        cx = np.clip(S, -self.A, self.A)
+        cy = np.clip(Y, self.Y0, self.Y1) if self.head is not None else np.maximum(Y, self.Y0)
+        P = np.stack([cx + dirx * h, cy + diry * h, z], axis=-1)
+        nrm = np.hypot(ta, tb)
+        nu = np.stack([-tb * dirx, -tb * diry, ta], axis=-1) / nrm[..., None]
+        hang = (1 - w) * smoothstep((ds - self.side.hang) / 0.09) + w * hang_l
+        flat = 1.0 - smoothstep(d / 0.04)
+        return {"P": P, "nu": nu, "flat": flat, "hang": hang, "d": d, "w": w}
+
+    self.wrap = wrap
+    self.A, self.Y0, self.Y1, self.side, self.foot, self.head = A, Y0, Y1, side, foot, head
+    return self
+
+
+# ===================================================================================================== the shell
+def Shell(V, F, mat, uv0, uv1):
+    """A closed mesh made of quads: vertices V (n, 3), faces F (m, 4), per-face material index `mat`, per-vertex UVs
+    `uv0` (the cloth's flat coordinates in metres) and `uv1` (distance to the outline in metres, 0)."""
+    self = record()
+
+    def tris():
+        return 2 * len(self.F)
+
+    def bounds():
+        return self.V.min(axis=0), self.V.max(axis=0)
+
+    def volume():
+        """Signed volume (positive for outward-wound faces)."""
+        a, b, c, d = (self.V[self.F[:, i]] for i in range(4))
+        vol = 0.0
+        for p, q, r in ((a, b, c), (a, c, d)):
+            vol += float(np.einsum("ij,ij->i", p, np.cross(q, r)).sum()) / 6.0
+        return vol
+
+    def open_edges():
+        """Number of edges that are not shared by exactly two faces (0 for a closed surface)."""
+        e = np.concatenate([np.stack([self.F[:, i], self.F[:, (i + 1) % 4]], axis=1) for i in range(4)])
+        e = np.sort(e, axis=1)
+        e = e[e[:, 0] != e[:, 1]]
+        _, cnt = np.unique(e, axis=0, return_counts=True)
+        return int((cnt != 2).sum())
+
+    def unused_vertices():
+        return int(len(self.V) - len(np.unique(self.F)))
+
+    self.tris = tris
+    self.bounds = bounds
+    self.volume = volume
+    self.open_edges = open_edges
+    self.unused_vertices = unused_vertices
+    self.V, self.F, self.mat, self.uv0, self.uv1 = V, F, mat, uv0, uv1
+    return self
+
+
+def compact(V, F, *attrs):
+    """Drop the vertices no face uses; returns V, F and the attribute arrays, reindexed."""
+    used = np.unique(F)
+    remap = np.full(len(V), -1, dtype=np.int64)
+    remap[used] = np.arange(len(used))
+    return (V[used], remap[F]) + tuple(a[used] for a in attrs)
+
+
+def grid_normals(P):
+    """Unit normals of a grid of points P (Nt, Ns, 3): tangent_s x tangent_t (central differences by chord)."""
+    def tangent(axis):
+        t = np.empty_like(P)
+        sl = [slice(None)] * 3
+        a, b, mid = list(sl), list(sl), list(sl)
+        a[axis], b[axis], mid[axis] = slice(2, None), slice(0, -2), slice(1, -1)
+        t[tuple(mid)] = P[tuple(a)] - P[tuple(b)]
+        lo, hi, lo1, hi1 = list(sl), list(sl), list(sl), list(sl)
+        lo[axis], lo1[axis], hi[axis], hi1[axis] = 0, 1, -1, -2
+        t[tuple(lo)] = P[tuple(lo1)] - P[tuple(lo)]
+        t[tuple(hi)] = P[tuple(hi)] - P[tuple(hi1)]
+        return t / np.maximum(np.linalg.norm(t, axis=-1, keepdims=True), 1e-12)
+
+    n = np.cross(tangent(1), tangent(0))
+    return n / np.maximum(np.linalg.norm(n, axis=-1, keepdims=True), 1e-12)
+
+
+def boundary_loop(Nt, Ns):
+    """Grid indices (row, col) around the boundary, counter-clockwise seen from the top side (s right, t up)."""
+    return ([(0, j) for j in range(Ns - 1)] + [(i, Ns - 1) for i in range(Nt - 1)]
+            + [(Nt - 1, j) for j in range(Ns - 1, 0, -1)] + [(i, 0) for i in range(Nt - 1, 0, -1)])
+
+
+def shell_from_grids(mid, half, uv0, uv1, rim_k=3):
+    """Thicken the mid-surface grid `mid` (Nt, Ns, 3) by +-half (Nt, Ns) along its normals into a closed shell: top
+    faces (material 0), bottom faces (1) and a rim (2) of `rim_k` points between the two skins round the boundary (a half
+    circle of radius half). The boundary vertices of both skins belong to the rim, so shading runs smoothly round it."""
+    Nt, Ns, _ = mid.shape
+    n = grid_normals(mid)
+    top, bot = mid + n * half[..., None], mid - n * half[..., None]
+    nT = Nt * Ns
+    ids_top = np.arange(nT).reshape(Nt, Ns)
+    ids_bot = ids_top + nT
+    V = [top.reshape(-1, 3), bot.reshape(-1, 3)]
+    UV0 = [uv0.reshape(-1, 2)] * 2
+    UV1 = [uv1.reshape(-1, 2)] * 2
+    li = np.array(boundary_loop(Nt, Ns))
+    nb = len(li)
+    Pb, nb_n, hb = mid[li[:, 0], li[:, 1]], n[li[:, 0], li[:, 1]], half[li[:, 0], li[:, 1]]
+    tb = np.roll(Pb, -1, axis=0) - np.roll(Pb, 1, axis=0)
+    e_out = np.cross(tb, nb_n)
+    e_out /= np.maximum(np.linalg.norm(e_out, axis=-1, keepdims=True), 1e-12)
+    faces, mats = [], []
+    for i in range(Nt - 1):
+        for j in range(Ns - 1):
+            faces.append((ids_top[i, j], ids_top[i, j + 1], ids_top[i + 1, j + 1], ids_top[i + 1, j]))
+            mats.append(0)
+    for i in range(Nt - 1):
+        for j in range(Ns - 1):
+            faces.append((ids_bot[i, j], ids_bot[i + 1, j], ids_bot[i + 1, j + 1], ids_bot[i, j + 1]))
+            mats.append(1)
+    ring = np.zeros((nb, rim_k + 2), dtype=np.int64)
+    ring[:, 0] = ids_top[li[:, 0], li[:, 1]]
+    ring[:, -1] = ids_bot[li[:, 0], li[:, 1]]
+    extra = []
+    for k in range(1, rim_k + 1):
+        phi = math.pi * k / (rim_k + 1)
+        extra.append(Pb + nb_n * (hb * math.cos(phi))[:, None] + e_out * (hb * math.sin(phi))[:, None])
+        ring[:, k] = 2 * nT + (k - 1) * nb + np.arange(nb)
+    if extra:
+        V.append(np.concatenate(extra))
+        UV0.append(np.tile(uv0[li[:, 0], li[:, 1]], (rim_k, 1)))
+        UV1.append(np.tile(uv1[li[:, 0], li[:, 1]], (rim_k, 1)))
+    for m in range(nb):
+        m2 = (m + 1) % nb
+        for k in range(rim_k + 1):
+            faces.append((ring[m, k], ring[m, k + 1], ring[m2, k + 1], ring[m2, k]))
+            mats.append(2)
+    return Shell(np.concatenate(V), np.array(faces, dtype=np.int64), np.array(mats, dtype=np.int64),
+                 np.concatenate(UV0), np.concatenate(UV1))
+
+
+# ===================================================================================================== the quilt
+SIDE_BEND = MAT_R + SHEET_T * 0.8 + QUILT_GAP + QUILT_T / 2          # the quilt's mid-surface radius over the mattress edge
+Z_MID = MAT_Z1 + SHEET_T + QUILT_GAP + QUILT_T / 2                    # height of the quilt's mid-surface over the field
+X_MID = MAT_HX + SHEET_T * 0.8 + QUILT_GAP + QUILT_T / 2              # its x on the hanging side
+Y_FOLD = MAT_HY - FOLD_FROM_HEAD                                       # where the quilt rolls back
+QUILT_Y0 = -MAT_HY + 0.045                                             # the foot edge of the flat region
+
+
+def quilt_side_profile():
+    """The quilt's mid-surface over the mattress edge and down the long sides; starts at A = X_MID - SIDE_BEND."""
+    z_hem = MAT_Z1 - HANG_SIDE + QUILT_T_EDGE / 2 + 0.002
+    return Profile([(0.0, Z_MID), (SIDE_BEND, Z_MID), (SIDE_BEND, z_hem)], [0, SIDE_BEND, 0])
+
+
+def quilt_foot_profile(y0=QUILT_Y0):
+    """The foot profile (h = y0 - y): it climbs from the field over the footboard, crosses it and hangs outside it."""
+    inner = y0 + FRAME_HY - BOARD_T                    # the board's inner face (h)
+    outer = y0 + FRAME_HY                              # and its outer face
+    z_board = FOOT_TOP + QUILT_GAP + QUILT_T / 2 + 0.012
+    out_mid = outer + QUILT_GAP + QUILT_T / 2 + 0.006
+    z_hem = MAT_Z1 - HANG_FOOT + QUILT_T_EDGE / 2 + 0.002
+    pts = [(0.0, Z_MID), (inner - 0.035, Z_MID), (inner + 0.012, z_board), (out_mid, z_board), (out_mid, z_hem)]
+    return Profile(pts, [0, 0.03, 0.03, 0.03, 0])
+
+
+def fold_map(T, Lc, y0, sep, bulge):
+    """Effective y and lift of the sheet coordinate t: for t <= Lc the sheet lies flat (y = y0 + t); then a half circle of
+    radius (sep + bulge) / 2 rolls it back; then it returns along -y, `sep` (+ a bulge dying away from the hinge) above
+    the layer below."""
+    T = np.asarray(T, float)
+    y1 = y0 + Lc
+    r = (sep + bulge) / 2
+    th = np.clip((T - Lc) / r, 0.0, math.pi)
+    back = T - Lc - math.pi * r
+    y = np.where(T <= Lc, y0 + T, np.where(back < 0, y1 + r * np.sin(th), y1 - back))
+    lift = np.where(T <= Lc, 0.0, np.where(back < 0, r * (1 - np.cos(th)), sep + bulge * np.exp(-((back / 0.07) ** 2))))
+    return y, lift
+
+
+def pleat_field(a, d, seed):
+    """Pleats of a hanging edge, 0..1: two waves along the edge (coordinate `a`, metres) wandering with the distance d from
+    the field. The sides and the foot each use their own coordinate (y, x) and the corner blends the VALUES: blending
+    the coordinates would sweep the phase through metres in a few centimetres and fold the cloth."""
+    ph1 = bedroom_soft_TAU * a / 0.19 + 2.6 * vnoise3(a * 1.9, d * 1.0, 0.0, seed + 2)
+    ph2 = bedroom_soft_TAU * a / 0.31 + 3.4 * vnoise3(a * 1.3 + 5.0, d * 0.7, 1.0, seed + 9)
+    return 0.5 + 0.32 * np.sin(ph1) + 0.18 * np.sin(ph2)
+
+
+def quilt_shell(seed=3):
+    """The quilt: a closed shell, pattern side outward (material 0), lining side (1), binding rim (2).
+    uv0 = flat sheet coordinates (u across from the left edge, v along from the foot hem, metres); uv1 = (distance to the
+    hem in metres, 0). Returns (Shell, info)."""
+    side, foot = quilt_side_profile(), quilt_foot_profile()
+    a_edge, y0 = X_MID - SIDE_BEND, QUILT_Y0
+    Lc = Y_FOLD - y0
+    sep = QUILT_T + 0.004
+    r_f = (sep + ROLL) / 2
+    hw = a_edge + side.length
+    t_lo, t_hi = -foot.length, Lc + math.pi * r_f + BAND
+    drape = Drape(a_edge, y0, Y_FOLD, side, foot)
+    sup = bed_support()
+    s = sample_line(-hw, hw, [(-hw, -a_edge + 0.04, 0.016), (a_edge - 0.04, hw, 0.016), (-hw, -hw + 0.06, 0.010),
+                              (hw - 0.06, hw, 0.010)], 0.045)
+    t = sample_line(t_lo, t_hi, [(t_lo, 0.03, 0.014), (Lc - 0.05, Lc + math.pi * r_f + 0.05, 0.010),
+                                 (Lc + math.pi * r_f, t_hi - 0.06, 0.020), (t_hi - 0.06, t_hi, 0.010)], 0.045)
+    S, T = np.meshgrid(s, t)
+    S, T = round_corners(S, T, hw, t_lo, t_hi, (side.length, foot.length), (side.length, FAR_CORNER))
+    Nt, Ns = S.shape
+    li = np.array(boundary_loop(Nt, Ns))
+    e = loop_distance(np.stack([S, T], axis=-1), np.stack([S[li[:, 0], li[:, 1]], T[li[:, 0], li[:, 1]]], axis=-1))
+    Ye, lift = fold_map(T, Lc, y0, sep, ROLL)
+    W = drape.wrap(S, Ye)
+    P, nu = W["P"], W["nu"]
+    # --- displacement: sag and soft ridges on the field; on the hang pleats (outward along the normal, never inward)
+    # that bunch the hem up where they bulge. The pleats' phase runs along the edge (y on the sides, x on the foot),
+    # the same for both layers of the fold so they stay stacked.
+    x, y, z = P[..., 0], P[..., 1], P[..., 2]
+    sag = (0.010 * (0.5 + 0.5 * vnoise3(x * 1.9, y * 1.5, 0.0, seed))
+           + 0.004 * (0.5 + 0.5 * vnoise3(x * 5.2 + 3.0, y * 4.4 - 1.0, 0.0, seed + 1)))
+    patch = smoothstep(0.5 + 1.4 * vnoise3(x * 1.5, y * 1.3, 7.0, seed + 6))
+    ridge = 0.005 * patch * np.sin(bedroom_soft_TAU * (y + 0.55 * x) / 0.42 + 2.5 * vnoise3(x * 1.3, y * 1.1, 2.0, seed + 7))
+    fold = (1 - W["w"]) * pleat_field(Ye, W["d"], seed) + W["w"] * pleat_field(S, W["d"], seed)
+    corner = 1.0 - 2.0 * W["w"] * (1.0 - W["w"])                      # calmer where the two profiles blend
+    pleat = 0.016 * W["hang"] * fold * corner * (0.7 + 0.3 * vnoise3(x * 4.0, y * 4.0, z * 2.0, seed + 8))
+    flare = 0.003 * W["hang"]
+    disp = W["flat"] * (sag + ridge) + pleat + flare
+    mid = P + nu * (lift + disp)[..., None]
+    mid[..., 2] += 0.018 * W["hang"] * (fold - 0.5)
+    half = (QUILT_T_EDGE + (QUILT_T - QUILT_T_EDGE) * smoothstep(e / 0.05)) / 2
+    clr = half + QUILT_GAP
+    pushed = push_out(mid, clr, sup)
+    moved = (np.linalg.norm(pushed - mid, axis=-1) > 0.0005) & (mid[..., 1] < -0.5)       # the foot posts shoved the cloth
+    active = np.minimum(1.0, blur(dilate(moved, 4).astype(float), 3) * 1.6)
+    mid = relax_clear(pushed, clr, sup, active)
+    uv0 = np.stack([S + hw, T - t_lo], axis=-1)
+    uv1 = np.stack([e, np.zeros_like(e)], axis=-1)
+    shell = shell_from_grids(mid, half, uv0, uv1, rim_k=4)
+    field = (np.abs(S) < 0.3) & (T > 0.2) & (T < Lc - 0.2)
+    info = {"hw": hw, "t_lo": t_lo, "t_hi": t_hi, "Lc": Lc, "y0": y0, "y_fold": Y_FOLD, "a_edge": a_edge,
+            "grid": mid.shape[:2], "field_top_z": float((mid[..., 2] + half)[field].mean()),
+            "side_len": side.length, "foot_len": foot.length}
+    return shell, info
+
+
+# ===================================================================================================== the sheet
+def sheet_shell(seed=11):
+    """The fitted sheet: a thin shell over the mattress top wrapping down its four sides (SHEET_HANG), a little wrinkled.
+    Material 0 outside, 1 inside, 2 hem. Returns (Shell, info)."""
+    bend = MAT_R + SHEET_T * 0.5 + 0.0008
+    z_top = MAT_Z1 + SHEET_T / 2
+    prof = Profile([(0.0, z_top), (bend, z_top), (bend, MAT_Z1 - SHEET_HANG)], [0, bend, 0])
+    a, y1 = MAT_HX - MAT_R, MAT_HY - MAT_R
+    drape = Drape(a, -y1, y1, prof, prof, prof)
+    L = prof.length
+    hw = a + L
+    t_lo, t_hi = -L, 2 * y1 + L
+    s = sample_line(-hw, hw, [(-hw, -a + 0.03, 0.02), (a - 0.03, hw, 0.02)], 0.08)
+    t = sample_line(t_lo, t_hi, [(t_lo, 0.03, 0.02), (t_hi - 0.03 - L, t_hi, 0.02)], 0.08)
+    S, T = np.meshgrid(s, t)
+    S, T = round_corners(S, T, hw, t_lo, t_hi, (L, L), (L, L))
+    Nt, Ns = S.shape
+    li = np.array(boundary_loop(Nt, Ns))
+    e = loop_distance(np.stack([S, T], axis=-1), np.stack([S[li[:, 0], li[:, 1]], T[li[:, 0], li[:, 1]]], axis=-1))
+    W = drape.wrap(S, -y1 + T)
+    P, nu = W["P"], W["nu"]
+    x, y, z = P[..., 0], P[..., 1], P[..., 2]
+    wr = (0.0010 * (0.5 + 0.5 * vnoise3(x * 5.0, y * 4.0, 0.0, seed))
+          + 0.0004 * (0.5 + 0.5 * vnoise3(x * 14.0, y * 11.0, 3.0, seed + 1)))
+    gather = 0.003 * W["hang"] * (0.5 + 0.5 * vnoise3(x * 24, y * 24, z * 3, seed + 2))
+    half = np.full(e.shape, SHEET_T / 2 * 0.8)
+    mid = P + nu * (W["flat"] * wr + gather)[..., None]
+    mid = push_out(mid, half + 0.0004, Support([mattress_box()]), soft=0.002)
+    uv0 = np.stack([S + hw, T - t_lo], axis=-1)
+    uv1 = np.stack([e, np.zeros_like(e)], axis=-1)
+    return shell_from_grids(mid, half, uv0, uv1, rim_k=4), {"top_z": float(MAT_Z1 + SHEET_T)}
+
+
+# ===================================================================================================== pillows
+PILLOWS = (
+    # name, half width, half length, height, centre (x, y), z above the sheet's top, rotation (x, y, z) in degrees, dent
+    ("pillow_a", 0.30, 0.21, 0.17, (-0.02, 0.735), 0.0, (0.0, 0.0, 2.0), 0.03),
+    ("pillow_b", 0.26, 0.18, 0.15, (0.07, 0.775), 0.10, (18.0, 0.0, -5.0), 0.02),
+)
+
+
+def euler_matrix(deg):
+    """3x3 rotation matrix of Blender's XYZ Euler angles (degrees): R = Rz @ Ry @ Rx."""
+    ax, ay, az = (math.radians(a) for a in deg)
+    cx, sx, cy, sy, cz, sz = math.cos(ax), math.sin(ax), math.cos(ay), math.sin(ay), math.cos(az), math.sin(az)
+    Rx = np.array([[1, 0, 0], [0, cx, -sx], [0, sx, cx]])
+    Ry = np.array([[cy, 0, sy], [0, 1, 0], [-sy, 0, cy]])
+    Rz = np.array([[cz, -sz, 0], [sz, cz, 0], [0, 0, 1]])
+    return Rz @ Ry @ Rx
+
+
+def pillow_location(spec):
+    (_, _, _, _, (cx, cy), dz, _, _) = spec
+    return np.array([cx, cy, SHEET_Z - 0.002 + dz])
+
+
+def pillow_in_bed(spec, seed=5):
+    """The pillow `spec` (a PILLOWS row): (the pillow's own Shell, its vertices in the bed's frame, rotation matrix,
+    location of its object)."""
+    _, hw, hl, h, _, _, rot, dent = spec
+    sh = pillow_shell(hw, hl, h, seed=seed, dent=dent)
+    R, loc = euler_matrix(rot), pillow_location(spec)
+    return sh, sh.V @ R.T + loc, R, loc
+
+
+def pillow_shell(hw, hl, height, seed=5, nu=32, nv=24, dent=0.0):
+    """A plump pillow lying on a plane: half sizes hw (x) x hl (y), `height` tall, its underside near z = 0. The top and
+    bottom skins meet in a seam round the outline (shared vertices: the edge shades round but pinched, the corners come to
+    points). uv0 = (x + hw, y + hl) metres, uv1 = (distance to the seam in the plane, 0). Material 0 only."""
+    th_u, th_v = np.linspace(-math.pi / 2, math.pi / 2, nu + 1), np.linspace(-math.pi / 2, math.pi / 2, nv + 1)
+    p, q = np.meshgrid(np.sin(th_u), np.sin(th_v))
+    F = (1 - p ** 2) * (1 - q ** 2)
+    pull = 1.0 - 0.05 * (np.abs(p) * np.abs(q)) ** 2                   # the corners draw in a little
+    x, y = p * hw * pull, q * hl * pull
+    z_seam = 0.34 * height
+    ripple = 0.004 * vnoise3(x * 9.0, y * 9.0, 0.0, seed) + 0.010 * vnoise3(x * 3.2, y * 3.2, 5.0, seed + 1)
+    lean = 1.0 + 0.16 * q                                              # fuller toward the head end (+y)
+    crease = 0.006 * np.sin(5.0 * np.arctan2(q * hl, p * hw) + 2.0 * vnoise3(x * 4.0, y * 4.0, 1.0, seed + 3))
+    zt = (z_seam + (height - z_seam) * lean * F ** 0.46 + (ripple + crease * (1 - F)) * F ** 0.5
+          - dent * np.exp(-((x / (0.5 * hw)) ** 2 + (y / (0.5 * hl)) ** 2)) * F)
+    zb = z_seam * (1 - F ** 0.28)
+    Nt, Ns = F.shape
+    ids_top = np.arange(Nt * Ns).reshape(Nt, Ns)
+    ids_bot = ids_top + Nt * Ns
+    li = np.array(boundary_loop(Nt, Ns))
+    ids_bot[li[:, 0], li[:, 1]] = ids_top[li[:, 0], li[:, 1]]           # welded seam
+    faces = []
+    for i in range(Nt - 1):
+        for j in range(Ns - 1):
+            faces.append((ids_top[i, j], ids_top[i, j + 1], ids_top[i + 1, j + 1], ids_top[i + 1, j]))
+    for i in range(Nt - 1):
+        for j in range(Ns - 1):
+            faces.append((ids_bot[i, j], ids_bot[i + 1, j], ids_bot[i + 1, j + 1], ids_bot[i, j + 1]))
+    V = np.concatenate([np.stack([x, y, zt], axis=-1).reshape(-1, 3), np.stack([x, y, zb], axis=-1).reshape(-1, 3)])
+    e = np.minimum(hw - np.abs(x), hl - np.abs(y)).reshape(-1)
+    uv0 = np.stack([x.reshape(-1) + hw, y.reshape(-1) + hl], axis=-1)
+    uv1 = np.stack([e, np.zeros_like(e)], axis=-1)
+    V, Fa, uv0, uv1 = compact(V, np.array(faces, dtype=np.int64), np.concatenate([uv0, uv0]), np.concatenate([uv1, uv1]))
+    return Shell(V, Fa, np.zeros(len(Fa), dtype=np.int64), uv0, uv1)
+
+
+LAP = 0.010                  # a board's depth into a post
+INSET = 0.0005               # flush faces stand this far inside the neighbouring face
+SLAT_W, SLAT_GAP, SLAT_R = 0.042, 0.050, 0.0092
+POST_R = 0.016              # corner radius of a post's square section
+LEG_TAPER = (0.78, 0.18)     # a post is 78 % as wide at the floor, straight above z = 0.18
+
+
+def _box(name, lo, hi, group, rnd=0.0, seg=2, taper=None, end=0.0):
+    part = {"name": name, "lo": tuple(float(v) for v in lo), "hi": tuple(float(v) for v in hi), "group": group,
+            "round": rnd, "seg": seg}
+    if taper:
+        part["taper"] = tuple(taper)
+    if end:
+        part["end"] = end
+    return part
+
+
+def slat_xs(x0, x1, width, gap):
+    """Centres of the slats that fill [x0, x1] evenly: as many of `width` as fit with about `gap` between them, the same
+    gap at both ends."""
+    n = max(1, int(round((x1 - x0 - gap) / (width + gap))))
+    g = (x1 - x0 - n * width) / (n + 1)
+    return [x0 + g + width / 2 + i * (width + g) for i in range(n)]
+
+
+def frame_parts(headboard="slats"):
+    """All the wooden parts of the frame, in the bed's frame. The head is at +Y. headboard = "padded" leaves out the
+    slatted board's rails and slats (`padded_slab()` takes their place)."""
+    P, W = [], POST_W
+    hx, hy = FRAME_HX, FRAME_HY
+    inner = hx - W                                               # between the posts
+    ex = inner + LAP
+    # posts: soft-cornered squares, legs tapering toward the floor, rounded ends; the head posts stand proud of the board
+    for sx, xn in ((-1, "L"), (1, "R")):
+        x0, x1 = sorted((sx * (hx - W), sx * hx))
+        P.append(_box(f"post_foot_{xn}", (x0, -hy, 0.0), (x1, -hy + W, FOOT_TOP), "post", POST_R, 2, LEG_TAPER, 0.005))
+        P.append(_box(f"post_head_{xn}", (x0, hy - W, 0.0), (x1, hy, HEAD_TOP), "post", POST_R, 2, LEG_TAPER, 0.005))
+    # side rails: 25 x 120 mm planks on edge, the mattress rests on their top edge
+    for sx, xn in ((-1, "L"), (1, "R")):
+        x0, x1 = sorted((sx * (hx - RAIL_T), sx * (hx - INSET)))
+        P.append(_box(f"rail_{xn}", (x0, -hy + W - LAP, RAIL_Z0), (x1, hy - W + LAP, RAIL_Z1), "rail", 0.0122, 2))
+    # headboard: a top rail below the post tops, a mid and a base rail, slats between the top and the mid rail
+    yh0, yh1 = hy - BOARD_T, hy - INSET
+    if headboard != "padded":
+        P.append(_box("head_rail_top", (-ex, yh0, 0.845), (ex, yh1, 0.925), "board", 0.0135, 2))
+        P.append(_box("head_rail_mid", (-ex, yh0, 0.400), (ex, yh1, 0.465), "board", 0.0115, 2))
+        for i, x in enumerate(slat_xs(-inner, inner, SLAT_W, SLAT_GAP)):
+            P.append(_box(f"head_slat_{i}", (x - SLAT_W / 2, yh0 + 0.005, 0.465 - LAP),
+                          (x + SLAT_W / 2, yh1 - 0.005, 0.845 + LAP), "slat", SLAT_R, 2))
+    P.append(_box("head_rail_base", (-ex, yh0, 0.200), (ex, yh1, 0.265), "board", 0.0115, 2))
+    # footboard: the top rail flush with the post tops, a base rail, slats between
+    yf0, yf1 = -hy + INSET, -hy + BOARD_T
+    P.append(_box("foot_rail_top", (-ex, yf0, 0.470), (ex, yf1, FOOT_TOP), "board", 0.0135, 2))
+    P.append(_box("foot_rail_base", (-ex, yf0, 0.200), (ex, yf1, 0.265), "board", 0.0115, 2))
+    for i, x in enumerate(slat_xs(-inner, inner, SLAT_W, SLAT_GAP)):
+        P.append(_box(f"foot_slat_{i}", (x - SLAT_W / 2, yf0 + 0.005, 0.265 - LAP),
+                      (x + SLAT_W / 2, yf1 - 0.005, 0.470 + LAP), "slat", SLAT_R, 2))
+    # the base under the mattress: cleats on the rails and cross slats (only a low camera sees them)
+    for sx, xn in ((-1, "L"), (1, "R")):
+        x0, x1 = sorted((sx * (hx - RAIL_T - 0.030), sx * (hx - RAIL_T + LAP)))
+        P.append(_box(f"cleat_{xn}", (x0, -hy + W - LAP, 0.240), (x1, hy - W + LAP, 0.270), "cleat", 0.0125, 2))
+    n = 9
+    for i in range(n):
+        y = -0.84 + i * (1.68 / (n - 1))
+        P.append(_box(f"base_slat_{i}", (-hx + RAIL_T - LAP, y - 0.035, 0.270),
+                      (hx - RAIL_T + LAP, y + 0.035, MAT_Z0 - 0.001), "cleat", 0.0135, 2))
+    return P
+
+
+def finial_profile(scale=1.0):
+    """Turned finial: (r, z) points of the lathe profile, z from the top of the post (0): a collar, a cove, a neck and a
+    ball. 0.052 m tall at scale 1. The first point is on the axis, below the post top (it sits in the post)."""
+    prof = [(0.0, -0.004), (0.0195, -0.004), (0.022, -0.0015), (0.022, 0.001), (0.0205, 0.0035), (0.0165, 0.0055),
+            (0.0115, 0.0072), (0.0088, 0.0105), (0.0080, 0.0150), (0.0080, 0.0200)]
+    cz, br = 0.035, 0.017                                         # the ball: centre height, radius
+    for t in range(-54, 91, 18):
+        a = math.radians(t)
+        prof.append((br * math.cos(a) if t < 90 else 0.0, cz + br * math.sin(a)))
+    return [(r * scale, z * scale) for r, z in prof]
+
+
+def bedroom_soft_frame_finials():
+    """(name, base centre) of the turned finials on the head posts of the wooden frame."""
+    return [(f"finial_{xn}", (sx * (FRAME_HX - POST_W / 2), FRAME_HY - POST_W / 2, HEAD_TOP))
+            for sx, xn in ((-1, "L"), (1, "R"))]
+
+
+def padded_slab():
+    """The padded headboard: one upholstered slab between the head posts (bevel radius = its `round`)."""
+    inner = FRAME_HX - POST_W
+    return _box("head_pad", (-inner, FRAME_HY - 0.075, 0.38), (inner, FRAME_HY - 0.004, HEAD_TOP - 0.01), "pad",
+                0.032, 4)
+
+
+def tube_parts(headboard="slats"):
+    """The tubular steel frame: [(name, path points, radius)] for the posts, the arched head rail, the low rails and the
+    bars of the head and foot (the head bars only for headboard = "slats"); the side rails and the base are the wooden
+    version's boxes (`tube_boxes`). The foot's tubes stay under FOOT_TOP."""
+    r_post = 0.016
+    cx, cy = FRAME_HX - r_post - 0.004, FRAME_HY - r_post - 0.004
+    T = []
+    for sx, xn in ((-1, "L"), (1, "R")):
+        T.append((f"post_foot_{xn}", [(sx * cx, -cy, 0.0), (sx * cx, -cy, FOOT_TOP - 0.004)], r_post))
+        T.append((f"post_head_{xn}", [(sx * cx, cy, 0.0), (sx * cx, cy, HEAD_TOP - 0.02)], r_post))
+    z_arch = lambda x: 0.905 + 0.035 * (1 - (x / cx) ** 2)
+    if headboard != "padded":
+        T.append(("head_rail_top", [(float(x), cy, z_arch(x)) for x in np.linspace(-cx, cx, 25)], 0.0125))
+        T.append(("head_rail_low", [(-cx, cy, 0.44), (cx, cy, 0.44)], 0.011))
+        for i, x in enumerate(np.linspace(-cx + 0.07, cx - 0.07, 13)):
+            T.append((f"head_bar_{i}", [(float(x), cy, 0.44), (float(x), cy, z_arch(float(x)))], 0.006))
+    T.append(("foot_rail_top", [(-cx, -cy, 0.520), (cx, -cy, 0.520)], 0.0125))
+    T.append(("foot_rail_low", [(-cx, -cy, 0.25), (cx, -cy, 0.25)], 0.011))
+    for i, x in enumerate(np.linspace(-cx + 0.07, cx - 0.07, 13)):
+        T.append((f"foot_bar_{i}", [(float(x), -cy, 0.25), (float(x), -cy, 0.520)], 0.006))
+    return T
+
+
+def tube_boxes():
+    """Boxes of the steel frame: the side rails (flat bars) and the base under the mattress, as in the wooden frame."""
+    return [p for p in frame_parts() if p["group"] in ("rail", "cleat")]
+
+
+TUBE_FINIAL_SCALE = 0.6
+
+
+def tube_finials():
+    """(name, base centre, scale of finial_profile) of the finials on the head tubes of the steel frame."""
+    r_post = 0.016
+    cx, cy = FRAME_HX - r_post - 0.004, FRAME_HY - r_post - 0.004
+    return [(f"finial_{xn}", (sx * cx, cy, HEAD_TOP - 0.02), TUBE_FINIAL_SCALE) for sx, xn in ((-1, "L"), (1, "R"))]
+
+
+def rounded_rect_path(hx, hy, r, z=0.0, n_arc=6):
+    """Closed counter-clockwise path (list of (x, y, z)) round a rectangle of half sizes hx, hy with corner radius r."""
+    pts = []
+    corners = ((hx - r, hy - r, 0.0), (-hx + r, hy - r, 90.0), (-hx + r, -hy + r, 180.0), (hx - r, -hy + r, 270.0))
+    for cx, cy, a0 in corners:
+        for k in range(n_arc + 1):
+            a = math.radians(a0 + 90.0 * k / n_arc)
+            pts.append((cx + r * math.cos(a), cy + r * math.sin(a), z))
+    return pts
+
+
+# ===================================================================================================== meshes
+def _wood_uv(V, long_axis, mix=(0, 1, 2)):
+    """Per-vertex wood UVs: u = the coordinate along the board's long axis (metres), v = the sum of the two cross
+    coordinates: continuous round every arris (no seams), grain runs along u."""
+    a, b = [i for i in range(3) if i != long_axis]
+    return np.stack([V[:, long_axis], V[:, a] + V[:, b]], axis=1)
+
+
+def board_mesh(part):
+    """A planed board: `core.shell.rounded_box` with the part's fillet radius, wood UVs along its longest side."""
+    lo, hi = np.array(part["lo"]), np.array(part["hi"])
+    m = geo.rounded_box(hi - lo, (lo + hi) / 2, r=part["round"], k=part["seg"])
+    m.UV = _wood_uv(m.V, int(np.argmax(hi - lo)))
+    return m
+
+
+def post_mesh(part, n_end=4):
+    """A post: a rounded-square section swept up the leg (z), `taper` = (k, h): k times as wide at the floor, full from
+    z = lo.z + h; both ends rounded over by part["end"] in `n_end` steps (a circular arc)."""
+    lo, hi = np.array(part["lo"]), np.array(part["hi"])
+    c, w = (lo + hi) / 2, float(hi[0] - lo[0])
+    k, h = part.get("taper", (1.0, 0.0))
+    ro = part.get("end", 0.0)
+    z0, z1 = float(lo[2]), float(hi[2])
+    phi = np.linspace(0.0, math.pi / 2, n_end + 1)
+    zs, ds = [], []
+    for z, d in zip(z0 + ro * (1 - np.cos(phi)), ro * (1 - np.sin(phi))):               # bottom round-over
+        zs.append(z)
+        ds.append(d)
+    if h > ro:
+        zs.append(z0 + h)
+        ds.append(0.0)
+    for z, d in zip(z1 - ro * (1 - np.cos(phi[::-1])), ro * (1 - np.sin(phi[::-1]))):     # top round-over
+        zs.append(z)
+        ds.append(d)
+    zs, ds = np.array(zs), np.array(ds)
+    scale = (k + (1.0 - k) * np.clip((zs - z0) / max(h, 1e-9), 0.0, 1.0)) - 2.0 * ds / w
+    path = np.stack([np.full(len(zs), c[0]), np.full(len(zs), c[1]), zs], axis=1)
+    m = geo.sweep(path, geo.rrect(w, w, part["round"], n=part["seg"] + 1), scale=scale, up=(0.0, 1.0, 0.0))
+    m.UV = _wood_uv(m.V, 2)
+    return m
+
+
+def frame_mesh(headboard="slats"):
+    """The whole wooden frame as one `core.shell.Mesh` (material 0): posts, rails, boards, slats, cleats."""
+    return geo.merge([post_mesh(p) if p["group"] == "post" else board_mesh(p) for p in frame_parts(headboard)])
+
+
+def padded_mesh():
+    """The padded headboard slab: a `rounded_box` with big soft edges, UV = (x, z) metres for the tufting."""
+    part = padded_slab()
+    lo, hi = np.array(part["lo"]), np.array(part["hi"])
+    m = geo.rounded_box(hi - lo, (lo + hi) / 2, r=part["round"], k=part["seg"])
+    m.UV = np.stack([m.V[:, 0], m.V[:, 2]], axis=1)
+    return m
+
+
+def tube_mesh(headboard="slats", sides=14):
+    """The steel frame as one mesh: the tubes (open ends: they end inside other parts or on the floor) and the wooden
+    version's rails and base boards."""
+    meshes = []
+    for _, pts, r in tube_parts(headboard):
+        m = geo.tube(np.array(pts, float), r, sides=sides if r > 0.01 else 8, caps=(False, False))
+        m.UV = np.zeros((len(m.V), 2))
+        meshes.append(m)
+    meshes += [board_mesh(p) for p in tube_boxes()]
+    return geo.merge(meshes)
+
+
+TYPES = ("none", "triangle", "dots", "ring", "squiggle", "zigzag", "stripes", "arch", "cross")
+NONE, TRIANGLE, DOTS, RING, SQUIGGLE, ZIGZAG, STRIPES, ARCH, CROSS = range(9)
+SCALE_LO, SCALE_HI = 0.5, 1.5       # the scale range the lookup table can hold
+LUT_SIZE = 32                       # entries of one colour-ramp table
+MAX_COLORS = 8
+TAU = 2.0 * math.pi
+
+
+# ================================================================================================== layout
+def Cell(kind=NONE, rot=0.0, scale=1.0, jx=0.0, jy=0.0, c1=0, c2=0):
+    """One lattice cell: motif type, rotation (rad), scale, jitter (fraction of the cell, from its centre) and the colour
+    indices of the motif (c1) and of its second colour (c2)."""
+    self = record()
+
+    def __repr__():
+        return f"Cell({TYPES[self.kind]}, c1={self.c1}, rot={math.degrees(self.rot):.0f})"
+
+    self.__repr__ = __repr__
+    self.kind, self.rot, self.scale, self.jx, self.jy, self.c1, self.c2 = kind, rot, scale, jx, jy, c1, c2
+    return self
+
+
+def _pick(rng, items, banned=()):
+    """Weighted choice (item, weight) skipping the banned items (falls back to the full list when all are banned)."""
+    pool = [(i, w) for i, w in items if i not in banned] or list(items)
+    tot = sum(w for _, w in pool)
+    r = rng.random() * tot
+    for i, w in pool:
+        r -= w
+        if r <= 0:
+            return i
+    return pool[-1][0]
+
+
+def layout(nx, ny, seed, weights, pools, empty=0.08, jitter=0.05, scale=(0.80, 1.0), n_colors=6):
+    """Cells (row-major: index = cx + nx * cy) with a seeded generator. `weights`: [(type, weight)]; `pools`: {type:
+    [(colour index, weight)]}. No cell shares its motif type or its colour with its left or lower neighbour."""
+    rng = random.Random(seed)
+    cells = [None] * (nx * ny)
+    for cy in range(ny):
+        for cx in range(nx):
+            left = cells[cx - 1 + nx * cy] if cx else None
+            below = cells[cx + nx * (cy - 1)] if cy else None
+            nb = [c for c in (left, below) if c is not None]
+            c = Cell()
+            if rng.random() < empty and not any(n.kind == NONE for n in nb):
+                cells[cx + nx * cy] = c
+                rng.random(), rng.random(), rng.random(), rng.random(), rng.random()
+                continue
+            c.kind = _pick(rng, [(t, w) for t, w in weights if t != NONE], {n.kind for n in nb})
+            c.rot = rng.random() * TAU
+            c.scale = scale[0] + (scale[1] - scale[0]) * rng.random()
+            c.jx, c.jy = (rng.random() - 0.5) * 2 * jitter, (rng.random() - 0.5) * 2 * jitter
+            c.c1 = _pick(rng, pools[c.kind], {n.c1 for n in nb if n.kind != NONE})
+            c.c2 = _pick(rng, pools[c.kind], {c.c1})
+            cells[cx + nx * cy] = c
+    return cells
+
+
+def lut_stops(cells, n=LUT_SIZE):
+    """Colour-ramp stops of a table for up to `n` cells: (A, B) with stops [(position, (r, g, b, a))]. Stop i sits at
+    i / n (constant interpolation: read it at (i + 0.5) / n).
+      A = (type / 8, rotation / 2pi, scale - 0.5, 0)       B = (jx + 0.5, jy + 0.5, c1 / 7, c2 / 7)"""
+    A, B = [], []
+    for i in range(n):
+        c = cells[i] if i < len(cells) else Cell()
+        A.append((i / n, (c.kind / 8.0, (c.rot % TAU) / TAU, min(max(c.scale - SCALE_LO, 0.0), 1.0), 0.0)))
+        B.append((i / n, (min(max(c.jx + 0.5, 0.0), 1.0), min(max(c.jy + 0.5, 0.0), 1.0), c.c1 / 7.0, c.c2 / 7.0)))
+    return A, B
+
+
+def accent(K, color):
+    return K.simple_mat("finial", color, rough=0.32, coat=0.4)
+
+
+# ================================================================================================ options
+def opt(K, key, default):
+    """A builder option: an entry of `slots` that is not a palette colour."""
+    v = K.slots.get(key)
+    return default if v in (None, "") else v
+
+
+def slot_names(K, key, default):
+    """An option of 2-8 slot names (a comma separated string or a list) -> list of names."""
+    v = opt(K, key, default)
+    names = [str(n).strip() for n in (v if isinstance(v, (list, tuple)) else str(v).split(",")) if str(n).strip()]
+    if not 2 <= len(names) <= MAX_COLORS:
+        raise ValueError(f"{K.name}: {key} needs 2 to {MAX_COLORS} slot names (got {names})")
+    return names
+
+
+def slot_color(K, name):
+    """A palette slot given by name (an option's value) -> linear RGBA."""
+    try:
+        return K.slot(str(name))
+    except KeyError:
+        raise ValueError(f"{K.name}: {name!r} is not a palette slot") from None
+
+
+# ================================================================================================ meshes
+def shell_obj(K, base, shell, mats, loc=(0.0, 0.0, 0.0), rot=(0.0, 0.0, 0.0), uv_names=("UVMap", "edge")):
+    """A pure-geometry `Shell` as a smooth-shaded mesh object <name>_<base> with the given materials (index = shell.mat)
+    and the two UV maps."""
+    bm, flat = geo.poly(shell.V, shell.F, shell.mat, True), shell.F.reshape(-1)
+    bm.uv(shell.uv0[flat])
+    bm.layer(uv_names[1], shell.uv1[flat], "corner")
+    return K.to_obj(base, bm, mats, loc=loc, rot=rot)
+
+
+# ================================================================================================ the bed's parts
+def _frame_object(K, mat, headboard):
+    """The wooden frame: one object of planed boards and soft posts (shell toolkit), custom normals from the vertices."""
+    return kit.mesh_object(K.oname("frame"), frame_mesh(headboard), K.root, lambda role: mat)
+
+
+def _tube_object(K, mat, headboard):
+    return kit.mesh_object(K.oname("frame"), tube_mesh(headboard), K.root, lambda role: mat)
+
+
+def _padded_object(K, mat):
+    """The padded headboard: a rounded slab, UV = (x, z) metres for the tufting."""
+    return kit.mesh_object(K.oname("headboard"), padded_mesh(), K.root, lambda role: mat)
+
+
+def _mattress(K, mat):
+    bm = geo.cube(1.0)
+    bm.V = bm.V * np.array([2 * MAT_HX, 2 * MAT_HY, MAT_Z1 - MAT_Z0]) + np.array([0, 0, (MAT_Z0 + MAT_Z1) / 2])
+    bm.bevel(MAT_R, 4)
+    n, V = abs(bm.normals), bm.V
+    bm.smooth(n.max(axis=1) < 0.985)
+    # the original's map is called Float2, which the ticking does not look for: its stitches do not show
+    bm.layer("Float2", [(V[i][0] + V[i][1], V[i][2]) if a != 2 else (V[i][0], V[i][1]) for f, a in zip(bm.faces, n.argmax(axis=1)) for i in f], "corner")
+    return K.to_obj("mattress", bm, [mat])
+
+
+def _piping(K, mat):
+    bm = geo.Poly()
+    for z in (0.395, 0.335):
+        pts = [geo.vec(p) for p in rounded_rect_path(MAT_HX + 0.0008, MAT_HY + 0.0008, MAT_R, z)]
+        geo.bm_tube(bm, pts, 0.0065, sides=12, closed=True, smooth=True)
+    return K.to_obj("piping", bm, [mat])
+
+
+def _box_object(K, base, lo, hi):
+    """A hidden collider cube spanning lo..hi (frame coordinates)."""
+    bm, lo, hi = geo.cube(1.0), np.array(lo), np.array(hi)
+    bm.V = bm.V * (hi - lo) + (hi + lo) / 2
+    return K.collider(K.to_obj(base, bm, []))
+
+
+# ================================================================================================ the quilt's print
+# colour indices of the default palette: 0 ink (the palette's base), 1 love, 2 gold, 3 pine, 4 iris (deepened), 5 foam
+DEFAULT_PALETTE = ("base", "love", "gold", "pine", "iris", "foam")
+PATTERNS = {
+    "memphis": {"weights": [(TRIANGLE, 1.3), (DOTS, 1.0), (RING, 0.9), (SQUIGGLE, 1.2), (ZIGZAG, 1.1),
+                            (STRIPES, 0.8), (ARCH, 0.8), (CROSS, 0.7)], "empty": 0.08},
+    "zigzag": {"weights": [(ZIGZAG, 3.0), (SQUIGGLE, 2.0), (STRIPES, 1.4), (DOTS, 1.0), (TRIANGLE, 0.8)],
+               "empty": 0.05},
+    "triangles": {"weights": [(TRIANGLE, 4.0), (DOTS, 1.2), (RING, 0.8), (STRIPES, 0.8)], "empty": 0.05},
+    "plain": {"weights": [], "empty": 1.0},
+}
+DEFAULT_POOLS = {
+    TRIANGLE: [(2, 3), (1, 3), (3, 2), (4, 2), (0, 1)], DOTS: [(1, 3), (2, 2), (3, 2), (0, 2), (4, 1)],
+    RING: [(3, 3), (1, 2), (4, 2), (0, 2)], SQUIGGLE: [(0, 4), (1, 2), (3, 2), (2, 1)],
+    ZIGZAG: [(0, 3), (3, 3), (1, 2), (4, 1)], STRIPES: [(0, 3), (1, 2), (3, 2), (2, 1)],
+    ARCH: [(2, 2), (1, 3), (4, 2), (3, 2)], CROSS: [(1, 3), (0, 2), (3, 2), (2, 1)],
+}
+
+
+def quilt_palette(K, names):
+    """The print's colours (linear RGBA) for palette slot names: the darkest is kept as ink, iris is deepened."""
+    out = []
+    for n in names:
+        if n == "iris":
+            out.append(K.blend(iris=0.6, overlay=0.4))
+        elif n in ("gold", "love", "pine"):
+            out.append(K.blend(**{n: 1.0, "chroma": 1.15}))
+        else:
+            out.append(slot_color(K, n))
+    return out
+
+
+def print_spec(K, info, pattern, names, seed):
+    """Layout of the quilt's print over the flat sheet (info from G.quilt_shell) and the table stops for the shader."""
+    nx, ny = 5, 8
+    sx, sy = 2 * info["hw"] / nx, (info["t_hi"] - info["t_lo"]) / ny
+    pat = PATTERNS[pattern]
+    n = len(names)
+    pools = DEFAULT_POOLS if tuple(names) == DEFAULT_PALETTE else {
+        t: [(i, 2.0 if i == 0 else 1.0) for i in range(n)] for t in range(1, 9)}
+    if pat["weights"]:
+        cells = layout(nx, ny, seed, pat["weights"], pools, empty=pat["empty"], n_colors=n)
+    else:
+        cells = [Cell() for _ in range(nx * ny)]
+    per = (LUT_SIZE // nx) * nx
+    tables = [lut_stops(cells[k:k + per]) for k in range(0, len(cells), per)]
+    return {"nx": nx, "ny": ny, "sx": sx, "sy": sy, "tables": tables, "cells": cells}
+
+
+
+
+
+name = kit.name
+root = kit.root
+K = kit.Kit(name, root, slots)
+seed = int(opt(K, "seed", 7))
+pattern = str(opt(K, "pattern", "memphis"))
+if pattern not in PATTERNS:
+    raise ValueError(f"{name}: pattern {pattern!r} (have {sorted(PATTERNS)})")
+names = slot_names(K, "quilt_colors", ",".join(DEFAULT_PALETTE))
+ground = K.blend(text=0.5, iris=0.22, rose=0.1, overlay=0.18)
+if opt(K, "quilt_ground", None):
+    ground = slot_color(K, opt(K, "quilt_ground", None))
+case = slot_color(K, opt(K, "pillowcase", None)) if opt(K, "pillowcase", None) else K.blend(rose=0.7, love=0.3)
+paint_c = K.blend(pine=0.6, foam=0.25, text=0.15)
+if opt(K, "frame_color", None):
+    paint_c = slot_color(K, opt(K, "frame_color", None))
+# ---- the quilt first: its shape fixes the sheet coordinates the print lives in
+quilt, qinfo = quilt_shell(seed=seed)
+spec = print_spec(K, qinfo, pattern, names, seed)
+spec.update(ground=ground, colors=quilt_palette(K, names), ink=K.blend(base=1.0), gold=K.blend(gold=1.0),
+            blobs=[K.slot("love"), K.blend(gold=1.0), K.slot("foam"), K.blend(iris=1.0)],
+            specks=[K.slot("love"), K.blend(gold=1.0), K.slot("pine"), K.blend(iris=0.6, overlay=0.4),
+                    K.blend(base=1.0)],
+            binding=K.slot("love"), pitch=0.115, lining=K.blend(foam=0.45, text=0.5, pine=0.05))
+# ---- the frame
+frame_kind, headboard = str(opt(K, "frame", "wood")), str(opt(K, "headboard", "slats"))
+if frame_kind not in ("wood", "tube") or headboard not in ("slats", "padded"):
+    raise ValueError(f"{name}: frame = wood | tube, headboard = slats | padded (got {frame_kind!r}, {headboard!r})")
+if frame_kind == "tube":
+    _tube_object(K, kit.materials.bedroom_soft_mats.tube(K, paint_c), headboard)
+else:
+    _frame_object(K, kit.materials.bedroom_soft_mats.paint(K, paint_c), headboard)
+if headboard == "padded":
+    pad_c = slot_color(K, opt(K, "headboard_color", "iris"))
+    _padded_object(K, kit.materials.bedroom_soft_mats.padded(K, pad_c))
+bm = geo.Poly()
+finials = [(c, 1.0) for _, c in bedroom_soft_frame_finials()] if frame_kind == "wood" else [(c, k) for _, c, k in tube_finials()]
+for c, k in finials:
+    geo.bm_lathe(bm, finial_profile(k), segs=24, center=c)
+K.to_obj("finials", bm, [accent(K, K.blend(gold=1.0))])
+_mattress(K, kit.materials.bedroom_soft_mats.ticking(K, K.blend(text=0.55, overlay=0.2, iris=0.25), (0.45, 0.45, 0.52, 1.0)))
+_piping(K, K.simple_mat("piping", K.blend(love=0.7, rose=0.3), rough=0.7))
+sheet, sinfo = sheet_shell(seed=seed + 4)
+sheet_m = kit.materials.bedroom_soft_mats.sheet(K, K.blend(text=0.5, foam=0.2, rose=0.15, overlay=0.15))
+shell_obj(K, "sheet", sheet, [sheet_m] * 3)
+bind_m = kit.materials.bedroom_soft_mats.binding(K, spec["binding"])
+shell_obj(K, "quilt", quilt, [kit.materials.bedroom_soft_mats.quilt(K, spec), kit.materials.bedroom_soft_mats.lining(K, spec), bind_m])
+pil_m = kit.materials.bedroom_soft_mats.pillowcase(K, case)
+tops = []
+for spec_ in PILLOWS:
+    local, Vb, R, loc = pillow_in_bed(spec_, seed + 5)
+    rot = [math.radians(a) for a in spec_[6]]
+    shell_obj(K, spec_[0], local, [pil_m], loc=tuple(loc), rot=tuple(rot))
+    tops.append(Vb[Vb[:, 2].argmax()])
+# ---- hidden colliders: the mattress with its quilt, the headboard
+ztop = qinfo["field_top_z"]
+y0, y1 = qinfo["y0"], qinfo["y_fold"]
+top_box = _box_object(K, "col_top", (-0.51, -1.03, MAT_Z0), (0.51, y1 + 0.03, ztop + 0.02))
+bed_box = _box_object(K, "col_bed", (-MAT_HX, y1 + 0.03, MAT_Z0), (MAT_HX, MAT_HY, SHEET_Z + 0.004))
+head_box = _box_object(K, "col_head", (-FRAME_HX, FRAME_HY - BOARD_T, 0.40),
+                       (FRAME_HX, FRAME_HY, HEAD_TOP))
+yc = round((y0 + y1) / 2, 4)
+use = {"rest": [{"name": "top", "type": "plane", "center": [0.0, yc, round(ztop, 4)], "normal": [0, 0, 1],
+                 "size": [round(2 * qinfo["a_edge"] + 0.01, 3), round(y1 - y0, 3)]}],
+       "look": [{"name": "pillow", "point": [round(float(v), 4) for v in tops[-1]]},
+                {"name": "quilt", "point": [0.0, yc, round(ztop, 4)]}]}
+colliders = [{"type": "box", "object": top_box.name, "rnd": 0.02, "tag": name},
+             {"type": "box", "object": bed_box.name, "rnd": 0.01, "tag": name},
+             {"type": "box", "object": head_box.name, "rnd": 0.01, "tag": name}]
+kit.card(K.card(use=use, colliders=colliders, origin="floor_center", front="-Y",
+              options={"pattern": pattern, "seed": seed, "quilt_colors": names, "frame": frame_kind,
+                       "headboard": headboard},
+              frame_bounds={"min": [-FRAME_HX, -FRAME_HY, 0.0], "max": [FRAME_HX, FRAME_HY, HEAD_TOP]}))

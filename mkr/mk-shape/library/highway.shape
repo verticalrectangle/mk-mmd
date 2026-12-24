@@ -1,0 +1,1702 @@
+"""highway: a night highway along a centerline, built to scale (3 km and more) from a few merged meshes.
+
+    [[set]]
+    name = "road"
+    kind = "highway"
+    seed = 7                  # no `points`: core.path.gentle_road(length, seed, turn_deg, leg, z)
+    length = 3000.0
+
+Everything is in the set root's frame (the road starts at the root origin, heading -Y by default). Unknown keys raise
+ValueError. Keys (defaults):
+
+  Centerline  points [[x, y, z], ...] control points (a Catmull-Rom spline through them) or seed (0) / length (2000) /
+              turn_deg (12) / leg (250) / z (0) for a gently winding road (core.path.gentle_road).
+  Cross-section  lanes (2: lanes running with the path), oncoming (= lanes; 0 = one-way), lane_width (3.6),
+              shoulder (2.5), inner_shoulder (0.9, divided and one-way roads), divided (true), median (3.0), drive
+              ("right": the lanes with the path are on the right; "left" mirrors it), dash [3.0, 12.0] (paint, period).
+              Lane names fwd1.. (with the path) / opp1.. (against it), 1 = next to the median or centre line.
+  Roadside    drop (0.6: embankment height), guardrails (true), barrier (true: concrete median barrier), ds (3: station
+              spacing, m), trees = {density (9 per 100 m per side), seed, near (11), far (70), height [6, 14],
+              pine (0.6: share of pines, the rest round crowns)} or false.
+  Lamps       lamps = {spacing (40), first (20), height (9), arm (3.2), layout ("auto": median poles with two arms on
+              divided roads, else outer poles; "outer" / "left" / "right" / "stagger"), power (5000: baked watts of
+              one lamp), strength (1500: emission of the lens, reflected in the wet road), halo (4) / halo_strength (2)
+              / haze (10) / haze_strength (0.035): additive glow spheres (radius m), core (0.42) / core_strength
+              (40), soft (1.1) / soft_strength (7): the bulb and the dithered sphere that screen-space reflections
+              see}. lamps = false: no lamps. Poles near tunnels are dropped.
+  Real lights lights = {every (4: every n-th lamp gets a real spot light; 0 = none), range [s0, s1] (arc lengths a
+              real light may stand in; default the whole road), max (16), power (= lamp power), reach (90: influence
+              m), shadow (false), specular (0.5)}. Every other lamp is lit by baked light (`spill` vertex attribute on
+              road, roadside, rails, trees), so a long road costs nothing in the renderer and the pools of light match
+              the real ones in strength and shape (a 126 degree spot, blend 0.7).
+  Roadside   (roadside) studs = true | {spacing (12), size (0.11), strength (2.4)}: road
+              studs on the lane lines (white) and the median-side edges (gold); overpasses = [{s, clearance (5.5), width
+              (11), deck (1.0), overhang (14), parapet (1.0), name}]: bridges over the road (lamp poles near them are
+              dropped); signs = [{s, side ("right"), size [3.4, 1.8], height (2.2: under the board), offset, name}]:
+              boards on two posts, each a `use.surface` `<name>_panel`; markers = true | {every (160), first (40), side}:
+              mile-marker plates; pylons = true | {side ("left"), offset (60), spacing (200), first (40), height (34),
+              light (40)}: a power line with blinking red lights; masts = [{s, offset (-120), height (95), lights (4),
+              light (60), name}]: radio masts with blinking red lights.
+  Signs       gantries = [{s, panels (2), panel [4.2, 2.4], clearance (5.6), span ("forward"|"full"), name}],
+              billboards = [{s, side ("right"|"left"), offset (m from the centerline to the board centre, default
+              half the road + 11), size [12, 5], height (6: m under the board), angle (12: degrees turned toward the
+              road), name}]. Each sign panel is its own object (`<set>_<name>_panel<j>`) and a card `use.surface`
+              entry (`gantry1_panel1`, `billboard1_panel`: centre, normal toward the traffic, up, size). Signs inside
+              tunnels are skipped.
+  Tunnels     tunnels = [{from, to}] (arc lengths, m), tunnel = {wall (3.9: wall height), crown (6.4), strip_z (3.3),
+              strength (1.4: emission of the gold strips), power (55: baked watts per 3 m of strip), floor (0.25),
+              hill (0.9: how much the hill swells between the portals), ceiling (false: a centre strip), lights (0:
+              real area lights every n metres inside, 0 = none)}. Twin tubes on divided roads, one tube otherwise;
+              gold neon rings on the portals.
+  Look        wet (0.7: how soaked the asphalt is), gloss (1.3: coat IOR, how mirror-like), floor (0.32: unlit
+              surfaces show this share of their palette colour, so nothing renders black), haze {distance (450), cap
+              (1)} (aerial perspective toward the sky's horizon colour), slots = {asphalt = "hl_low", asphalt_hi =
+              "overlay", paint = "text", yellow = "gold", steel, concrete, ground, sign = "pine", sign_edge = "foam",
+              lamp = "gold", spill, tree, billboard, billboard_edge, portal_ring, ...}: palette slot names or '#hex'.
+
+Card: paths.road = {points (control points), width (paved width, m), lanes [{name, offset, dir}], length, tunnels},
+use.look (ahead points on the first forward lane), use.surface (every sign panel), lights (real lights), colliders (a
+floor when the road is level)."""
+import math
+
+import numpy as np
+
+
+def catmull_rom(points, samples_per_seg=24, closed=False):
+    """Centripetal Catmull-Rom through points (n, 3) -> dense polyline (m, 3)."""
+    P = np.asarray(points, float)
+    if len(P) < 2:
+        raise ValueError("a path needs at least two points")
+    if len(P) == 2:
+        t = np.linspace(0, 1, samples_per_seg + 1)[:, None]
+        return P[0] * (1 - t) + P[1] * t
+    ext = np.vstack([P[-1], P, P[0], P[1]]) if closed else np.vstack([2 * P[0] - P[1], P, 2 * P[-1] - P[-2]])
+    out = []
+    nseg = len(P) if closed else len(P) - 1
+    for i in range(nseg):
+        p0, p1, p2, p3 = ext[i], ext[i + 1], ext[i + 2], ext[i + 3]
+
+        def tj(ti, a, b):
+            return ti + max(np.linalg.norm(b - a), 1e-9) ** 0.5
+        t0 = 0.0
+        t1 = tj(t0, p0, p1)
+        t2 = tj(t1, p1, p2)
+        t3 = tj(t2, p2, p3)
+        ts = np.linspace(t1, t2, samples_per_seg, endpoint=False)[:, None]
+        a1 = (t1 - ts) / (t1 - t0) * p0 + (ts - t0) / (t1 - t0) * p1
+        a2 = (t2 - ts) / (t2 - t1) * p1 + (ts - t1) / (t2 - t1) * p2
+        a3 = (t3 - ts) / (t3 - t2) * p2 + (ts - t2) / (t3 - t2) * p3
+        b1 = (t2 - ts) / (t2 - t0) * a1 + (ts - t0) / (t2 - t0) * a2
+        b2 = (t3 - ts) / (t3 - t1) * a2 + (ts - t1) / (t3 - t1) * a3
+        out.append((t2 - ts) / (t2 - t1) * b1 + (ts - t1) / (t2 - t1) * b2)
+    out.append(P[:1] if closed else P[-1:])
+    return np.vstack(out)
+
+
+def Path(points, samples_per_seg=24, closed=False):
+    """Dense centerline with arc-length lookup. s in metres from the start."""
+    self = record()
+
+    def _interp(s, arr):
+        s = np.clip(np.asarray(s, float), 0.0, self.length)
+        return np.stack([np.interp(s, self.s, arr[:, i]) for i in range(arr.shape[1])], -1)
+
+    def point(s):
+        return self._interp(s, self.P)
+
+    def tangent(s, ds=0.5):
+        s = np.asarray(s, float)
+        d = self.point(np.minimum(s + ds, self.length)) - self.point(np.maximum(s - ds, 0.0))
+        return d / np.maximum(np.linalg.norm(d, axis=-1, keepdims=True), 1e-12)
+
+    def frame(s):
+        """(T, L, U): unit tangent, left (horizontal), up, each (..., 3)."""
+        T = self.tangent(s)
+        up = np.zeros_like(T)
+        up[..., 2] = 1.0
+        L = np.cross(up, T)
+        L /= np.maximum(np.linalg.norm(L, axis=-1, keepdims=True), 1e-12)
+        U = np.cross(T, L)
+        return T, L, U
+
+    def offset(s, lateral=0.0, height=0.0):
+        """Point at arc length s shifted `lateral` m to the left and `height` m up."""
+        T, L, U = self.frame(s)
+        return self.point(s) + L * np.asarray(lateral, float)[..., None] + U * np.asarray(height, float)[..., None]
+
+    def heading(s):
+        """Yaw (rad) of the direction of travel, 0 = +X, counter-clockwise."""
+        T = self.tangent(s)
+        return np.arctan2(T[..., 1], T[..., 0])
+
+    def curvature(s, ds=2.0):
+        """Signed curvature (1/m), + turning left."""
+        h0, h1 = self.heading(np.maximum(np.asarray(s, float) - ds, 0)), self.heading(
+            np.minimum(np.asarray(s, float) + ds, self.length))
+        dh = (h1 - h0 + math.pi) % (2 * math.pi) - math.pi
+        return dh / (2 * ds)
+
+    def project(X):
+        """Arc length of the nearest centerline sample to points X (n, 3)."""
+        X = np.atleast_2d(np.asarray(X, float))
+        d = np.linalg.norm(self.P[None, :, :2] - X[:, None, :2], axis=2)
+        return self.s[np.argmin(d, axis=1)]
+
+    self._interp = _interp
+    self.point = point
+    self.tangent = tangent
+    self.frame = frame
+    self.offset = offset
+    self.heading = heading
+    self.curvature = curvature
+    self.project = project
+    self.control = np.asarray(points, float)
+    self.P = catmull_rom(self.control, samples_per_seg, closed)
+    seg = np.linalg.norm(np.diff(self.P, axis=0), axis=1)
+    self.s = np.concatenate([[0.0], np.cumsum(seg)])
+    self.length = float(self.s[-1])
+    return self
+
+
+def gentle_road(length=2000.0, seed=0, max_turn_deg=12.0, leg=250.0, z=0.0, start=(0.0, 0.0), heading_deg=-90.0):
+    """Control points of a gently curving road: legs of `leg` m, each turning at most max_turn_deg (seeded)."""
+    rng = np.random.default_rng(seed)
+    pts = [np.array([start[0], start[1], z])]
+    h = math.radians(heading_deg)
+    n = max(2, int(math.ceil(length / leg)))
+    for _ in range(n):
+        h += math.radians(rng.uniform(-max_turn_deg, max_turn_deg))
+        pts.append(pts[-1] + leg * np.array([math.cos(h), math.sin(h), 0.0]))
+    return np.array(pts)
+
+
+def Geom(V, Q=None, T=None, UV=None, inst=None):
+    """Vertices V (n, 3), quads Q (m, 4), triangles T (k, 3), per-vertex uv (n, 2), `inst` (n,) instance index."""
+    self = record()
+    self.__slots__ = ('V', 'Q', 'T', 'UV', 'inst')
+
+    self.V = np.asarray(V, float).reshape(-1, 3)
+    self.Q = np.zeros((0, 4), np.int64) if Q is None else np.asarray(Q, np.int64).reshape(-1, 4)
+    self.T = np.zeros((0, 3), np.int64) if T is None else np.asarray(T, np.int64).reshape(-1, 3)
+    self.UV = np.zeros((len(self.V), 2)) if UV is None else np.asarray(UV, float).reshape(-1, 2)
+    self.inst = np.zeros(len(self.V), np.int64) if inst is None else np.asarray(inst, np.int64)
+    return self
+
+
+_CUBE_FACES = np.array([
+    [[+.5, -.5, -.5], [+.5, +.5, -.5], [+.5, +.5, +.5], [+.5, -.5, +.5]],      # +X
+    [[-.5, +.5, -.5], [-.5, -.5, -.5], [-.5, -.5, +.5], [-.5, +.5, +.5]],      # -X
+    [[+.5, +.5, -.5], [-.5, +.5, -.5], [-.5, +.5, +.5], [+.5, +.5, +.5]],      # +Y
+    [[-.5, -.5, -.5], [+.5, -.5, -.5], [+.5, -.5, +.5], [-.5, -.5, +.5]],      # -Y
+    [[-.5, -.5, +.5], [+.5, -.5, +.5], [+.5, +.5, +.5], [-.5, +.5, +.5]],      # +Z
+    [[-.5, +.5, -.5], [+.5, +.5, -.5], [+.5, -.5, -.5], [-.5, -.5, -.5]],      # -Z
+]).reshape(24, 3)
+_CUBE_UV = np.tile(np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]), (6, 1))
+# which size axis gives the u and v extent of each face (so uv are metres: u along the face's first edge, v up)
+_CUBE_UAX = np.repeat([1, 1, 0, 0, 0, 0], 4)
+_CUBE_VAX = np.repeat([2, 2, 2, 2, 1, 1], 4)
+
+
+def nightgeo_boxes(sizes, base=False, skip=()):
+    """I boxes in their own frames: V (I*24, 3) centred at the origin (base=True: bottom face at z = 0), flat-shaded
+    quads, uv in metres (sides: u along the face, v up; top and bottom: x, y). Faces are ordered +X -X +Y -Y +Z -Z;
+    vertex k of box i is i*24 + k; `skip` leaves faces out (indices 0..5) so a quad can take the place of one.
+    `inst` holds the box index."""
+    sizes = np.atleast_2d(np.asarray(sizes, float))
+    if sizes.shape[1] == 1:
+        sizes = np.repeat(sizes, 3, axis=1)
+    I = len(sizes)
+    V = _CUBE_FACES[None] * sizes[:, None, :]
+    if base:
+        V[:, :, 2] += sizes[:, None, 2] / 2
+    uv = _CUBE_UV[None] * np.stack([sizes[:, _CUBE_UAX], sizes[:, _CUBE_VAX]], -1)
+    faces = [f for f in range(6) if f not in set(skip)]
+    Q = (np.arange(I)[:, None, None] * 24 + np.arange(24).reshape(6, 4)[faces][None]).reshape(-1, 4)
+    return Geom(V.reshape(-1, 3), Q, None, uv.reshape(-1, 2), np.repeat(np.arange(I), 24))
+
+
+def cylinder(r0=0.5, r1=None, h=1.0, n=8, caps=(True, True), base=True, twist=0.0):
+    """A (tapered) cylinder along +Z: bottom radius r0, top radius r1 (default r0). Side quads share vertices
+    (smooth shading); caps are triangle fans with their own vertices. uv: u = round the girth in metres, v = z."""
+    r1 = r0 if r1 is None else r1
+    a = 2 * math.pi * np.arange(n) / n + twist
+    c, s = np.cos(a), np.sin(a)
+    z0, z1 = (0.0, h) if base else (-h / 2, h / 2)
+    V = [np.stack([r0 * c, r0 * s, np.full(n, z0)], 1), np.stack([r1 * c, r1 * s, np.full(n, z1)], 1)]
+    girth = 2 * math.pi * max(r0, r1)
+    u = girth * np.arange(n) / n
+    UV = [np.stack([u, np.full(n, 0.0)], 1), np.stack([u, np.full(n, h)], 1)]
+    i = np.arange(n)
+    Q = np.stack([i, (i + 1) % n, n + (i + 1) % n, n + i], 1)
+    T = []
+    off = 2 * n
+    if r1 <= 1e-9:                                   # a cone: the sides are triangles meeting at one apex
+        V[1] = np.array([[0.0, 0.0, z1]])
+        UV[1] = np.array([[0.0, h]])
+        Q, T = None, [np.stack([i, (i + 1) % n, np.full(n, n)], 1)]
+        off = n + 1
+    for top, r, z in ((False, r0, z0), (True, r1, z1)):
+        if not caps[1 if top else 0] or r <= 0:
+            continue
+        ring = np.stack([r * c, r * s, np.full(n, z)], 1)
+        V += [ring, np.array([[0.0, 0.0, z]])]
+        UV += [ring[:, :2], np.zeros((1, 2))]
+        k = np.arange(n)
+        ctr = off + n
+        T.append(np.stack([off + k, off + (k + 1) % n, np.full(n, ctr)], 1) if top else
+                 np.stack([off + (k + 1) % n, off + k, np.full(n, ctr)], 1))
+        off += n + 1
+    return Geom(np.vstack(V), Q, np.vstack(T) if T else None, np.vstack(UV))
+
+
+def sphere(r=1.0, nu=10, nv=6):
+    """A UV sphere (nv rings between the poles), outward normals, smooth-shading friendly."""
+    V = [[0.0, 0.0, -r]]
+    for j in range(1, nv):
+        phi = -math.pi / 2 + math.pi * j / nv
+        for i in range(nu):
+            th = 2 * math.pi * i / nu
+            V.append([r * math.cos(phi) * math.cos(th), r * math.cos(phi) * math.sin(th), r * math.sin(phi)])
+    V.append([0.0, 0.0, r])
+    V = np.array(V)
+    top = len(V) - 1
+    T, Q = [], []
+    for i in range(nu):                                                  # south cap
+        T.append([0, 1 + (i + 1) % nu, 1 + i])
+    for j in range(nv - 2):
+        a, b = 1 + j * nu, 1 + (j + 1) * nu
+        for i in range(nu):
+            Q.append([a + i, a + (i + 1) % nu, b + (i + 1) % nu, b + i])
+    last = 1 + (nv - 2) * nu
+    for i in range(nu):                                                  # north cap
+        T.append([last + i, last + (i + 1) % nu, top])
+    return Geom(V, np.array(Q, np.int64).reshape(-1, 4), np.array(T, np.int64), np.zeros((len(V), 2)))
+
+
+def nightgeo_quad(w, h, plane="XZ", base=False, flip=False):
+    """One quad of w x h in the XZ (normal -Y, default) / YZ (normal +X) / XY (normal +Z) plane, centred (XZ and YZ:
+    base=True puts the bottom edge at z = 0). flip=True faces the other way and keeps the uv reading left to right
+    for a viewer in front. uv in metres: (0, 0) bottom left, (w, h) top right."""
+    hw, hh = w / 2, h / 2
+    z0, z1 = (0.0, h) if base else (-hh, hh)
+    if plane == "XZ":
+        V = [[-hw, 0, z0], [hw, 0, z0], [hw, 0, z1], [-hw, 0, z1]]
+    elif plane == "YZ":
+        V = [[0, -hw, z0], [0, hw, z0], [0, hw, z1], [0, -hw, z1]]
+    else:
+        V = [[-hw, -hh, 0], [hw, -hh, 0], [hw, hh, 0], [-hw, hh, 0]]
+    V = np.array(V, float)
+    if flip:
+        V[:, 1 if plane == "YZ" else 0] *= -1.0
+    return Geom(V, [[0, 1, 2, 3]], None, [[0, 0], [w, 0], [w, h], [0, h]])
+
+
+def rot_z(yaw):
+    """(I, 3, 3) rotations about Z by yaw (radians)."""
+    yaw = np.atleast_1d(np.asarray(yaw, float))
+    c, s = np.cos(yaw), np.sin(yaw)
+    R = np.zeros((len(yaw), 3, 3))
+    R[:, 0, 0], R[:, 0, 1], R[:, 1, 0], R[:, 1, 1], R[:, 2, 2] = c, -s, s, c, 1.0
+    return R
+
+
+def frame_R(T, L, U):
+    """(I, 3, 3) rotations whose columns are T, L, U: local +X along the road, +Y left, +Z up."""
+    return np.stack([np.asarray(T, float), np.asarray(L, float), np.asarray(U, float)], axis=-1)
+
+
+def frame_from_z(d, up=(0.0, 0.0, 1.0)):
+    """(I, 3, 3) rotations taking local +Z to the unit vectors d (local X stays as horizontal as possible)."""
+    d = np.atleast_2d(np.asarray(d, float))
+    d = d / np.maximum(np.linalg.norm(d, axis=1, keepdims=True), 1e-12)
+    up = np.broadcast_to(np.asarray(up, float), d.shape).copy()
+    near = np.abs(np.einsum("ij,ij->i", d, up)) > 0.999
+    up[near] = (1.0, 0.0, 0.0)
+    x = np.cross(up, d)
+    x /= np.maximum(np.linalg.norm(x, axis=1, keepdims=True), 1e-12)
+    y = np.cross(d, x)
+    return np.stack([x, y, d], axis=-1)
+
+
+def instance(g, R=None, t=None, scale=None):
+    """Copies of `g`, one per row of R (I, 3, 3) and/or t (I, 3): V' = R (scale * V) + t. scale (I,) or (I, 3)."""
+    n_inst = 1
+    for a in (R, t, scale):
+        if a is not None:
+            n_inst = max(n_inst, len(a))
+    V = np.broadcast_to(g.V, (n_inst,) + g.V.shape).copy()
+    if scale is not None:
+        sc = np.asarray(scale, float)
+        V = V * (sc[:, None, None] if sc.ndim == 1 else sc[:, None, :])
+    if R is not None:
+        V = np.einsum("ikj,inj->ink", np.broadcast_to(R, (n_inst, 3, 3)), V)
+    if t is not None:
+        V = V + np.broadcast_to(np.asarray(t, float), (n_inst, 3))[:, None, :]
+    n = len(g.V)
+    off = (np.arange(n_inst) * n)[:, None, None]
+    Q = (g.Q[None] + off).reshape(-1, 4) if len(g.Q) else None
+    T = (g.T[None] + off).reshape(-1, 3) if len(g.T) else None
+    return Geom(V.reshape(-1, 3), Q, T, np.tile(g.UV, (n_inst, 1)), np.repeat(np.arange(n_inst), n))
+
+
+def place(g, R=None, t=None):
+    """Move the i-th of `len(R)` equal blocks of `g` (e.g. the boxes of `boxes(sizes)`) with R[i] (3, 3) and t[i]."""
+    n_blk = len(R) if R is not None else len(t)
+    V = g.V.reshape(n_blk, -1, 3)
+    if R is not None:
+        V = np.einsum("ikj,inj->ink", np.asarray(R, float), V)
+    if t is not None:
+        V = V + np.asarray(t, float)[:, None, :]
+    return Geom(V.reshape(-1, 3), g.Q, g.T, g.UV, g.inst)
+
+
+def bars(p0, p1, w, h, up=(0.0, 0.0, 1.0)):
+    """Rectangular bars from p0 to p1 (I, 3) of section w x h (h along `up`-ish, w across)."""
+    p0, p1 = np.atleast_2d(np.asarray(p0, float)), np.atleast_2d(np.asarray(p1, float))
+    d = p1 - p0
+    ln = np.linalg.norm(d, axis=1)
+    R = frame_from_z(d, up)
+    sizes = np.stack([np.broadcast_to(w, ln.shape), np.broadcast_to(h, ln.shape), ln], 1)
+    return place(nightgeo_boxes(sizes, base=True), R, p0)
+
+
+def Mesh():
+    """Accumulates pieces into one polygon list: `add(geom, mat, smooth, **attrs)`, `add_grid(V, ...)`. Attributes are
+    per-vertex (n,) or (n, c) arrays by name, zero where a piece has none. `arrays()` returns what `nightkit` needs."""
+    self = record()
+
+    def _push(V, UV, Q, T, qm, tm, smooth, attrs):
+        n = len(V)
+        self._V.append(V)
+        self._UV.append(UV)
+        if len(Q):
+            self._Q.append(Q + self.n)
+            self._QM.append(np.broadcast_to(np.asarray(qm), (len(Q),)).astype(np.int32))
+            self._QS.append(np.full(len(Q), bool(smooth)))
+        if len(T):
+            self._T.append(T + self.n)
+            self._TM.append(np.broadcast_to(np.asarray(tm), (len(T),)).astype(np.int32))
+            self._TS.append(np.full(len(T), bool(smooth)))
+        for k, v in attrs.items():
+            v = np.asarray(v, float)
+            if v.ndim == 0:
+                v = np.full(n, float(v))
+            elif v.shape[0] != n:
+                raise ValueError(f"attribute {k!r}: {v.shape[0]} values for {n} vertices")
+            self._attr.setdefault(k, []).append((self.n, v))
+        self.n += n
+
+    def add(g, mat=0, smooth=False, **attrs):
+        """A Geom. `mat` is one material index or one per quad then triangle (when both exist, a pair (mq, mt))."""
+        if not len(g.V):
+            return self
+        qm, tm = mat if isinstance(mat, tuple) else (mat, mat)
+        self._push(g.V, g.UV, g.Q, g.T, qm, tm, smooth, attrs)
+        return self
+
+    def add_grid(V, mat=0, uv=None, flip=False, smooth=True, **attrs):
+        """A (A, B, 3) grid of vertices as (A-1)*(B-1) quads (i, j) (i+1, j) (i+1, j+1) (i, j+1): normal e_i x e_j.
+        mat: int or (A-1, B-1) indices. uv (A, B, 2). Per-vertex attrs are (A, B[, c]) arrays."""
+        V = np.asarray(V, float)
+        A, B = V.shape[:2]
+        idx = np.arange(A * B).reshape(A, B)
+        Q = np.stack([idx[:-1, :-1], idx[1:, :-1], idx[1:, 1:], idx[:-1, 1:]], -1).reshape(-1, 4)
+        if flip:
+            Q = Q[:, ::-1]
+        UV = np.zeros((A * B, 2)) if uv is None else np.asarray(uv, float).reshape(-1, 2)
+        m = np.asarray(mat)
+        qm = m.reshape(-1) if m.ndim == 2 else m
+        flat = {k: np.asarray(v, float).reshape(A * B, *np.shape(v)[2:]) if np.ndim(v) else v
+                for k, v in attrs.items()}
+        self._push(V.reshape(-1, 3), UV, Q, np.zeros((0, 3), np.int64), qm, 0, smooth, flat)
+        return self
+
+    def arrays():
+        """dict: V (n,3), Q (m,4), T (k,3), UV (n,2), QM, TM (material per face), QS, TS (smooth flags), attrs {name:
+        (n,) or (n,c) float32}."""
+        def cat(parts, shape):
+            return np.concatenate(parts) if parts else np.zeros(shape)
+        out = {"V": cat(self._V, (0, 3)), "UV": cat(self._UV, (0, 2)),
+               "Q": cat(self._Q, (0, 4)).astype(np.int64), "T": cat(self._T, (0, 3)).astype(np.int64),
+               "QM": cat(self._QM, (0,)).astype(np.int32), "TM": cat(self._TM, (0,)).astype(np.int32),
+               "QS": cat(self._QS, (0,)).astype(bool), "TS": cat(self._TS, (0,)).astype(bool)}
+        attrs = {}
+        for k, pieces in self._attr.items():
+            c = max((p.shape[1] if p.ndim > 1 else 1) for _, p in pieces)
+            a = np.zeros((self.n, c), np.float32)
+            for off, p in pieces:
+                a[off:off + len(p)] = p.reshape(len(p), -1) if p.ndim > 1 else p[:, None]
+            attrs[k] = a[:, 0] if c == 1 else a
+        out["attrs"] = attrs
+        return out
+
+    self._push = _push
+    self.add = add
+    self.add_grid = add_grid
+    self.arrays = arrays
+    self._V, self._UV, self._Q, self._T = [], [], [], []
+    self._QM, self._TM, self._QS, self._TS = [], [], [], []
+    self._attr = {}
+    self.n = 0
+    return self
+
+
+def nightgeo_stations(length, ds, extra=(), start=0.0, min_gap=0.05):
+    """Sorted arc lengths from `start` to `length` at most `ds` apart, plus every value in `extra` (clipped)."""
+    n = max(2, int(math.ceil((length - start) / ds)) + 1)
+    s = np.concatenate([np.linspace(start, length, n), np.clip(np.asarray(list(extra), float), start, length)])
+    s = np.unique(np.round(s, 4))
+    keep = np.concatenate([[True], np.diff(s) > min_gap])
+    return s[keep]
+
+
+def dash_edges(s0, s1, on, period, phase=0.0):
+    """Start and end arc lengths of every dash (length `on`, repeating each `period`, shifted by `phase`) in [s0, s1]."""
+    k0 = int(math.floor((s0 - phase) / period)) - 1
+    k1 = int(math.ceil((s1 - phase) / period)) + 1
+    starts = phase + period * np.arange(k0, k1 + 1)
+    return starts, starts + on
+
+
+def in_ranges(s, ranges, margin=0.0):
+    """Boolean mask: s inside any (a, b) of `ranges`, each grown by `margin`."""
+    s = np.asarray(s, float)
+    m = np.zeros(s.shape, bool)
+    for a, b in ranges:
+        m |= (s >= a - margin) & (s <= b + margin)
+    return m
+
+
+def spot_light(points, normals, lamps, aim, power, cos_half=math.cos(math.radians(70)), blend=0.8, reach=None,
+               chunk=1024):
+    """Light a set of points would get from spot lamps, in the scale a Blender spot light of `power` watts gives a
+    white diffuse surface: sum of P/(4 pi^2) * spotmask * max(0, n.l) / d^2 (the render adds albedo).
+    points (n, 3), normals (n, 3) or None (facing the lamp), lamps (m, 3), aim (m, 3) unit axes (or one), power (m,)
+    or scalar. `reach` ignores lamps farther than that (m) and makes long roads cheap: points are taken in chunks
+    along their longest axis and each chunk only meets the lamps near its bounding box. cos_half = -1, blend = 0 is an
+    omnidirectional lamp. Returns (n,)."""
+    points = np.asarray(points, float).reshape(-1, 3)
+    lamps = np.asarray(lamps, float).reshape(-1, 3)
+    out = np.zeros(len(points))
+    if not len(lamps) or not len(points):
+        return out
+    aim = np.broadcast_to(np.asarray(aim, float), lamps.shape)
+    power = np.broadcast_to(np.asarray(power, float), (len(lamps),))
+    nrm = None if normals is None else np.broadcast_to(np.asarray(normals, float), points.shape)
+    bl = max((1.0 - cos_half) * blend, 1e-6)
+    axis = 0 if np.ptp(points[:, 0]) >= np.ptp(points[:, 1]) else 1
+    order = np.argsort(points[:, axis], kind="stable")
+    for a in range(0, len(points), chunk):
+        idx = order[a:a + chunk]
+        p = points[idx]
+        sel = slice(None)
+        if reach is not None:
+            near = np.all((lamps >= p.min(0) - reach) & (lamps <= p.max(0) + reach), axis=1)
+            if not near.any():
+                continue
+            sel = near
+        L, A, P = lamps[sel], aim[sel], power[sel]
+        d = L[None, :, :] - p[:, None, :]                                   # point -> lamp
+        r2 = np.maximum(np.einsum("nmk,nmk->nm", d, d), 0.04)
+        r = np.sqrt(r2)
+        l = d / r[..., None]
+        z = -np.einsum("nmk,mk->nm", l, A)                                  # cos of the angle off the lamp axis
+        t = np.clip((z - cos_half) / bl, 0.0, 1.0)
+        mask = t * t * (3 - 2 * t)
+        ndl = 1.0 if nrm is None else np.maximum(np.einsum("nmk,nk->nm", l, nrm[idx]), 0.0)
+        e = P[None, :] / (4 * math.pi ** 2) * mask * ndl / r2
+        if reach is not None:
+            e = np.where(r < reach, e, 0.0)
+        out[idx] = e.sum(1)
+    return out
+
+
+def smoothstep(a, b, x):
+    t = np.clip((np.asarray(x, float) - a) / (b - a), 0.0, 1.0)
+    return t * t * (3 - 2 * t)
+
+
+def hexof(palette, c):
+    """Slot name or '#rrggbb' -> '#rrggbb'. A 'slot:slot:t' string mixes two slots (t = share of the second)."""
+    if isinstance(c, str) and c.count(":") == 2:
+        a, b, t = c.split(":")
+        return kit.mix_hex(kit.resolve(a, palette), kit.resolve(b, palette), float(t))
+    return kit.resolve(c, palette)
+
+
+def rgb(palette, c, k=1.0):
+    """Linear RGB tuple of a slot or hex, times k."""
+    return tuple(x * k for x in kit.linear(hexof(palette, c)))
+
+
+def haze_hex(palette):
+    """The colour far things fade into: the horizon of the night sky (iris over hl_med)."""
+    return kit.mix_hex(palette["hl_med"], palette["iris"], 0.30)
+
+
+# material kinds of the road surface ribbon
+ASPHALT, SHOULDER, MEDIAN, WHITE, YELLOW = 0, 1, 2, 3, 4
+KIND_MAT = {"lane": ASPHALT, "shoulder": SHOULDER, "median": MEDIAN, "white": WHITE, "yellow": YELLOW}
+
+
+def Section():
+    """A road cross-section: contiguous `bands` (dicts x0 < x1, kind, uc (uv origin), dash, under) from the right
+    edge (x_min) to the left edge (x_max), the lane list for the card and the extents the highway builds on."""
+    self = record()
+
+    def width():
+        return self.x_max - self.x_min
+
+    def half():
+        return max(abs(self.x_min), abs(self.x_max))
+
+    def dashed():
+        """The distinct (on, period, phase) dash patterns in use."""
+        return sorted({b["dash"] for b in self.bands if b["dash"]})
+
+    self.width = width
+    self.half = half
+    self.dashed = dashed
+    self.bands, self.lanes = [], []
+    self.x_min = self.x_max = 0.0
+    self.carriageways = []            # {"dir", "x_in", "x_out", "lanes"}: x_in next to the median / centre line
+    self.divided = False
+    self.median = 0.0
+    self.lane_width = 3.6
+    return self
+
+
+def _cut(structure, paint):
+    """Cut paint bands out of structural ones and add them: a contiguous, sorted list of bands."""
+    out = []
+    for b in structure:
+        pieces = [(b["x0"], b["x1"])]
+        for p in paint:
+            nxt = []
+            for a, c in pieces:
+                lo, hi = max(a, p["x0"]), min(c, p["x1"])
+                if hi - lo <= 1e-9:
+                    nxt.append((a, c))
+                    continue
+                if lo - a > 1e-9:
+                    nxt.append((a, lo))
+                if c - hi > 1e-9:
+                    nxt.append((hi, c))
+            pieces = nxt
+        out += [dict(b, x0=a, x1=c) for a, c in pieces]
+    for p in paint:
+        mid = 0.5 * (p["x0"] + p["x1"])
+        under = next((b for b in structure if b["x0"] - 1e-9 <= mid <= b["x1"] + 1e-9 and b["kind"] == "lane"),
+                     next((b for b in structure if b["x0"] - 1e-9 <= mid <= b["x1"] + 1e-9), structure[0]))
+        out.append(dict(p, under=under["kind"], uc=under["uc"]))
+    return sorted(out, key=lambda b: b["x0"])
+
+
+def cross_section(lanes=2, oncoming=None, lane_width=3.6, shoulder=2.5, inner_shoulder=0.9, median=3.0, divided=True,
+                  drive="right", line_width=0.15, dash=(3.0, 12.0), dash_phase=0.0):
+    """Lay out the road. `lanes` lanes run with the path direction (dir +1), `oncoming` against it (default the same
+    number; 0 = one-way). Drive "right": the +1 lanes are on the right of the path (negative offsets); "left" mirrors
+    it. Divided roads get a median strip (`median` m wide) with inner shoulders; undivided roads a double yellow line.
+    Lane names are fwd1.. / opp1.., 1 = the lane next to the median / centre line."""
+    oncoming = lanes if oncoming is None else int(oncoming)
+    lanes = int(lanes)
+    w, lw = float(lane_width), float(line_width)
+    sec = Section()
+    sec.divided = bool(divided and lanes > 0 and oncoming > 0)
+    sec.lane_width = w
+    xm = median / 2 if sec.divided else 0.0
+    one_way = lanes == 0 or oncoming == 0
+    si = inner_shoulder if (sec.divided or one_way) else 0.0
+    sec.median = median if sec.divided else 0.0
+    structure, paint, lane_list, cws = [], [], [], []
+    dash_t = (float(dash[0]), float(dash[1]), float(dash_phase))
+
+    def carriage(sign, n, name, d):
+        """One carriageway on the side `sign` (-1 right of the centre, +1 left)."""
+        if n <= 0:
+            return
+        x_in = sign * xm
+        edge = sign * (xm + si)
+        if si:
+            structure.append({"x0": min(x_in, edge), "x1": max(x_in, edge), "kind": "shoulder", "uc": (x_in + edge) / 2,
+                              "dash": None})
+            paint.append({"x0": edge - lw / 2, "x1": edge + lw / 2, "kind": "yellow", "dash": None})   # inner edge
+        for i in range(n):
+            a, b = sign * (xm + si + i * w), sign * (xm + si + (i + 1) * w)
+            structure.append({"x0": min(a, b), "x1": max(a, b), "kind": "lane", "uc": (a + b) / 2, "dash": None})
+            lane_list.append({"name": f"{name}{i + 1}", "offset": (a + b) / 2, "dir": d})
+            if i:
+                paint.append({"x0": a - lw / 2, "x1": a + lw / 2, "kind": "white", "dash": dash_t})   # lane divider
+        x_end = sign * (xm + si + n * w)
+        x_out = x_end + sign * shoulder
+        structure.append({"x0": min(x_end, x_out), "x1": max(x_end, x_out), "kind": "shoulder",
+                          "uc": (x_end + x_out) / 2, "dash": None})
+        paint.append({"x0": x_end - lw / 2, "x1": x_end + lw / 2, "kind": "white", "dash": None})     # outer edge
+        cws.append({"dir": d, "x_in": x_in, "x_out": x_out, "lanes": n, "side": sign})
+
+    carriage(-1, lanes, "fwd", +1)
+    carriage(+1, oncoming, "opp", -1)
+    if sec.divided:
+        structure.append({"x0": -xm, "x1": xm, "kind": "median", "uc": 0.0, "dash": None})
+    elif lanes > 0 and oncoming > 0:                                              # double yellow centre line
+        paint.append({"x0": -lw * 1.5, "x1": -lw * 0.5, "kind": "yellow", "dash": None})
+        paint.append({"x0": lw * 0.5, "x1": lw * 1.5, "kind": "yellow", "dash": None})
+    structure.sort(key=lambda b: b["x0"])
+    bands = _cut(structure, paint)
+    x_min, x_max = bands[0]["x0"], bands[-1]["x1"]
+    shift = 0.0 if (lanes > 0 and oncoming > 0) else -(x_min + x_max) / 2        # one-way: centre the roadway
+    mirror = -1.0 if drive == "left" else 1.0
+    for b in bands:
+        x0, x1 = (b["x0"] + shift) * mirror, (b["x1"] + shift) * mirror
+        b["x0"], b["x1"] = min(x0, x1), max(x0, x1)
+        b["uc"] = (b["uc"] + shift) * mirror
+        b["dash"] = tuple(b["dash"]) if b["dash"] else None
+        b.setdefault("under", b["kind"])
+    bands.sort(key=lambda b: b["x0"])
+    for ln in lane_list:
+        ln["offset"] = (ln["offset"] + shift) * mirror
+    for c in cws:
+        c["x_in"], c["x_out"] = (c["x_in"] + shift) * mirror, (c["x_out"] + shift) * mirror
+        c["side"] = c["side"] * mirror
+    sec.bands, sec.lanes, sec.carriageways = bands, lane_list, cws
+    sec.x_min, sec.x_max = min((x_min + shift) * mirror, (x_max + shift) * mirror), max(
+        (x_min + shift) * mirror, (x_max + shift) * mirror)
+    return sec
+
+
+def band_material(b, s_mid):
+    """Material index per quad of band `b` for the quad mid arc lengths `s_mid` (dashes alternate paint / ground)."""
+    paint, under = KIND_MAT[b["kind"]], KIND_MAT[b["under"]]
+    if b["dash"] is None:
+        return np.full(len(s_mid), paint)
+    on, period, phase = b["dash"]
+    return np.where(np.mod(np.asarray(s_mid, float) - phase, period) < on, paint, under)
+
+
+def lamp_layout(sec, length, layout="auto", spacing=40.0, first=None, skip=(), margin=12.0, verge=1.0):
+    """Where the street lamps stand (arc length `s`, lateral `x` of each pole) and which way each arm points.
+    layout: "median" (one pole on the median with two arms; divided roads), "outer" (a pole behind each edge),
+    "left" / "right" (that side only), "stagger" (alternate sides), "auto" (median when divided, else outer).
+    Poles within `margin` of a `skip` range (tunnels) are dropped. Returns dict: pole_s, pole_x (per pole),
+    arm_pole (pole index per arm), sign (+1 the arm points left (+x), -1 right) per arm, and per-arm s, x."""
+    if layout == "auto":
+        layout = "median" if sec.divided else "outer"
+    if layout == "median" and not sec.divided:
+        layout = "outer"
+    if layout not in ("median", "outer", "left", "right", "stagger"):
+        raise ValueError(f"lamps layout {layout!r} (median, outer, left, right, stagger, auto)")
+    first = spacing * 0.5 if first is None else float(first)
+    xr, xl = sec.x_min - verge + 0.2, sec.x_max + verge - 0.2          # behind the right / left edge
+    poles = []                                                         # (s, x, arm signs)
+    for k, s in enumerate(np.arange(first, length - 1e-6, spacing)):
+        if any(a - margin <= s <= b + margin for a, b in skip):
+            continue
+        if layout == "median":
+            poles.append((s, 0.0, (+1.0, -1.0)))
+        elif layout == "outer":
+            poles += [(s, xr, (+1.0,)), (s, xl, (-1.0,))]
+        elif layout == "right":
+            poles.append((s, xr, (+1.0,)))
+        elif layout == "left":
+            poles.append((s, xl, (-1.0,)))
+        else:
+            poles.append((s, xr, (+1.0,)) if k % 2 == 0 else (s, xl, (-1.0,)))
+    pole_s = np.array([p[0] for p in poles], float)
+    pole_x = np.array([p[1] for p in poles], float)
+    arm_pole = np.array([i for i, p in enumerate(poles) for _ in p[2]], int)
+    sign = np.array([sg for p in poles for sg in p[2]], float)
+    return {"layout": layout, "pole_s": pole_s, "pole_x": pole_x, "arm_pole": arm_pole, "sign": sign,
+            "s": pole_s[arm_pole] if len(arm_pole) else np.zeros(0),
+            "x": pole_x[arm_pole] if len(arm_pole) else np.zeros(0)}
+
+
+def real_light_mask(s, every=4, window=None, max_lights=24):
+    """Which lamps (arrays ordered along the road) get a real light: every `every`-th lamp (0 = none), only within
+    the arc-length `window` (a, b) when given, at most `max_lights`. Boolean array."""
+    s = np.asarray(s, float)
+    mask = np.zeros(len(s), bool)
+    if every <= 0 or not len(s):
+        return mask
+    mask[np.arange(len(s)) % every == 0] = True
+    if window is not None:
+        mask &= (s >= window[0]) & (s <= window[1])
+    if mask.sum() > max_lights:
+        keep = np.flatnonzero(mask)[:max_lights]
+        mask[:] = False
+        mask[keep] = True
+    return mask
+
+
+def edge_offsets(drop=0.6, verge=1.0, run=3.0, far=(2.0, 5.0, 10.0, 20.0, 40.0, 75.0)):
+    """Distances d (m outward from the paved edge) of the lines of the roadside ribbon: the verge, the embankment foot
+    and then `far` further out."""
+    base = verge + run * drop
+    return np.array([0.0, verge, base] + [base + f for f in far])
+
+
+def roadgeo_ground_dz(d, drop=0.6, verge=1.0, run=3.0):
+    """Height (relative to the road) at distance d outward from the paved edge: level verge, a slope down at 1:run,
+    then the ground at -drop."""
+    d = np.asarray(d, float)
+    return np.where(d <= verge, 0.0, np.where(d >= verge + run * drop, -drop, -(d - verge) / run))
+
+
+def tube_profile(x_left, x_right, wall_h=3.9, crown_h=6.4, n=14, rungs=(1.2, 2.4, 3.0)):
+    """Inner outline of one tunnel tube from the foot of the left wall up it, over the arch and down the right wall:
+    (m, 2) points (lateral, height), x_left > x_right (left is positive). `rungs` are extra heights on the walls so
+    baked light has vertices to fall off between."""
+    xc, hw = 0.5 * (x_left + x_right), 0.5 * (x_left - x_right)
+    t = np.linspace(0.0, math.pi, n + 1)
+    arch = np.stack([xc + hw * np.cos(t), wall_h + (crown_h - wall_h) * np.sin(t)], 1)
+    up = [z for z in rungs if 0.0 < z < wall_h]
+    left = np.array([[x_left, 0.0]] + [[x_left, z] for z in up])
+    right = np.array([[x_right, z] for z in up[::-1]] + [[x_right, 0.0]])
+    return np.vstack([left, arch, right])
+
+
+def mound_profile(x_left, x_right, crown, ground_z, spread=24.0, cap=3.5, n=9):
+    """Outline of the hill over a tunnel from its foot on the left over the crest to the right foot: (2n + 2, 2), a
+    rounded shoulder on each side (a quarter of a superellipse)."""
+    top = crown + cap
+    t = np.linspace(0.0, 1.0, n)
+    run = (1.0 - t) ** 2.2                                     # 1 at the foot -> 0 at the crest edge
+    xs = np.concatenate([x_left + spread * run, x_right - spread * run[::-1]])
+    ys = np.concatenate([ground_z + (top - ground_z) * (1.0 - run), ground_z + (top - ground_z) * (1.0 - run[::-1])])
+    return np.stack([xs, ys], 1)
+
+
+def facade(openings, outline, ground_z):
+    """Quads (m, 4, 2) of a portal wall in the (lateral x, height z) plane: the region under `outline` (a mound_profile,
+    ground at ground_z) minus the tube `openings` (tube_profile outlines). Corners run left-bottom, right-bottom,
+    right-top, left-top as seen by traffic approaching the wall, so the normal points back along -T."""
+    outline = np.asarray(outline, float)
+    ox, oz = outline[::-1, 0], outline[::-1, 1]                    # increasing x for np.interp
+    xs = set(np.round(ox, 6))
+    holes = []
+    for o in openings:
+        o = np.asarray(o, float)
+        xs |= set(np.round(o[:, 0], 6))
+        arch = o[1:-1]
+        order = np.argsort(arch[:, 0])
+        holes.append((o[:, 0].min(), o[:, 0].max(), arch[order, 0], arch[order, 1]))
+    xs = np.array(sorted(xs))
+    quads = []
+    for xa, xb in zip(xs[:-1], xs[1:]):
+        if xb - xa < 1e-6:
+            continue
+        mid = 0.5 * (xa + xb)
+        top_a, top_b = np.interp([xa, xb], ox, oz)
+        bot_a = bot_b = ground_z
+        for lo, hi, ax, az in holes:
+            if lo - 1e-6 <= mid <= hi + 1e-6:
+                bot_a, bot_b = np.interp([xa, xb], ax, az)
+        if top_a - bot_a <= 1e-6 and top_b - bot_b <= 1e-6:
+            continue
+        quads.append([[xb, bot_b], [xa, bot_a], [xa, top_a], [xb, top_b]])
+    return np.array(quads)
+
+
+STUDS = {"spacing": 12.0, "size": 0.11, "strength": 2.4}
+OVERPASS = {"clearance": 5.5, "width": 11.0, "deck": 1.0, "overhang": 14.0, "parapet": 1.0, "lamp": 450.0}
+SIGN = {"side": "right", "size": [3.4, 1.8], "height": 2.2, "offset": None}
+MARKERS = {"every": 160.0, "first": 40.0, "side": "right"}
+PYLONS = {"side": "left", "offset": 60.0, "spacing": 200.0, "first": 40.0, "height": 34.0, "light": 40.0}
+MAST = {"offset": -120.0, "height": 95.0, "lights": 4, "light": 60.0}
+
+
+def _opts(defaults, given, what):
+    unknown = set(given) - set(defaults) - {"s", "name"}
+    if unknown:
+        raise ValueError(f"highway {what}: unknown keys {sorted(unknown)} (known: {sorted(set(defaults) | {'s', 'name'})})")
+    return {**defaults, **given}
+
+
+def lamp_exclusion(spec):
+    """Arc-length ranges where no lamp pole may stand (the overpasses' decks)."""
+    out = []
+    for ov in spec.get("overpasses") or []:
+        o = _opts(OVERPASS, ov, "overpasses")
+        out.append((float(ov["s"]) - o["width"] / 2 - 6.0, float(ov["s"]) + o["width"] / 2 + 6.0))
+    return out
+
+
+def studs(hw, cfg, s_all):
+    """Road studs every `spacing` m on each lane line between lanes of one direction (white) and on the median-side edge
+    line of each carriageway (gold)."""
+    c = _opts(STUDS, cfg if isinstance(cfg, dict) else {}, "studs")
+    sec = hw.sec
+    lines_w, lines_g = [], []
+    for cw in sec.carriageways:
+        offs = sorted(ln["offset"] for ln in sec.lanes if ln["dir"] == cw["dir"])
+        lines_w += [0.5 * (a + b) for a, b in zip(offs[:-1], offs[1:])]
+        if sec.divided:
+            lines_g.append(cw["x_in"])
+    s = np.arange(6.0, hw.length - 3.0, float(c["spacing"]))
+    T, Lf, U = hw.path.frame(s)
+    stud = nightgeo_boxes([(c["size"], c["size"] * 0.9, 0.022)], base=True)
+    for lines, key, slot in ((lines_w, "studs_white", "reflect_right"), (lines_g, "studs_gold", "reflect_left")):
+        mesh = Mesh()
+        for x in lines:
+            base = hw.path.point(s) + Lf * x + U * 0.004
+            mesh.add(instance(stud, frame_R(T, Lf, U), base), 0)
+        if mesh.n:
+            hw.obj(mesh, key, [kit.materials.highway.emit(hw.paints, key, slot, float(c["strength"]))], shadow=False)
+
+
+def overpasses(hw, specs):
+    """Road bridges across the highway at arc lengths s: a deck `clearance` m over the road, `width` m along it, reaching
+    `overhang` m past each edge, parapets on both sides, square piers just outside the shoulders. At night a bridge is its
+    lights: gold strips along both fascias' lower edges (the tunnels' strip light) and a warm lamp under the deck over each
+    carriageway (`lamp` W, real: a car passing under is washed with it)."""
+    for i, ov in enumerate(specs):
+        o = _opts(OVERPASS, ov, "overpasses")
+        sec, s = hw.sec, float(ov["s"])
+        y0, y1 = sec.x_min - o["overhang"], sec.x_max + o["overhang"]
+        yc, span = 0.5 * (y0 + y1), y1 - y0
+        z0 = o["clearance"]
+        eye = np.eye(3)
+        boxes = [(o["width"], span, o["deck"]), (0.35, span, o["parapet"]), (0.35, span, o["parapet"])]
+        at = [[0.0, yc, z0 + o["deck"] / 2], [o["width"] / 2 - 0.175, yc, z0 + o["deck"] + o["parapet"] / 2],
+              [-o["width"] / 2 + 0.175, yc, z0 + o["deck"] + o["parapet"] / 2]]
+        for y in (sec.x_min - 2.6, sec.x_max + 2.6):                 # piers: two pairs, outside the shoulders
+            for x in (-o["width"] / 2 + 1.2, o["width"] / 2 - 1.2):
+                boxes.append((1.1, 1.1, z0 + 2.0))
+                at.append([x, y, (z0 - 2.0) / 2])
+        name = ov.get("name", f"overpass{i + 1}")
+        geo = hw.put(place(nightgeo_boxes(boxes), np.broadcast_to(eye, (len(boxes), 3, 3)), at), s)[0]
+        mesh = Mesh()
+        mesh.add(geo, 0, spill=hw.spill(geo.V))
+        hw.obj(mesh, name, [hw.mats["concrete"]])
+        strips = place(nightgeo_boxes([(0.16, span, 0.11)] * 2), np.broadcast_to(eye, (2, 3, 3)),
+                         [[o["width"] / 2 + 0.06, yc, z0 + 0.12], [-o["width"] / 2 - 0.06, yc, z0 + 0.12]])
+        lit = Mesh()
+        lit.add(hw.put(strips, s)[0], 0)
+        hw.obj(lit, f"{name}_strips", [hw.mats["tunnel_light"]], shadow=False)
+        T, Lf, U = hw.path.frame(np.array([s]))
+        base = hw.path.point(np.array([s]))[0]
+        for k, cw in enumerate(sec.carriageways):
+            offs = [ln["offset"] for ln in sec.lanes if ln["dir"] == cw["dir"]]
+            kit.light(f"{hw.name}_{name}_lamp{k}", "POINT", hw.root, tuple(base + Lf[0] * float(np.mean(offs)) + U[0] * (z0 - 0.3)),
+                      energy=float(o["lamp"]), color=hw.col("lamp"), shadow_soft_size=0.5, use_shadow=False)
+
+
+def signs(hw, specs):
+    """Roadside sign boards on two posts, facing the traffic that comes along +T: each registers `<name>_panel` as a card
+    `use.surface` (centre, normal, up, size) for [[text]]."""
+    eye = np.eye(3)
+    for i, sg in enumerate(specs):
+        o = _opts(SIGN, sg, "signs")
+        name = sg.get("name", f"sign{i + 1}")
+        s = float(sg["s"])
+        w, h = (float(v) for v in o["size"])
+        x = float(o["offset"]) if o["offset"] is not None else (
+            hw.sec.x_min - 3.2 - w / 2 if o["side"] == "right" else hw.sec.x_max + 3.2 + w / 2)
+        ground = hw.ground_dz(x)
+        zc = ground + float(o["height"]) + h / 2
+        posts = place(nightgeo_boxes([(0.12, 0.12, zc + h / 2 - ground)] * 2, base=True), np.broadcast_to(eye, (2, 3, 3)),
+                        [[0.05, x - w * 0.32, ground], [0.05, x + w * 0.32, ground]])
+        back = place(nightgeo_boxes([(0.08, w, h)], skip=(1,)), [eye], [[0.0, x, zc]])
+        face = nightgeo_quad(w, h, "YZ", flip=True)
+        face = Geom(face.V + np.array([-0.045, x, zc]), face.Q, None, face.UV)
+        panel = Mesh()
+        panel.add(hw.put(posts, s)[0], 0)
+        panel.add(hw.put(back, s)[0], 0)
+        panel.add(hw.put(face, s)[0], 1)
+        pname = f"{name}_panel"
+        hw.obj(panel, pname, [hw.mats["steel"], hw.sign_material(w, h)], shadow=False)
+        T, Lf, U = hw.path.frame(np.array([s]))
+        Rm = frame_R(T, Lf, U)[0]
+        centre = hw.path.point(np.array([s]))[0] + Rm @ np.array([-0.046, x, zc])
+        hw.surfaces.append({"name": pname, "center": centre.tolist(), "normal": (-Rm[:, 0]).tolist(), "up": Rm[:, 2].tolist(),
+                            "size": [w, h]})
+
+
+def markers(hw, cfg):
+    """Small green mile-marker plates on posts along a shoulder, every `every` m."""
+    c = _opts(MARKERS, cfg if isinstance(cfg, dict) else {}, "markers")
+    s = np.arange(float(c["first"]), hw.length - 5.0, float(c["every"]))
+    s = s[~in_ranges(s, hw.ranges, 8.0)]
+    if not len(s):
+        return
+    x = hw.sec.x_min - 1.9 if c["side"] == "right" else hw.sec.x_max + 1.9
+    ground = hw.ground_dz(x)
+    T, Lf, U = hw.path.frame(s)
+    post = nightgeo_boxes([(0.06, 0.06, 1.25)], base=True)
+    plate = place(nightgeo_boxes([(0.03, 0.26, 0.52)]), [np.eye(3)], [[-0.04, 0.0, 1.0 + 0.26]])
+    base = hw.path.point(s) + Lf * x + U * ground
+    steel, green = Mesh(), Mesh()
+    steel.add(instance(post, frame_R(T, Lf, U), base), 0)
+    green.add(instance(plate, frame_R(T, Lf, U), base), 0)
+    hw.obj(steel, "marker_posts", [hw.mats["steel"]], shadow=False)
+    hw.obj(green, "markers", [hw.sign_material(0.26, 0.52)], shadow=False)
+
+
+def _blinking(hw, key, strength, phase=0.0):
+    """A red obstruction light: on 0.4 s of every 1.5 s, by a driver on the frame."""
+    return kit.materials.highway.blinking(f"{hw.name}_{key}", strength, phase)
+
+
+def _lattice(width_base, width_top, height, legs=4, bays=7, bar=0.12):
+    """A tapering lattice tower (legs, horizontal rings and zig-zag braces on every face) as bar end points."""
+    ang = [2 * math.pi * k / legs + (math.pi / 4 if legs == 4 else math.pi / 2) for k in range(legs)]
+    zs = np.linspace(0.0, height, bays + 1)
+    rad = lambda z: (width_base + (width_top - width_base) * z / height) / (2 * math.cos(math.pi / legs))
+    pt = lambda k, z: (rad(z) * math.cos(ang[k % legs]), rad(z) * math.sin(ang[k % legs]), z)
+    p0, p1 = [], []
+    for k in range(legs):
+        for b in range(bays):
+            p0.append(pt(k, zs[b]))
+            p1.append(pt(k, zs[b + 1]))                                # legs
+            p0.append(pt(k, zs[b + 1]))
+            p1.append(pt(k + 1, zs[b + 1]))                            # rings
+            p0.append(pt(k, zs[b] if b % 2 == 0 else zs[b + 1]))
+            p1.append(pt(k + 1, zs[b + 1] if b % 2 == 0 else zs[b]))   # braces
+    return bars(p0, p1, bar, bar)
+
+
+def pylons(hw, cfg):
+    """A power line along the road at lateral `offset` (m, positive to the left): lattice towers every `spacing` m with two
+    cross arms, three sagging cables, and a blinking red light on each top."""
+    c = _opts(PYLONS, cfg if isinstance(cfg, dict) else {}, "pylons")
+    off = float(c["offset"]) * (1.0 if c["side"] == "left" else -1.0)
+    s = np.arange(float(c["first"]), hw.length, float(c["spacing"]))
+    if len(s) < 2:
+        return
+    H = float(c["height"])
+    tower = _lattice(5.0, 1.0, H, legs=4, bays=8, bar=0.14)
+    arms = bars([(0.0, -7.0, 0.80 * H), (0.0, -5.0, 0.93 * H)], [(0.0, 7.0, 0.80 * H), (0.0, 5.0, 0.93 * H)], 0.35, 0.5)
+    steel, cable, red = Mesh(), Mesh(), Mesh()
+    T, Lf, U = hw.path.frame(s)
+    base = hw.path.point(s) + Lf * off + U * (hw.ground_dz(off) - 0.5)
+    R = frame_R(T, Lf, U)
+    steel.add(instance(tower, R, base), 0)
+    steel.add(instance(arms, R, base), 0)
+    red.add(instance(nightgeo_boxes([(0.5, 0.5, 0.5)]), R, base + U * (H + 0.4)), 0)
+    tips = [(-7.0, 0.80 * H), (7.0, 0.80 * H), (0.0, 0.93 * H + 2.5)]
+    for k in range(len(s) - 1):                                      # catenaries between neighbouring towers
+        for y, z in tips:
+            a = base[k] + R[k] @ np.array([0.0, y, z])
+            b = base[k + 1] + R[k + 1] @ np.array([0.0, y, z])
+            u = np.linspace(0.0, 1.0, 13)
+            pts = a[None] * (1 - u)[:, None] + b[None] * u[:, None]
+            pts[:, 2] -= 0.035 * np.linalg.norm(b - a) * 4 * u * (1 - u)
+            cable.add(bars(pts[:-1], pts[1:], 0.05, 0.05), 0)
+    hw.obj(steel, "pylons", [hw.mats["steel"]], shadow=False)
+    hw.obj(cable, "pylon_cables", [hw.mats["steel"]], shadow=False)
+    hw.obj(red, "pylon_lights", [_blinking(hw, "pylon_red", float(c["light"]))], shadow=False)
+
+
+def masts(hw, specs):
+    """Radio masts at (s, offset): a slim triangular lattice `height` m tall with `lights` red lights up it, blinking."""
+    for i, mt in enumerate(specs):
+        o = _opts(MAST, mt, "masts")
+        H = float(o["height"])
+        g = _lattice(2.2, 0.9, H, legs=3, bays=max(6, int(H / 6)), bar=0.12)
+        steel, red = Mesh(), Mesh()
+        x = float(o["offset"])
+        steel.add(hw.put(g, float(mt["s"]), lat=x, dz=hw.ground_dz(x) - 0.5)[0], 0)
+        n = max(1, int(o["lights"]))
+        lamp = place(nightgeo_boxes([(0.6, 0.6, 0.6)] * n), np.broadcast_to(np.eye(3), (n, 3, 3)),
+                       [[0.0, 0.0, H * (k + 1) / n + 0.3] for k in range(n)])
+        red.add(hw.put(lamp, float(mt["s"]), lat=x, dz=hw.ground_dz(x) - 0.5)[0], 0)
+        name = mt.get("name", f"mast{i + 1}")
+        hw.obj(steel, name, [hw.mats["steel"]], shadow=False)
+        hw.obj(red, f"{name}_lights", [_blinking(hw, f"{name}_red", float(o["light"]), phase=0.37 * (i + 1))], shadow=False)
+
+
+DEFAULTS = {
+    "seed": 0, "length": 2000.0, "turn_deg": 12.0, "leg": 250.0, "z": 0.0, "points": None,
+    "lanes": 2, "oncoming": None, "lane_width": 3.6, "shoulder": 2.5, "inner_shoulder": 0.9, "divided": True,
+    "median": 3.0, "drive": "right", "dash": [3.0, 12.0],
+    "drop": 0.6, "guardrails": True, "barrier": True, "ds": 3.0,
+    "lamps": {}, "lights": {}, "gantries": [], "billboards": [], "tunnels": [], "tunnel": {}, "wet": 0.7,
+    "haze": {}, "slots": {}, "floor": 0.32, "trees": {}, "gloss": 1.3,
+    "studs": False, "overpasses": [], "signs": [], "markers": False, "pylons": False, "masts": [],
+}
+LAMP = {"spacing": 40.0, "first": 20.0, "height": 9.0, "arm": 3.2, "layout": "auto", "power": 5000.0,
+        "strength": 1500.0, "halo": 4.0, "halo_strength": 2.0, "haze": 10.0, "haze_strength": 0.035,
+        "core": 0.42, "core_strength": 40.0, "soft": 1.1, "soft_strength": 7.0}
+LIGHTS = {"every": 4, "range": None, "max": 16, "power": None, "reach": 90.0, "shadow": False, "specular": 0.5}
+TUNNEL = {"wall": 3.9, "crown": 6.4, "strip_z": 3.3, "strength": 1.4, "power": 55.0, "floor": 0.25, "ceiling": False, "hill": 0.9,
+          "lights": 0.0}
+HAZE = {"distance": 450.0, "cap": 1.0}
+TREES = {"density": 9.0, "seed": 1, "near": 11.0, "far": 70.0, "height": [6.0, 14.0], "pine": 0.6}
+SLOTS = {"asphalt": "hl_low", "asphalt_hi": "overlay", "paint": "text", "yellow": "gold", "steel": "muted",
+         "concrete": "hl_med", "ground": "base", "sign": "pine", "sign_edge": "foam", "lamp": "gold",
+         "reflect_right": "text", "reflect_left": "gold", "tunnel": "hl_med", "billboard": "surface",
+         "billboard_edge": "iris", "portal_ring": "gold", "spill": "gold:text:0.3", "tree": "base:pine:0.16",
+         "trunk": "hl_low"}
+
+
+def _merge(base, over):
+    out = dict(base)
+    if isinstance(over, dict):
+        out.update(over)
+    return out
+
+
+def Highway(name, root, spec, palette):
+    self = record()
+
+    def col(key, k=1.0):
+        return rgb(self.pal, self.slots[key], k)
+
+    def haze_rgb():
+        return rgb(self.pal, haze_hex(self.pal))
+
+    def tunnel_haze_rgb():
+        return rgb(self.pal, kit.mix_hex(self.pal["hl_low"], self.pal["gold"], 0.2))
+
+    def spill(pts, normals=None):
+        """RGB baked lamp light at points (n, 3) from every virtual source, as an (n, 3) array."""
+        pts = np.asarray(pts, float).reshape(-1, 3)
+        e = np.zeros(len(pts))
+        for pos, aim, power, cos_half, blend, reach in self.sources:
+            if len(pos):
+                e += spot_light(pts, normals, pos, aim, power, cos_half, blend, reach)
+        e = np.minimum(e, 4.0)
+        return e[:, None] * np.array(self.col("spill"))[None, :]
+
+    def obj(mesh, key, mats, **kw):
+        o = kit.to_object(mesh.arrays(), f"{self.name}_{key}", self.root, mats, **kw)
+        self.objects.append(o)
+        return o
+
+    def build_materials():
+        lamp = self.lamp
+        self.paints = {"name": self.name, "colours": {k: self.col(k) for k in self.slots}, "haze_rgb": self.haze_rgb(),
+                       "tunnel_rgb": self.tunnel_haze_rgb(), "haze_distance": float(self.haze["distance"]), "haze_cap": float(self.haze["cap"]),
+                       "floor": self.floor, "gloss": float(self.c["gloss"]), "wet": float(self.c["wet"]),
+                       "lamp": [float(lamp[k]) for k in ("strength", "halo_strength", "haze_strength", "core_strength", "soft_strength")],
+                       "tunnel_light": float(self.tun["strength"]), "tunnel_floor": float(self.tun["floor"])}
+        self.mats = kit.materials.highway.materials(self.paints)
+
+    def build():
+        self.build_materials()
+        self.collect_lamps()
+        self.collect_tunnel_sources()
+        s = self.stations()
+        self.road_ribbon(s)
+        self.roadside(s)
+        if self.c["guardrails"] or self.c["barrier"]:
+            self.rails(s)
+        if self.lamp_on:
+            self.lamp_objects()
+            self.real_lights()
+        for i, g in enumerate(self.c["gantries"]):
+            if not self.in_tunnel(g["s"]):
+                self.gantry(i, g)
+        for i, b in enumerate(self.c["billboards"]):
+            if not self.in_tunnel(b["s"]):
+                self.billboard(i, b)
+        if self.c["studs"]:
+            studs(self, self.c["studs"], s)
+        if self.c["overpasses"]:
+            overpasses(self, self.c["overpasses"])
+        if self.c["signs"]:
+            signs(self, self.c["signs"])
+        if self.c["markers"]:
+            markers(self, self.c["markers"])
+        if self.c["pylons"]:
+            pylons(self, self.c["pylons"])
+        if self.c["masts"]:
+            masts(self, self.c["masts"])
+        for i, t in enumerate(self.tunnels):
+            self.tunnel(i, t)
+        if self.tree_cfg:
+            self.trees()
+        return self.card()
+
+    def in_tunnel(s, margin=12.0):
+        return any(a - margin <= float(s) <= b + margin for a, b in self.ranges)
+
+    def stations():
+        extra = []
+        for pat in self.sec.dashed():
+            on, period, phase = pat
+            st, en = dash_edges(0.0, self.length, on, period, phase)
+            extra += list(st) + list(en)
+        for t in self.tunnels:
+            extra += [t["from"] - 0.06, t["from"], t["to"], t["to"] + 0.06]
+        for g in self.c["gantries"]:
+            extra.append(float(g["s"]))
+        return nightgeo_stations(self.length, float(self.c["ds"]), extra)
+
+    def collect_lamps():
+        self.arms = None
+        if not self.lamp_on:
+            return
+        L = self.lamp
+        lay = lamp_layout(self.sec, self.length, L["layout"], L["spacing"], L["first"], self.ranges)
+        clear = lamp_exclusion(self.c)                 # no pole and no arm through an overpass deck
+        if clear and len(lay["s"]):
+            keep = {"": ~in_ranges(np.asarray(lay["s"]), clear, 0.0)}
+            if "pole_s" in lay:
+                keep["pole_"] = ~in_ranges(np.asarray(lay["pole_s"]), clear, 0.0)
+            for k, v in list(lay.items()):
+                m = keep["pole_"] if k.startswith("pole_") and "pole_" in keep else keep[""]
+                if hasattr(v, "__len__") and len(v) == len(m):
+                    lay[k] = np.asarray(v)[m]
+        self.layout = lay
+        n = len(lay["s"])
+        if not n:
+            self.arms = None
+            return
+        sign, x, s = lay["sign"], lay["x"], lay["s"]
+        T, Lf, U = self.path.frame(s)
+        head_x = x + sign * L["arm"]
+        base = self.path.point(s) + Lf * x[:, None]
+        head = self.path.point(s) + Lf * head_x[:, None] + U * (L["height"] + 0.08)
+        win = self.lights["range"]
+        mask = real_light_mask(s, int(self.lights["every"]), win, int(self.lights["max"]))
+        self.arms = {"s": s, "x": x, "sign": sign, "T": T, "L": Lf, "U": U, "head": head, "base": base,
+                     "real": mask}
+        virtual = head[~mask]
+        if len(virtual):
+            self.sources.append((virtual, np.array([0.0, 0.0, -1.0]), L["power"], math.cos(math.radians(63)), 0.7, 34.0))
+
+    def lamp_objects():
+        a = self.arms
+        if a is None:
+            return
+        L = self.lamp
+        H, A = L["height"], L["arm"]
+        lay = self.layout
+        ps = lay["pole_s"]
+        # poles (one per pole position)
+        Tp, Lp, Up = self.path.frame(ps)
+        Pp = self.path.point(ps) + Lp * lay["pole_x"][:, None]
+        Rp = frame_R(Tp, Lp, Up)
+        metal = Mesh()
+        pole = cylinder(0.17, 0.09, H + 0.1, 8)
+        plate = cylinder(0.27, 0.27, 0.18, 8)
+        metal.add(instance(pole, Rp, Pp), 0, smooth=True)
+        metal.add(instance(plate, Rp, Pp), 0, smooth=False)
+        # arms: bars + luminaire, built pointing along local +Y
+        def bar(p0, p1, w=0.11, h=0.11):
+            return bars([p0], [p1], w, h)
+        arm_geo = [bar((0, 0, H - 0.25), (0, 0.30 * A, H + 0.30)), bar((0, 0.30 * A, H + 0.30), (0, 0.72 * A, H + 0.38)),
+                   bar((0, 0.72 * A, H + 0.38), (0, A, H + 0.22))]
+        head_box = place(nightgeo_boxes([(0.44, 1.05, 0.16)]), [np.eye(3)], [[0.0, A, H + 0.12]])
+        Ra = frame_R(a["T"], a["L"], a["U"]) @ rot_z(np.where(a["sign"] > 0, 0.0, math.pi))
+        for g in arm_geo + [head_box]:
+            metal.add(instance(g, Ra, a["base"]), 0, smooth=False)
+        self.obj(metal, "lamps", [self.mats["steel"]])
+        lens = nightgeo_quad(0.32, 0.88, "XY")                                     # normal +Z: turn it to face down
+        lens = Geom(lens.V + np.array([0.0, A, H + 0.03]), lens.Q[:, ::-1], None, lens.UV)
+        lm = Mesh()
+        lm.add(instance(lens, Ra, a["base"]), 0)
+        self.obj(lm, "lamp_lens", [self.mats["lens"]], shadow=False)
+        centres = a["head"] - np.array([0.0, 0.0, 0.3])
+        for key, radius, nu, nv, mat in (("lamp_haze", L["haze"], 10, 6, "haze"), ("lamp_halo", L["halo"], 12, 8, "halo"),
+                                         ("lamp_soft", L["soft"], 10, 6, "soft"), ("lamp_core", L["core"], 10, 6, "core")):
+            if radius > 0:
+                hm = Mesh()
+                hm.add(instance(sphere(radius, nu, nv), None, centres), 0, smooth=True)
+                self.obj(hm, key, [self.mats[mat]], shadow=False, glossy=(key in ("lamp_core", "lamp_soft")))
+
+    def real_lights():
+        a = self.arms
+        if a is None or not a["real"].any():
+            return
+        for k in np.flatnonzero(a["real"]):
+            lt = kit.make_light(f"{self.name}_lamp{k:03d}", self.root, "SPOT", tuple(a["head"][k] - [0, 0, 0.05]),
+                              float(self.lights["power"] or self.lamp["power"]), self.col("spill"), (0.0, 0.0, -1.0), radius=0.22,
+                              shadow=bool(self.lights["shadow"]), reach=float(self.lights["reach"]), spot_deg=126.0,
+                              blend=0.7, specular=float(self.lights["specular"]))
+            self.lights_out.append(lt.name)
+
+    def road_ribbon(s):
+        P = self.path.point(s)
+        T, Lf, U = self.path.frame(s)
+        s_mid = 0.5 * (s[:-1] + s[1:])
+        mesh = Mesh()
+        order = ["asphalt", "shoulder", "median", "white", "yellow"]
+        for b in self.sec.bands:
+            xs = np.array([b["x0"], b["x1"]])
+            V = P[:, None, :] + Lf[:, None, :] * xs[None, :, None]
+            uv = np.stack([np.broadcast_to(xs - b["uc"], (len(s), 2)), np.broadcast_to(s[:, None], (len(s), 2))], -1)
+            mat = band_material(b, s_mid)[:, None]
+            nrm = np.broadcast_to(U[:, None, :], V.shape).reshape(-1, 3)
+            sp = self.spill(V.reshape(-1, 3), nrm).reshape(len(s), 2, 3)
+            mesh.add_grid(V, mat=mat, uv=uv, smooth=True, spill=sp,
+                          tun=np.broadcast_to(in_ranges(s, self.ranges).astype(float)[:, None], (len(s), 2)))
+        self.obj(mesh, "road", [self.mats[k] for k in order])
+        self.s_stations = s
+        self.frames = (P, T, Lf, U)
+
+    def roadside(s):
+        P, T, Lf, U = self.frames
+        c = self.c
+        drop = float(c["drop"])
+        d = edge_offsets(drop)
+        mesh = Mesh()
+        far = d > d[2] + 1e-9
+        for side, x_edge in ((+1.0, self.sec.x_max), (-1.0, self.sec.x_min)):
+            x = x_edge + side * d
+            dz = roadgeo_ground_dz(d, drop)
+            # far lines settle onto the flat ground plane whatever the road does
+            blend = smoothstep(d[2], d[-1], d)
+            z_rel = dz[None, :] * np.ones((len(s), 1))
+            V = P[:, None, :] + Lf[:, None, :] * x[None, :, None] + U[:, None, :] * z_rel[:, :, None]
+            V[:, :, 2] = V[:, :, 2] * (1 - blend)[None, :] + self.ground_z * blend[None, :]
+            nrm = np.zeros_like(V)
+            nrm[..., 2] = 1.0
+            sp = self.spill(V.reshape(-1, 3), nrm.reshape(-1, 3)).reshape(len(s), len(d), 3)
+            uv = np.stack([np.broadcast_to(d[None, :], (len(s), len(d))), np.broadcast_to(s[:, None], (len(s), len(d)))], -1)
+            mesh.add_grid(V, uv=uv, flip=(side > 0), smooth=True, spill=sp,
+                          tun=np.broadcast_to(in_ranges(s, self.ranges).astype(float)[:, None], (len(s), len(d))))
+        self.obj(mesh, "roadside", [self.mats["ground"]])
+        # the flat ground out to the horizon (haze takes over long before)
+        ctr = self.points[:, :2].mean(0)
+        ext = 12000.0
+        gm = Mesh()
+        gq = np.array([[ctr[0] - ext, ctr[1] - ext, self.ground_z - 0.25], [ctr[0] + ext, ctr[1] - ext, self.ground_z - 0.25],
+                       [ctr[0] + ext, ctr[1] + ext, self.ground_z - 0.25], [ctr[0] - ext, ctr[1] + ext, self.ground_z - 0.25]])
+        gm.add(Geom(gq, [[0, 1, 2, 3]], None, np.zeros((4, 2))), 0)
+        self.obj(gm, "ground", [self.mats["ground"]])
+
+    def rails(s):
+        """Guardrails along both outer edges (W-beam ring, posts, white reflectors) and the concrete median barrier
+        (gold reflectors); none inside tunnels."""
+        P, T, Lf, U = self.frames
+        steel, conc, white, gold = Mesh(), Mesh(), Mesh(), Mesh()
+        post_s = np.arange(2.0, self.length - 1.0, 4.0)
+        post_s = post_s[~in_ranges(post_s, self.ranges, 6.0)]
+        keep = np.flatnonzero(~in_ranges(0.5 * (s[:-1] + s[1:]), self.ranges, 4.0))
+        if self.c["guardrails"]:
+            prof = np.array([[0.045, 0.53], [0.075, 0.68], [0.045, 0.83], [-0.045, 0.83], [-0.045, 0.53]])
+            for side, x_edge in ((+1.0, self.sec.x_max), (-1.0, self.sec.x_min)):
+                x = x_edge + side * 0.65
+                lat = x - side * prof[:, 0]                                    # the front faces the road
+                ring = P[:, None, :] + Lf[:, None, :] * lat[None, :, None] + U[:, None, :] * prof[None, :, 1:2]
+                ring = np.concatenate([ring, ring[:, :1]], axis=1)
+                for run in _runs(keep):
+                    sub = ring[run[0]:run[-1] + 2]
+                    sp = self.spill(sub.reshape(-1, 3)).reshape(len(sub), sub.shape[1], 3)
+                    steel.add_grid(sub, flip=(side < 0), smooth=False, spill=sp)
+                Tp, Lp, Up = self.path.frame(post_s)
+                base = self.path.point(post_s) + Lp * (x + side * 0.16) - Up * 0.2
+                steel.add(instance(nightgeo_boxes([(0.10, 0.14, 1.15)], base=True), frame_R(Tp, Lp, Up), base), 0)
+                self._reflectors(white, post_s[::2], x - side * (prof[1, 0] + 0.03), side, 0.68)
+        if self.c["barrier"] and self.sec.divided:
+            prof = np.array([[0.30, 0.0], [0.30, 0.10], [0.12, 0.45], [0.10, 0.85], [-0.10, 0.85], [-0.12, 0.45],
+                             [-0.30, 0.10], [-0.30, 0.0]])
+            ring = P[:, None, :] + Lf[:, None, :] * prof[None, :, 0:1] + U[:, None, :] * prof[None, :, 1:2]
+            for run in _runs(keep):
+                sub = ring[run[0]:run[-1] + 2]
+                sp = self.spill(sub.reshape(-1, 3)).reshape(len(sub), sub.shape[1], 3)
+                conc.add_grid(sub, flip=True, smooth=False, spill=sp)
+            rs = np.arange(4.0, self.length - 1.0, 8.0)
+            rs = rs[~in_ranges(rs, self.ranges, 6.0)]
+            self._reflectors(gold, rs, 0.14, -1.0, 0.62)
+            self._reflectors(gold, rs, -0.14, +1.0, 0.62)
+        for mesh, key, mat in ((steel, "rails", "steel"), (conc, "barrier", "concrete"), (white, "reflectors", "reflect_r"),
+                               (gold, "reflectors_gold", "reflect_l")):
+            if mesh.n:
+                self.obj(mesh, key, [self.mats[mat]], shadow=False)
+
+    def _reflectors(mesh, rs, x, side, z):
+        """Small reflector plates at lateral x, height z, facing the road (side +1: road on its -L side)."""
+        Tr, Lr, Ur = self.path.frame(rs)
+        rp = self.path.point(rs) + Lr * x + Ur * z
+        quad = nightgeo_quad(0.16, 0.07, "YZ")
+        Rq = frame_R(Tr, Lr, Ur) @ rot_z(-math.pi / 2 if side > 0 else math.pi / 2)
+        mesh.add(instance(quad, Rq, rp), 0)
+
+    def put(g, s, lat=0.0, yaw=0.0, dz=0.0):
+        """A Geom built in the road frame at arc length s (local +X along the road, +Y left, +Z up), into the root frame."""
+        T, Lf, U = self.path.frame(np.array([float(s)]))
+        Rm = frame_R(T, Lf, U) @ rot_z(yaw)
+        base = self.path.point(np.array([float(s)])) + Lf * lat + U * dz
+        return instance(g, Rm, base), Rm[0], base[0]
+
+    def ground_dz(x):
+        """Height of the verge / slope at lateral x relative to the road surface."""
+        d = np.where(x > 0, x - self.sec.x_max, self.sec.x_min - x)
+        return float(roadgeo_ground_dz(np.maximum(d, 0.0), float(self.c["drop"])))
+
+    def sign_material(w, h):
+        """Pine board with a foam border, lit from above by its own lamps (emission only: no light, no shadow acne)."""
+        key = f"sign_{w:.2f}x{h:.2f}"
+        if key in self.mats:
+            return self.mats[key]
+        m = kit.materials.highway.sign(self.paints, w, h)
+        self.mats[key] = m
+        return m
+
+    def billboard_material(w, h):
+        """A blank, dim billboard face for type or pictures to go on: a soft light wash falling from the lamps on top."""
+        key = f"billboard_{w:.2f}x{h:.2f}"
+        if key in self.mats:
+            return self.mats[key]
+        m = kit.materials.highway.billboard(self.paints, w, h)
+        self.mats[key] = m
+        return m
+
+    def gantry(i, g):
+        """An overhead sign gantry: two posts, a lattice truss, sign panels facing the traffic that comes along +T."""
+        sec = self.sec
+        gname = g.get("name", f"gantry{i + 1}")
+        s = float(g["s"])
+        n = int(g.get("panels", 2))
+        pw, ph = (float(v) for v in g.get("panel", (4.2, 2.4)))
+        clear = float(g.get("clearance", 5.6))
+        fwd = next((c for c in sec.carriageways if c["dir"] == 1), None)
+        span = g.get("span", "forward" if sec.divided else "full")
+        if span == "forward" and fwd is not None and sec.divided:
+            xs = sorted([fwd["x_out"] + fwd["side"] * 1.6, fwd["x_in"] - fwd["side"] * 0.25])
+        else:
+            xs = [sec.x_min - 1.6, sec.x_max + 1.6]
+        x_lo, x_hi = xs
+        ztop = clear + ph
+        zb, zt = ztop + 0.30, ztop + 1.05
+        steel = Mesh()
+        eye = np.eye(3)
+        post_h = zt + 0.5
+        posts = place(nightgeo_boxes([(0.55, 0.55, post_h + 0.6)] * 2, base=True), np.broadcast_to(eye, (2, 3, 3)),
+                        [[0.0, x_lo, -0.6], [0.0, x_hi, -0.6]])
+        steel.add(self.put(posts, s)[0], 0)
+        nb_ = max(2, int(round((x_hi - x_lo) / 1.9)))
+        xk = np.linspace(x_lo, x_hi, nb_ + 1)
+        p0 = [(0.0, x_lo, zb), (0.0, x_lo, zt)] + [(0.0, x, zb) for x in xk[1:-1]]
+        p1 = [(0.0, x_hi, zb), (0.0, x_hi, zt)] + [(0.0, x, zt) for x in xk[1:-1]]
+        for k in range(nb_):
+            p0.append((0.0, xk[k], zb if k % 2 == 0 else zt))
+            p1.append((0.0, xk[k + 1], zt if k % 2 == 0 else zb))
+        steel.add(self.put(bars(p0, p1, 0.15, 0.15), s)[0], 0)
+        spacing = (x_hi - x_lo) / n
+        pw = min(pw, spacing * 0.92)
+        sign_mat = self.sign_material(pw, ph)
+        lamps = Mesh()
+        for j in range(n):
+            xc = x_lo + (j + 0.5) * spacing
+            zc = clear + ph / 2
+            back = place(nightgeo_boxes([(0.10, pw, ph)], skip=(1,)), [eye], [[-0.32, xc, zc]])
+            hang = bars([(-0.05, xc - pw * 0.33, zb), (-0.05, xc + pw * 0.33, zb)],
+                          [(-0.30, xc - pw * 0.33, ztop - 0.02), (-0.30, xc + pw * 0.33, ztop - 0.02)], 0.08, 0.08)
+            face = nightgeo_quad(pw, ph, "YZ", flip=True)
+            face = Geom(face.V + np.array([-0.37, xc, zc]), face.Q, None, face.UV)
+            panel = Mesh()
+            panel.add(self.put(back, s)[0], 0)
+            panel.add(self.put(hang, s)[0], 0)
+            panel.add(self.put(face, s)[0], 1)
+            pname = f"{gname}_panel{j + 1}"
+            self.obj(panel, pname, [self.mats["steel"], sign_mat], shadow=False)
+            # panel lights: small heads on short arms above the panel
+            for dx in (-0.3, 0.3):
+                head = place(nightgeo_boxes([(0.32, 0.30, 0.10)]), [eye], [[-0.62, xc + dx * pw, ztop + 0.36]])
+                lamps.add(self.put(head, s)[0], 0)
+            T_, Lf_, U_ = self.path.frame(np.array([s]))
+            Rm = frame_R(T_, Lf_, U_)[0]
+            base = self.path.point(np.array([s]))[0]
+            centre = base + Rm @ np.array([-0.374, xc, zc])
+            self.surfaces.append({"name": pname, "center": centre.tolist(), "normal": (-Rm[:, 0]).tolist(),
+                                  "up": Rm[:, 2].tolist(), "size": [pw, ph]})
+        self.obj(steel, f"{gname}", [self.mats["steel"]])
+        self.obj(lamps, f"{gname}_lamps", [self.mats["lamp_small"]], shadow=False)
+
+    def billboard(i, b):
+        """A roadside billboard on two posts, turned toward the traffic, with a lit face and lamps on top."""
+        sec = self.sec
+        bname = b.get("name", f"billboard{i + 1}")
+        s = float(b["s"])
+        side = -1.0 if b.get("side", "right") == "right" else 1.0
+        W, H = (float(v) for v in b.get("size", (12.0, 5.0)))
+        hgt = float(b.get("height", 6.0))
+        off = float(b.get("offset", sec.half() + 11.0))
+        ang = math.radians(float(b.get("angle", 12.0)))
+        yaw = -ang if side < 0 else ang
+        xc = side * off
+        dz = self.ground_dz(xc) - 0.3
+        eye = np.eye(3)
+        steel, lamps, neon = Mesh(), Mesh(), Mesh()
+        zc = hgt + H / 2
+        # posts, frame, catwalk (local frame of the board: x toward the back, y across, z up; the face looks along -x)
+        for sy in (-1.0, 1.0):
+            post = cylinder(0.24, 0.24, hgt + H * 0.8 + 0.3, 10)
+            steel.add(self.put(Geom(post.V + np.array([0.75, sy * (W / 2 - 1.8), 0.0]), post.Q, post.T, post.UV),
+                               s, xc, yaw, dz)[0], 0, smooth=True)
+        fr = bars([(0.1, -W / 2, hgt), (0.1, -W / 2, hgt + H), (0.1, -W / 2, hgt), (0.1, W / 2, hgt)] +
+                    [(0.35, -W / 2 + 0.5, hgt - 0.15), (0.35, -W / 2 + 0.5, hgt + H + 0.15)],
+                    [(0.1, W / 2, hgt), (0.1, W / 2, hgt + H), (0.1, -W / 2, hgt + H), (0.1, W / 2, hgt + H),
+                     (0.35, W / 2 - 0.5, hgt - 0.15), (0.35, W / 2 - 0.5, hgt + H + 0.15)], 0.30, 0.30)
+        steel.add(self.put(fr, s, xc, yaw, dz)[0], 0)
+        back = place(nightgeo_boxes([(0.22, W, H)], skip=(1,)), [eye], [[0.0, 0.0, zc]])
+        steel.add(self.put(back, s, xc, yaw, dz)[0], 0)
+        arms = []
+        lamp_pos = []
+        n_lamps = max(3, int(round(W / 1.6)))
+        for k in range(n_lamps):
+            y = -W / 2 + (k + 0.5) * W / n_lamps
+            arms.append(((0.0, y, hgt + H + 0.1), (-1.7, y, hgt + H + 0.55)))
+            lamp_pos.append((-1.7, y, hgt + H + 0.5))
+        steel.add(self.put(bars([a for a, _ in arms], [b_ for _, b_ in arms], 0.09, 0.09), s, xc, yaw, dz)[0], 0)
+        for lp in lamp_pos:
+            head = place(nightgeo_boxes([(0.55, 0.38, 0.12)]), [eye], [[lp[0], lp[1], lp[2]]])
+            lamps.add(self.put(head, s, xc, yaw, dz)[0], 0)
+        # neon edge
+        e = 0.05
+        ring_p0 = [(-0.17, -W / 2 - e, hgt - e), (-0.17, W / 2 + e, hgt - e), (-0.17, W / 2 + e, hgt + H + e),
+                   (-0.17, -W / 2 - e, hgt + H + e)]
+        ring_p1 = [ring_p0[1], ring_p0[2], ring_p0[3], ring_p0[0]]
+        neon.add(self.put(bars(ring_p0, ring_p1, 0.10, 0.10), s, xc, yaw, dz)[0], 0)
+        # face: a grid so the lamp light can fall off down the board
+        nx, nz = 24, 10
+        yy, zz = np.linspace(-W / 2, W / 2, nx + 1), np.linspace(hgt, hgt + H, nz + 1)
+        grid = np.stack([np.full((nx + 1, nz + 1), -0.11), np.broadcast_to(yy[:, None], (nx + 1, nz + 1)),
+                         np.broadcast_to(zz[None, :], (nx + 1, nz + 1))], -1)
+        uv = np.stack([np.broadcast_to((yy - yy[0])[:, None], (nx + 1, nz + 1)),
+                       np.broadcast_to((zz - zz[0])[None, :], (nx + 1, nz + 1))], -1)
+        Tl, Ll, Ul = self.path.frame(np.array([s]))
+        Rm = (frame_R(Tl, Ll, Ul) @ rot_z(yaw))[0]
+        base = self.path.point(np.array([s]))[0] + Ll[0] * xc + Ul[0] * dz
+        Vw = base + np.einsum("ij,abj->abi", Rm, grid)
+        lp_w = base + np.einsum("ij,nj->ni", Rm, np.array(lamp_pos))
+        face_n = -Rm[:, 0]
+        aim = Rm @ np.array([0.45, 0.0, -0.9])
+        aim = aim / np.linalg.norm(aim)
+        e_f = spot_light(Vw.reshape(-1, 3), np.broadcast_to(face_n, (Vw.shape[0] * Vw.shape[1], 3)), lp_w, aim,
+                           1500.0, math.cos(math.radians(80)), 0.9).reshape(nx + 1, nz + 1)
+        spill_col = e_f[..., None] * np.array(self.col("lamp"))[None, None, :]
+        face = Mesh()
+        face.add_grid(Vw, mat=0, uv=uv, flip=True, smooth=False, spill=spill_col)
+        bb_mat = self.billboard_material(W, H)
+        self.obj(face, f"{bname}_panel", [bb_mat], shadow=False)
+        self.obj(steel, bname, [self.mats["steel"]])
+        self.obj(lamps, f"{bname}_lamps", [self.mats["lamp_small"]], shadow=False)
+        self.obj(neon, f"{bname}_edge", [self.mats["neon"]], shadow=False)
+        centre = base + Rm @ np.array([-0.114, 0.0, zc])
+        self.surfaces.append({"name": f"{bname}_panel", "center": centre.tolist(), "normal": face_n.tolist(),
+                              "up": Rm[:, 2].tolist(), "size": [W, H]})
+
+    def tube_specs():
+        """(x_left, x_right) of every tunnel tube: one per carriageway on divided roads, else one for the whole road."""
+        sec, walk = self.sec, 0.8
+        if sec.divided:
+            out = []
+            for cw in sec.carriageways:
+                a, b = cw["x_in"], cw["x_out"] + cw["side"] * walk
+                out.append((max(a, b), min(a, b)))
+            return out
+        return [(sec.x_max + walk, sec.x_min - walk)]
+
+    def collect_tunnel_sources():
+        self.tubes = self.tube_specs()
+        tun = self.tun
+        for t in self.tunnels:
+            ss = np.arange(t["from"] + 1.5, t["to"], 3.0)
+            if not len(ss):
+                continue
+            T, Lf, U = self.path.frame(ss)
+            Pt = self.path.point(ss)
+            pos, aim = [], []
+            for xl, xr in self.tubes:
+                for xw, inward in ((xl, -1.0), (xr, +1.0)):
+                    pos.append(Pt + Lf * (xw + inward * 0.12) + U * tun["strip_z"])
+                    aim.append(Lf * inward)
+            # a strip lights its own wall, the ceiling, the floor and the wall across: a lamp radiating every way
+            self.sources.append((np.vstack(pos), np.vstack(aim), tun["power"], -1.0, 0.0, 30.0))
+
+    def tunnel(i, t):
+        """One tunnel: tube walls with gold light strips, a hill over it, portal walls with a gold ring."""
+        s0, s1 = t["from"], t["to"]
+        tun = self.tun
+        st = self.s_stations
+        sel = (st >= s0 - 1e-6) & (st <= s1 + 1e-6)
+        ss = st[sel]
+        P, T, Lf, U = (a[sel] for a in self.frames)
+        wall, light, conc, earth, ring = Mesh(), Mesh(), Mesh(), Mesh(), Mesh()
+        openings = []
+        drop = float(self.c["drop"])
+        for xl, xr in self.tubes:
+            sz = tun["strip_z"]
+            prof = tube_profile(xl, xr, tun["wall"], tun["crown"], rungs=(1.1, 2.2, sz - 0.45, sz - 0.14, sz + 0.14, sz + 0.45))
+            openings.append(tube_profile(xl, xr, tun["wall"], tun["crown"], rungs=()))
+            V = P[:, None, :] + Lf[:, None, :] * prof[None, :, 0:1] + U[:, None, :] * prof[None, :, 1:2]
+            arc = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(prof, axis=0), axis=1))])
+            uv = np.stack([np.broadcast_to(arc, V.shape[:2]), np.broadcast_to(ss[:, None], V.shape[:2])], -1)
+            sp = self.spill(V.reshape(-1, 3)).reshape(V.shape)
+            wall.add_grid(V, uv=uv, smooth=True, spill=sp)
+            z0, z1 = tun["strip_z"] - 0.13, tun["strip_z"] + 0.13
+            for xw, inward, flip in ((xl, -1.0, False), (xr, +1.0, True)):
+                Vs = P[:, None, :] + Lf[:, None, :] * (xw + inward * 0.04) + U[:, None, :] * np.array([z0, z1])[None, :, None]
+                light.add_grid(Vs, flip=flip, smooth=False)
+            if tun.get("ceiling"):
+                xc = 0.5 * (xl + xr)
+                Vc = P[:, None, :] + Lf[:, None, :] * np.array([xc + 0.18, xc - 0.18])[None, :, None] \
+                    + U[:, None, :] * (tun["crown"] - 0.03)
+                light.add_grid(Vc, smooth=False)
+        xl_all, xr_all = max(t_[0] for t_ in self.tubes), min(t_[1] for t_ in self.tubes)
+        mp = mound_profile(xl_all, xr_all, tun["crown"], -drop, spread=26.0)
+        t_ = (ss - s0) / max(s1 - s0, 1e-6)
+        rise = 1.0 + float(tun["hill"]) * np.sin(np.pi * t_) ** 0.8                    # the hill swells between the portals
+        zm = (-drop) + (mp[None, :, 1] + drop) * rise[:, None]
+        Vm = P[:, None, :] + Lf[:, None, :] * mp[None, :, 0:1] + U[:, None, :] * zm[:, :, None]
+        Vm[:, [0, -1], 2] = self.ground_z
+        earth.add_grid(Vm, flip=True, smooth=False)
+        quads = facade(openings, mp, -drop)
+        for end, rev, sgn in ((s0, False, -1.0), (s1, True, +1.0)):
+            Pe = self.path.point(np.array([end]))[0]
+            Te, Le, Ue = (a[0] for a in self.path.frame(np.array([end])))
+            C = Pe + Le * quads[..., 0:1] + Ue * quads[..., 1:2]
+            C[..., 2] = np.where(np.isclose(quads[..., 1], -drop), self.ground_z, C[..., 2])
+            Q = np.arange(len(quads) * 4).reshape(-1, 4)
+            conc.add(Geom(C.reshape(-1, 3), Q[:, ::-1] if rev else Q, None, quads.reshape(-1, 2)), 0)
+            for prof in openings:
+                pts = Pe + Le * prof[:, 0:1] + Ue * prof[:, 1:2] + Te * (0.14 * sgn)
+                ring.add(bars(pts[:-1], pts[1:], 0.22, 0.16))
+        name = f"tunnel{i + 1}"
+        self.obj(wall, f"{name}_walls", [self.mats["tunnel"]])
+        self.obj(light, f"{name}_lights", [self.mats["tunnel_light"]], shadow=False)
+        self.obj(conc, f"{name}_portals", [self.mats["concrete"]])
+        self.obj(earth, f"{name}_hill", [self.mats["ground"]])
+        self.obj(ring, f"{name}_rings", [self.mats["neon_gold"]], shadow=False)
+        every = float(tun["lights"])
+        if every > 0:
+            for k, sl in enumerate(np.arange(s0 + every / 2, s1, every)):
+                for j, (xl, xr) in enumerate(self.tubes):
+                    pos = self.path.offset(float(sl), 0.5 * (xl + xr), tun["crown"] - 0.4)
+                    lt = kit.make_light(f"{self.name}_tunnel{i + 1}_{k:03d}_{j}", self.root, "AREA", tuple(pos),
+                                      900.0, self.col("lamp"), (0.0, 0.0, -1.0), size=(5.0, 0.6), reach=45.0)
+                    self.lights_out.append(lt.name)
+
+    def trees():
+        """Dark roadside trees (stylised pines and round crowns) in loose groves behind the verge, seeded."""
+        T = self.tree_cfg
+        rng = np.random.default_rng(int(T["seed"]))
+        n = int(self.length / 100.0 * float(T["density"]))
+        if n <= 0:
+            return
+        pine_g = [cylinder(0.14, 0.10, 1.6, 6), cylinder(1.0, 0.0, 2.3, 8, caps=(True, False)),
+                  cylinder(0.78, 0.0, 2.0, 8, caps=(True, False)), cylinder(0.52, 0.0, 1.7, 8, caps=(True, False))]
+        pine_dz = [0.0, 0.9, 2.3, 3.6]
+        round_trunk = cylinder(0.16, 0.12, 2.4, 6)
+        crown = sphere(1.0, 8, 5)
+        crown = Geom(crown.V * np.array([1.0, 1.0, 1.15]) + np.array([0.0, 0.0, 3.5]), crown.Q, crown.T, crown.UV)
+        wood, leaf = Mesh(), Mesh()
+        h_lo, h_hi = (float(v) for v in T["height"])
+        for side, x_edge in ((+1.0, self.sec.x_max), (-1.0, self.sec.x_min)):
+            s = rng.uniform(0.0, self.length, n)
+            grove = 0.5 + 0.5 * np.sin(s * 0.011 + side * 1.9) * np.sin(s * 0.0063 + 0.7)
+            s = s[rng.random(n) < 0.2 + 0.8 * grove ** 1.4]
+            m = len(s)
+            dist = float(T["near"]) + (float(T["far"]) - float(T["near"])) * rng.random(m) ** 1.6
+            height = h_lo + (h_hi - h_lo) * rng.random(m) ** 1.3
+            is_pine = rng.random(m) < float(T["pine"])
+            yaw = rng.uniform(0.0, 2 * math.pi, m)
+            ok = ~in_ranges(s, self.ranges, 60.0)
+            for b in self.c["billboards"]:
+                near_b = (np.abs(s - float(b["s"])) < 30.0) & (np.sign(-1.0 if b.get("side", "right") == "right" else 1.0) == side)
+                ok &= ~near_b
+            for g in self.c["gantries"]:
+                ok &= np.abs(s - float(g["s"])) > 8.0
+            s, dist, height, is_pine, yaw = s[ok], dist[ok], height[ok], is_pine[ok], yaw[ok]
+            if not len(s):
+                continue
+            Tf, Lf, Uf = self.path.frame(s)
+            base = self.path.point(s) + Lf * (x_edge + side * dist)[:, None]
+            base[:, 2] = self.ground_z
+            R_ = rot_z(yaw)
+            sc = height / 6.0
+            for pick, geoms, dzs in ((is_pine, pine_g, pine_dz), (~is_pine, [round_trunk, crown], [0.0, 0.0])):
+                if not pick.any():
+                    continue
+                for k, (g, dz) in enumerate(zip(geoms, dzs)):
+                    gg = Geom(g.V + np.array([0.0, 0.0, dz]), g.Q, g.T, g.UV)
+                    inst = instance(gg, R_[pick], base[pick], scale=sc[pick])
+                    (wood if k == 0 else leaf).add(inst, 0, smooth=True, spill=self.spill(inst.V))
+        for mesh, key, mat in ((wood, "trunks", "trunk"), (leaf, "trees", "tree")):
+            if mesh.n:
+                self.obj(mesh, key, [self.mats[mat]])
+
+    def card():
+        lanes = self.sec.lanes
+        fwd = next((ln for ln in lanes if ln["dir"] == 1), lanes[0] if lanes else None)
+        look = []
+        if fwd is not None:
+            for key, s in (("ahead", min(60.0, self.length)), ("far", self.length)):
+                look.append({"name": key, "point": [float(v) for v in self.path.offset(s, fwd["offset"], 1.2)]})
+        colliders = [{"type": "floor", "z": float(self.points[0, 2])}] if self.level else []
+        return {"kind": "highway",
+                "paths": {"road": {"points": self.points.tolist(), "width": float(self.sec.width()), "lanes": lanes,
+                                   "length": float(self.length), "tunnels": self.tunnels}},
+                "use": {"look": look, "surface": self.surfaces}, "colliders": colliders, "lights": self.lights_out}
+
+    self.col = col
+    self.haze_rgb = haze_rgb
+    self.tunnel_haze_rgb = tunnel_haze_rgb
+    self.spill = spill
+    self.obj = obj
+    self.build_materials = build_materials
+    self.build = build
+    self.in_tunnel = in_tunnel
+    self.stations = stations
+    self.collect_lamps = collect_lamps
+    self.lamp_objects = lamp_objects
+    self.real_lights = real_lights
+    self.road_ribbon = road_ribbon
+    self.roadside = roadside
+    self.rails = rails
+    self._reflectors = _reflectors
+    self.put = put
+    self.ground_dz = ground_dz
+    self.sign_material = sign_material
+    self.billboard_material = billboard_material
+    self.gantry = gantry
+    self.billboard = billboard
+    self.tube_specs = tube_specs
+    self.collect_tunnel_sources = collect_tunnel_sources
+    self.tunnel = tunnel
+    self.trees = trees
+    self.card = card
+    self.name, self.root, self.pal = name, root, palette
+    unknown = sorted(set(spec) - set(DEFAULTS) - {"name", "kind", "at", "yaw"})
+    if unknown:
+        raise ValueError(f"highway {name!r}: unknown keys {unknown} (known: {sorted(DEFAULTS)})")
+    c = _merge(DEFAULTS, spec)
+    self.c = c
+    lamps = c["lamps"]
+    self.lamp_on = lamps is not False
+    self.lamp = _merge(LAMP, lamps if isinstance(lamps, dict) else {})
+    self.lights = _merge(LIGHTS, c["lights"])
+    self.tun = _merge(TUNNEL, c["tunnel"])
+    self.haze = _merge(HAZE, c["haze"])
+    self.floor = float(c["floor"])
+    self.tree_cfg = None if c["trees"] is False else _merge(TREES, c["trees"])
+    self.slots = _merge(SLOTS, c["slots"])
+    pts = c["points"]
+    if pts is None:
+        pts = gentle_road(float(c["length"]), int(c["seed"]), float(c["turn_deg"]), float(c["leg"]), float(c["z"]))
+    self.points = np.asarray(pts, float)
+    seg = np.linalg.norm(np.diff(self.points, axis=0), axis=1)
+    sps = int(np.clip(math.ceil(seg.max() / 2.0), 8, 300))
+    self.path = Path(self.points, samples_per_seg=sps)
+    self.length = self.path.length
+    self.sec = cross_section(c["lanes"], c["oncoming"], c["lane_width"], c["shoulder"], c["inner_shoulder"],
+                               c["median"], c["divided"], c["drive"], dash=c["dash"])
+    self.tunnels = sorted(({"from": max(0.0, float(t["from"])), "to": min(self.length, float(t["to"]))}
+                           for t in c["tunnels"]), key=lambda t: t["from"])
+    self.ranges = [(t["from"], t["to"]) for t in self.tunnels]
+    z = self.path.P[:, 2]
+    self.ground_z = float(z.min()) - float(c["drop"])
+    self.level = bool(np.ptp(z) < 1e-6)
+    self.objects, self.lights_out, self.surfaces = [], [], []
+    self.mats = {}
+    self.sources = []                  # (positions (m,3), aim, power, cos_half, blend, reach m)
+    return self
+
+
+def _runs(idx):
+    """Split sorted indices into runs of consecutive values."""
+    if not len(idx):
+        return []
+    brk = np.flatnonzero(np.diff(idx) > 1) + 1
+    return np.split(idx, brk)
+
+
+name = kit.name
+root = kit.root
+palette = kit.colors
+spec = slots
+kit.card(Highway(name, root, spec, palette).build())

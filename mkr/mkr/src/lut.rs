@@ -3,7 +3,7 @@
 //! ((b n + g) n + r) 3. Looked up trilinearly in log2 space; inputs at or below 2^lo map as 2^lo does, black as the
 //! capture's `zero`.
 
-use std::path::Path;
+use crate::bake::Bake;
 
 use anyhow::{Context, Result, bail};
 
@@ -19,10 +19,11 @@ pub struct ViewLut {
 }
 
 impl ViewLut {
-    pub fn load(path: &Path, n: usize, lo: f32, hi: f32, zero: Option<[f32; 3]>) -> Result<ViewLut> {
-        let bytes = std::fs::read(path).with_context(|| format!("cannot read the view LUT {}", path.display()))?;
+    /// The view LUT in the bake's file `name`.
+    pub fn load(bake: &Bake, name: &str, n: usize, lo: f32, hi: f32, zero: Option<[f32; 3]>) -> Result<ViewLut> {
+        let bytes = bake.file(name).context("the view LUT")?;
         if bytes.len() != n * n * n * 12 {
-            bail!("{}: {} bytes, a {n}³ RGB float LUT has {}", path.display(), bytes.len(), n * n * n * 12);
+            bail!("{name}: {} bytes, a {n}³ RGB float LUT has {}", bytes.len(), n * n * n * 12);
         }
         let data: Vec<f32> = bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
         let first = [data[0], data[1], data[2]];

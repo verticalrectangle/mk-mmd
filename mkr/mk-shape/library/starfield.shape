@@ -1,0 +1,197 @@
+"""    [[prop]]
+    name = "tightrope"
+    card = "library:line"
+    at = [-2.0, 0.0, 0.0]
+    slots = { length = 40, ticks = 0.6, bar = 4, ripples = [[3.79, 4.5, -0.04]] }   # [t, x, amp]
+    [[key]]                                   # the line retracts into its +X end and shoots back out
+    target = "tightrope"
+    prop = "extent"
+    keys = [[17.36, 1.0], [17.42, 0.0], [17.83, 0.0], [17.86, 1.0]]
+
+    [[prop]]
+    name = "bh"
+    card = "library:hole"                     # a black sphere: root property `breathe` scales it
+    at = [38.0, 0.0, 0.0]
+    slots = { radius = 1.6 }
+
+    [[prop]]
+    name = "board"
+    card = "library:round_board"              # rings `board_r<i>` turn by omega_i * `phase`; overlays `board_hot_r<i>s<j>`
+    at = [38.0, 0.0, 0.0]
+    slots = { inner = 2.4, width = 0.9, rings = 6, sectors = 16 }
+
+    [[prop]]
+    name = "knight1"
+    card = "library:chess"
+    parent = "board_r3"                       # it rides the ring
+    slots = { piece = "knight", height = 2.2, color = "#F4F6FF", metal = 0.6 }
+
+    [[prop]]
+    name = "sky"
+    card = "library:stars"                    # flat stars facing -Y: [x, z, size, t] in the root's frame
+    at = [0.0, 3.0, 0.0]
+    slots = { points = [[1.0, 2.2, 1.0, 0.0], [1.6, 2.6, 0.8, 0.38]], lines = true }
+
+    [[prop]]
+    name = "ground"
+    card = "library:floor"                    # to the horizon: mirror | chess | grid | asphalt
+    slots = { kind = "chess", cell = 2.0, color = "text", fade = [40, 220] }   # fade_to = "clear": the world beyond
+
+    [[prop]]
+    name = "warp"
+    card = "library:starfield"                # streaks along -X past the root, two tiles leapfrogging
+    slots = { speed = 14, streak = 1.2, surge = [[11.0, 0.0], [12.2, 90.0]] }
+
+    [[prop]]
+    name = "accretion"
+    card = "library:disc"                     # a glowing ring round the hole, its streaks orbiting (Kepler)
+    at = [38.0, 0.0, 0.0]
+    rot = [12.0, 0.0, 0.0]
+    slots = { inner = 2.0, outer = 7.5, color = "iris", spin = 0.3 }
+
+Objects: line `<name>_seg<k>` (k from the anchor) and `<name>_tick<j>` (tagged `mk_line`), hole `<name>_shadow` (tagged
+`mk_hole` = its radius), board `<name>_r<i>` and `<name>_hot_r<i>s<j>` (hidden: a [[key]] on `hide_render` shows an
+attacked square), chess `<name>_piece`, stars `<name>_star<i>` and `<name>_line<i>` (from star i to i + 1), floor
+`<name>_floor`, starfield `<name>_tile0` / `<name>_tile1`, disc `<name>_disc`.
+Materials `<name>_line`, `<name>_shadow`, `<name>_light` / `<name>_dark` / `<name>_hot`, `<name>_piece`, `<name>_star`,
+`<name>_floor`, `<name>_disc`: a vector look's `[vector] materials` rules give them tones by these names."""
+import math
+
+import numpy as np
+
+STARFIELD = {"count": 900, "length": 160.0, "width": 90.0, "height": [-1.0, 45.0], "clear": 5.0, "size": 0.035,
+             "streak": 0.0, "speed": 12.0, "surge": [], "color": "text", "glow": 12.0, "seed": 1}
+
+
+def options(defaults, slots, what):
+    """The prop's options: `defaults` with the `slots` given laid over them. A slot that is no option and no palette
+    colour override (`#hex` under a palette slot's name) is a SpaceError listing the options."""
+    out = {k: (dict(v) if isinstance(v, dict) else list(v) if isinstance(v, list) else v) for k, v in defaults.items()}
+    colours = set(kit.PALETTES["rose-pine"])
+    for k, v in (slots or {}).items():
+        if k in out:
+            out[k] = v
+        elif not (k in colours and isinstance(v, str)):
+            raise ValueError(f"{what}: unknown option {k!r} (options: {', '.join(sorted(defaults))})")
+    return out
+
+
+def _positive(o, keys, what):
+    for k in keys:
+        if not isinstance(o[k], (int, float)) or o[k] <= 0:
+            raise ValueError(f"{what}: {k} must be a positive number, not {o[k]!r}")
+
+
+# ================================================================================================================ starfield
+def starfield_options(slots):
+    o = options(STARFIELD, slots, "starfield")
+    if not isinstance(o["count"], int) or not 1 <= o["count"] <= 20000:
+        raise ValueError(f"starfield: count is a whole number of stars per tile, 1 .. 20000, not {o['count']!r}")
+    _positive(o, ("length", "width", "size"), "starfield")
+    for k in ("streak", "clear", "glow"):
+        if not isinstance(o[k], (int, float)) or o[k] < 0:
+            raise ValueError(f"starfield: {k} is a number, at least 0, not {o[k]!r}")
+    if not isinstance(o["speed"], (int, float)):
+        raise ValueError(f"starfield: speed is m/s along -X, not {o['speed']!r}")
+    h = o["height"]
+    if not (isinstance(h, (list, tuple)) and len(h) == 2 and h[0] < h[1]):
+        raise ValueError(f"starfield: height is [low, high] metres, low < high, not {h!r}")
+    s = o["surge"]
+    if not isinstance(s, list) or not all(isinstance(k, (list, tuple)) and len(k) == 2 for k in s):
+        raise ValueError("starfield: surge is [[t, metres], ...]: extra way travelled, eased between keys")
+    o["surge"] = sorted([float(t), float(v)] for t, v in s)
+    if not isinstance(o["seed"], int):
+        raise ValueError(f"starfield: seed is a whole number, not {o['seed']!r}")
+    return o
+
+
+def star_points(o):
+    """(points (n, 3), sizes (n,)): the stars of one tile, x in [0, length), y across, z in `height`, none within
+    `clear` m of the X axis; sizes are shares of `size` (most stars small, a few bright). From the seed."""
+    rng = np.random.default_rng(o["seed"])
+    out = []
+    lo, hi = float(o["height"][0]), float(o["height"][1])
+    while len(out) < o["count"]:
+        n = 2 * (o["count"] - len(out)) + 16
+        P = np.stack([rng.uniform(0.0, o["length"], n), rng.uniform(-o["width"] / 2, o["width"] / 2, n),
+                      rng.uniform(lo, hi, n)], 1)
+        out += [p for p in P if np.hypot(p[1], p[2]) >= o["clear"]][:o["count"] - len(out)]
+    sizes = 0.35 + 0.65 * rng.power(4.0, o["count"])[::-1] ** 3
+    return np.asarray(out), np.round(sizes, 4)
+
+
+def starfield_mesh(o):
+    """The stars of one tile as one mesh: each a small box `size` across, `streak` m long along X (at least its own
+    width: a dot), scaled by its share."""
+    P, sizes = star_points(o)
+    return geo.merge([_box((max(o["streak"] * s, o["size"] * s), o["size"] * s, o["size"] * s), p)
+                     for p, s in zip(P, sizes)])
+
+
+def _box(size, centre):
+    """An axis-aligned box mesh (core.shell.Mesh) `size` (x, y, z) about `centre`."""
+    sx, sy, sz = (0.5 * float(v) for v in size)
+    c = np.asarray(centre, float)
+    V = c + np.array([[-sx, -sy, -sz], [sx, -sy, -sz], [sx, sy, -sz], [-sx, sy, -sz],
+                      [-sx, -sy, sz], [sx, -sy, sz], [sx, sy, sz], [-sx, sy, sz]])
+    Q = np.array([[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]])
+    return geo.Mesh(V, Q)
+
+
+def travel(ts, o):
+    """Metres the stars have streamed along -X by clip seconds `ts`: `speed` x t plus the `surge` keys (eased between
+    them, held before the first and after the last)."""
+    ts = np.asarray(ts, float)
+    out = float(o["speed"]) * ts
+    keys = o["surge"]
+    if keys:
+        add = np.full(ts.shape, keys[0][1])
+        for (t0, v0), (t1, v1) in zip(keys, keys[1:]):
+            u = np.clip((ts - t0) / max(t1 - t0, 1e-9), 0.0, 1.0)
+            seg = (ts >= t0) & (ts <= t1)
+            add[seg] = v0 + (v1 - v0) * (u * u * (3.0 - 2.0 * u))[seg]
+        add[ts > keys[-1][0]] = keys[-1][1]
+        out = out + add
+    return out
+
+
+def tile_x(s, k, length):
+    """The X of tile k (0 or 1; each `length` long, its stars at x in [0, length)) when the field has streamed `s` m:
+    the two leapfrog, so together they always cover [-length, length) about the root."""
+    return np.mod(k * length - np.asarray(s, float), 2.0 * length) - length
+
+
+def _colour(spec, slots):
+    palette = {k: v for k, v in slots.items() if isinstance(v, str) and (v.startswith("#") or k in kit.PALETTES["rose-pine"])}
+    return kit.linear(kit.resolve(spec, palette))
+
+
+def _clock():
+    frames = np.arange(kit.clock.start, kit.clock.end + 1)
+    return frames, (frames - kit.clock.frame0) / kit.clock.fps
+
+
+def _bounds(lo, hi):
+    return {"min": [round(float(v), 4) for v in lo], "max": [round(float(v), 4) for v in hi]}
+
+
+# ================================================================================================================ starfield
+
+
+name = kit.name
+root = kit.root
+o = starfield_options(slots)
+mat = kit.materials.space.flat(f"{name}_star", _colour(o["color"], slots or {}), rough=1.0, glow=float(o["glow"]))
+me, _ = kit.mesh_data(f"{name}_stars", starfield_mesh(o), lambda _r: mat, smooth=False, normals=False)
+frames, ts = _clock()
+s = travel(ts, o)
+L = float(o["length"])
+tiles = []
+for k in range(2):                                # two tiles leapfrog round the root: the stars never run out
+    ob = kit.object(f"{name}_tile{k}", me, root)
+    kit.exempt(ob, "a field of stars")
+    kit.set_fcurve(ob, "location", 0, frames, tile_x(s, k, L), interp="LINEAR")
+    tiles.append(ob.name)
+lo, hi = (-L, -o["width"] / 2.0, float(o["height"][0])), (L, o["width"] / 2.0, float(o["height"][1]))
+kit.card({"size": [round(h - l, 4) for l, h in zip(lo, hi)], "origin": "keep", "front": "-Y", "blocks": False,
+        "layers": [], "bounds": _bounds(lo, hi), "starfield": {"stars": 2 * o["count"], "tiles": tiles}})

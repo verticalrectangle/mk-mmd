@@ -1,0 +1,225 @@
+"""    [[prop]]
+    name = "tape"
+    card = "library:cassette_multitrack"
+    slots = { spin = [[0.0, 25.5]], rec = true, rate = 0.7, step = 12, step_from = 0.0 }
+
+Origin the middle of its underside, front toward -Y, 0.32 x 0.24 m, its deck 0.058 m up. `spin` (true, false or [[from,
+to], ...]: the spools turn at `rate` turns a second, the needle trembling near the middle; outside, they hold and the
+needle drops to rest), `rec` (the same: the record light lit), `faders` (four levels 0..1). Held on `step` poses a
+second from `step_from`. Objects `<name>_body`, `<name>_caps`, `<name>_spool_L` / `_R`, `<name>_needle`, `<name>_light`
+(lit) and `<name>_light_off`. Anchors and look points `light`, `spools`, `meter`."""
+import math
+
+import numpy as np
+
+SIZE = (0.32, 0.24, 0.058)                      # the box: width, depth, height to the deck's top
+CHANNELS = 4
+DEFAULTS = {"spin": True, "rate": 0.7, "rec": True, "faders": [0.6, 0.45, 0.7, 0.3], "step": 12.0, "step_from": 0.0}
+ROLES = {"body": "text:iris:0.35", "deck": "overlay:text:0.35", "well": "text", "spool": "base", "tape": "gold:text:0.6",
+         "knob": "surface", "cap": "base", "slot": "text", "meter": "base:gold:0.15", "needle": "text",
+         "light": "love", "light_off": "love:text:0.6", "foot": "text"}
+MATS = tuple(ROLES)
+cassette_multitrack_MI = {k: i for i, k in enumerate(MATS)}
+SPOOLS = ((-0.1, 0.055), (-0.04, 0.055))        # the spools' middles (x, y) on the deck
+SPOOL_Z = SIZE[2] + 0.003                       # the spools' undersides: on the cassette well's window (3 mm thick)
+METER = (0.085, 0.06)
+LIGHT = (0.125, -0.085)
+
+
+def _num(v, what, lo=-math.inf, hi=math.inf):
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not lo <= v <= hi:
+        raise ValueError(f"cassette_multitrack: {what} = {v!r}: a number from {lo:g} to {hi:g}")
+    return float(v)
+
+
+def _windows(v, what):
+    """True (always), False (never) or [[from, to], ...] clip seconds."""
+    if isinstance(v, bool):
+        return v
+    if not isinstance(v, (list, tuple)) or any(not isinstance(w, (list, tuple)) or len(w) != 2 for w in v):
+        raise ValueError(f"cassette_multitrack: {what} = {v!r}: true, false or [[from, to], ...]")
+    out = [(_num(a, what), _num(b, what)) for a, b in v]
+    if any(b <= a for a, b in out):
+        raise ValueError(f"cassette_multitrack: {what} = {v!r}: each window's `to` after its `from`")
+    return out
+
+
+def options(slots):
+    s = dict(slots or {})
+    bad = sorted(set(s) - set(DEFAULTS) - set(ROLES) - set(kit.PALETTES["rose-pine-dawn"]))
+    if bad:
+        raise ValueError(f"cassette_multitrack: unknown {bad}; known {sorted(set(DEFAULTS) | set(ROLES))}")
+    g = lambda k: s.get(k, DEFAULTS[k])
+    f = g("faders")
+    if not isinstance(f, (list, tuple)) or len(f) != CHANNELS:
+        raise ValueError(f"cassette_multitrack: faders = {f!r}: {CHANNELS} levels 0..1")
+    return {"spin": _windows(g("spin"), "spin"), "rate": _num(g("rate"), "rate", 0.0, 10.0),
+            "rec": _windows(g("rec"), "rec"), "faders": [_num(x, "faders", 0.0, 1.0) for x in f],
+            "step": _num(g("step"), "step", 0.0, 240.0), "step_from": _num(g("step_from"), "step_from")}
+
+
+def _inside(w, t):
+    t = np.asarray(t, float)
+    if w is True:
+        return np.ones(len(t), bool)
+    if w is False:
+        return np.zeros(len(t), bool)
+    m = np.zeros(len(t), bool)
+    for a, b in w:
+        m |= (t >= a - 1e-6) & (t < b - 1e-6)
+    return m
+
+
+def spun(O, times):
+    """The spools' turn (radians, clockwise seen from above) per clip second: `rate` turns a second for each second
+    spent inside the `spin` windows since clip second 0 (true: all of them; overlapping windows count once), so the
+    angle at a clip second is the same whatever the times sampled before it; they hold their angle outside them."""
+    t = np.asarray(times, float)
+    w = O["spin"]
+    if w is True:
+        covered = t
+    else:
+        covered = np.zeros(t.shape)
+        merged = []
+        for a, b in sorted(w or []):
+            if merged and a <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], b)
+            else:
+                merged.append([a, b])
+        for a, b in merged:
+            covered += np.clip(t - a, 0.0, b - a)
+    return -2.0 * math.pi * O["rate"] * covered
+
+
+def needle(O, times):
+    """The meter's needle (radians from its rest at the left) per time: it rides near the middle while the spools
+    turn, trembling, and drops to rest when they stop."""
+    t = np.asarray(times, float)
+    on = _inside(O["spin"], t).astype(float)
+    wob = 0.18 * np.sin(2.0 * math.pi * 1.3 * t) + 0.1 * np.sin(2.0 * math.pi * 3.7 * t + 1.0)
+    return -on * (0.75 + wob)
+
+
+def lit(O, times):
+    return _inside(O["rec"], times).astype(float)
+
+
+def objects(name):
+    return {"body": f"{name}_body", "spool_L": f"{name}_spool_L", "spool_R": f"{name}_spool_R",
+            "needle": f"{name}_needle", "light": f"{name}_light", "light_off": f"{name}_light_off"}
+
+
+def card(name, O, roles):
+    w, d, h = SIZE
+    lo, hi = [-0.5 * w, -0.5 * d, 0.0], [0.5 * w, 0.5 * d, h + 0.02]
+    pts = {"light": [LIGHT[0], LIGHT[1], h + 0.006], "spools": [-0.07, SPOOLS[0][1], SPOOL_Z + 0.004],
+           "meter": [METER[0], METER[1], h + 0.01]}
+    return {"size": [round(b - a, 5) for a, b in zip(lo, hi)], "origin": "keep", "front": "-Y", "blocks": False,
+            "bounds": {"min": lo, "max": hi}, "layers": [], "colliders": [], "slots": dict(roles),
+            "use": {"look": [{"name": k, "point": v} for k, v in pts.items()],
+                    "anchor": [{"name": k, "point": v, "dir": [0.0, 0.0, 1.0]} for k, v in pts.items()]},
+            "multitrack": {"objects": objects(name), "spin": O["spin"], "rec": O["rec"]}}
+
+
+MI = cassette_multitrack_MI
+
+
+def _cyl(x, y, z0, z1, r, mat, sides=20):
+    return geo.tube(np.array([[x, y, z0], [x, y, z1]]), r, sides=sides, mat=MI[mat])
+
+
+def body():
+    """The box, its deck, feet, the cassette well, the meter's face, the knobs and the faders."""
+    w, d, h = SIZE
+    out = [geo.rounded_box((w, d, h - 0.012), (0.0, 0.0, 0.006 + 0.5 * (h - 0.012)), r=0.008, mat=MI["body"]),
+           geo.rounded_box((w - 0.012, d - 0.012, 0.006), (0.0, 0.0, h - 0.003), r=0.003, mat=MI["deck"])]
+    for sx in (-1.0, 1.0):
+        for sy in (-1.0, 1.0):
+            out.append(_cyl(sx * (0.5 * w - 0.03), sy * (0.5 * d - 0.03), 0.0, 0.007, 0.012, "foot", 12))
+    out.append(well())
+    mx, my = METER
+    out.append(geo.rounded_box((0.07, 0.045, 0.012), (mx, my, h + 0.006), r=0.004, mat=MI["body"]))
+    out.append(geo.rounded_box((0.06, 0.036, 0.002), (mx, my, h + 0.0125), r=0.002, mat=MI["meter"]))
+    for k in range(CHANNELS):
+        x = -0.11 + 0.055 * k
+        out.append(_cyl(x, -0.005, h, h + 0.014, 0.009, "knob"))
+        out.append(geo.rounded_box((0.006, 0.07, 0.002), (x, -0.07, h + 0.001), r=0.001, mat=MI["slot"]))
+    return geo.merge(out)
+
+
+def well():
+    """The cassette well's window: a slab on the deck under both spools, its top where they stand (C.SPOOL_Z)."""
+    h = SIZE[2]
+    (ax, ay), (bx, by) = SPOOLS
+    return geo.rounded_box((bx - ax + 0.07, 0.07, SPOOL_Z - h), (0.5 * (ax + bx), ay, 0.5 * (h + SPOOL_Z)), r=0.004,
+                         mat=MI["well"])
+
+
+def caps(O):
+    h = SIZE[2]
+    return geo.merge([geo.rounded_box((0.016, 0.01, 0.012), (-0.11 + 0.055 * k, -0.1 + 0.06 * lvl, h + 0.006), r=0.002,
+                                  mat=MI["cap"]) for k, lvl in enumerate(O["faders"])])
+
+
+def spool(left):
+    """A spool about its middle (origin): its hub, three spokes that show it turning, the pack of tape on the left."""
+    out = []
+    if left:
+        out.append(_cyl(0.0, 0.0, 0.0, 0.0025, 0.026, "tape", 28))
+    out.append(_cyl(0.0, 0.0, 0.0025, 0.0045, 0.011, "spool", 20))
+    for k in range(3):
+        a = 2.0 * np.pi * k / 3.0
+        out.append(geo.rounded_box((0.0035, 0.009, 0.0015), (0.0, 0.0, 0.0), r=0.0006, mat=MI["slot"])
+                   .rot(rz=np.degrees(a)).moved((0.0062 * np.sin(a), -0.0062 * np.cos(a), 0.0052)))
+    return geo.merge(out)
+
+
+def needle_mesh():
+    """The needle about its pivot (origin) at the meter's lower middle, pointing up the face (+Y) at rest... turned by
+    the builder about Z."""
+    return geo.merge([geo.rounded_box((0.0016, 0.028, 0.0012), (0.0, 0.014, 0.0), r=0.0005, mat=MI["needle"]),
+                    _cyl(0.0, 0.0, -0.0006, 0.0012, 0.003, "needle", 10)])
+
+
+def light(on):
+    return _cyl(0.0, 0.0, 0.0, 0.006, 0.006, "light" if on else "light_off", 16)
+
+
+def cassette_multitrack(name, root, slots=None):
+    slots = dict(slots or {})
+    O = options(slots)
+    roles = kit.roles(slots, ROLES, "cassette_multitrack")
+    clock = kit.clock
+    f0, fps = clock.frame0, clock.fps
+    mats = []
+    for k in MATS:
+        col = kit.rgb(roles[k], slots, f"cassette_multitrack: {k}")
+        mats.append(kit.materials.parent_cutout_mats.paper(f"{name}_{k}", col, tuple(min(1.0, 1.1 * v + 0.03) for v in col)))
+
+    def obj(nm, mesh, loc=(0.0, 0.0, 0.0)):
+        o = kit.mesh_object(f"{name}_{nm}", mesh, root, lambda i: mats[i], loc=loc)
+        o.rotation_mode = "XYZ"
+        return o
+
+    h = SIZE[2]
+    obj("body", body())
+    obj("caps", caps(O))
+    keys, times, interp = kit.key_times(clock.start, clock.end, f0, fps, O["step"], O["step_from"])
+    times = np.asarray(times)
+    turn = spun(O, times)
+    for side, (x, y) in zip(("L", "R"), SPOOLS):
+        o = obj(f"spool_{side}", spool(side == "L"), loc=(x, y, SPOOL_Z))
+        kit.set_fcurve(o, "rotation_euler", 2, keys, turn, interp=interp)
+    mx, my = METER
+    o = obj("needle", needle_mesh(), loc=(mx, my - 0.016, h + 0.0135))
+    kit.set_fcurve(o, "rotation_euler", 2, keys, 0.75 + needle(O, times), interp=interp)
+    on = lit(O, times)
+    lx, ly = LIGHT
+    o = obj("light", light(True), loc=(lx, ly, h))
+    kit.set_fcurve(o, "hide_render", 0, keys, 1.0 - on, interp="CONSTANT")
+    o = obj("light_off", light(False), loc=(lx, ly, h - 0.0005))
+    kit.set_fcurve(o, "hide_render", 0, keys, on, interp="CONSTANT")
+    return card(name, O, roles)
+
+
+kit.card(cassette_multitrack(kit.name, kit.root, slots))

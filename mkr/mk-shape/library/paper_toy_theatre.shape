@@ -1,0 +1,872 @@
+"""Props), sized round a seated figure 1.5 m tall. Each keys its own motion on its step grid (`step`, `step_from`, `on`:
+give them her [[stepped]] window's, so they change pose on her frames).
+
+    [[prop]]
+    name = "toy"
+    card = "library:paper_toy_theatre"
+    at = [0.0, -0.29, 0.66]                      # on the table, its opening toward the lens
+    scale = 0.70
+    slots = { lift = [[7.5, 0.0], [8.1, 0.04]], tilt = [[8.52, 0], [8.69, 10], [8.95, 0]], step = 12, step_from = 0.0 }
+
+    [[prop]]
+    name = "say"
+    card = "library:paper_speech_balloon"
+    at = [-0.30, -0.25, 1.22]                    # where it rests
+    slots = { swing = { on = 0.73, out = 3.5 }, tail = [-1.0, -0.35], step = 12 }
+
+    [[prop]]
+    name = "cup"
+    card = "library:paper_coffee_cup"
+    at = [-0.24, -0.36, 0.66]                    # its place on the table
+    slots = { hold = [[0.0, 3.73]], held = [0.24, 0.12, 0.42], leap = 0.03, step = 12 }
+
+The theatre: `<name>_box` (the front with its opening, the sides, the roof with its slot, the back, the base),
+`<name>_decor` (the gilt band, the pillars' panels, the medallion), `<name>_valance`, `<name>_curtain_L` (+X) and
+`<name>_curtain_R`, `<name>_cross` (keyed), `<name>_thread_<head|back|L|R>` (each from its knot down through the slot,
+keyed), the empties `<name>_hand_L`, `<name>_hand_R` (riding the cross), a hidden collider `<name>_col`. The balloon:
+`<name>_balloon`
+(keyed), its drawings `<name>_scribble<k>` (one shown at a time), the empty `<name>_top`, `<name>_thread`. The cup:
+`<name>_cup` (keyed while held or jolted), `<name>_drop1` .. `3` (children of the cup). Flat card and paper are form
+exempt."""
+import math
+
+import numpy as np
+
+
+def curves(keys):
+    """`keys` as a list of curves: keys [[t, v], ...] are one curve, a list of such key lists several (a project's own
+    `crouch` and the one a move adds to it, moves.join_legs); none for no keys."""
+    if not keys:
+        return []
+    first = keys[0]
+    if isinstance(first, (list, tuple)) and first and isinstance(first[0], (list, tuple)):
+        return [list(c) for c in keys if c]
+    return [list(keys)]
+
+
+def _flow(keys):
+    """One curve's keys, sorted, and the rate it passes each at (per second): zero at the first and the last key, at a key
+    where it turns round and at the ends of a hold (two keys of one value); at a key it only passes on its way up or
+    down, the rate that keeps it rising or falling all the way without overshooting a key (a monotone cubic's)."""
+    ks = sorted((float(t), float(v)) for t, v in keys)
+    t, v = np.array([k[0] for k in ks]), np.array([k[1] for k in ks])
+    m = np.zeros(len(ks))
+    h = np.diff(t)
+    d = np.diff(v) / np.maximum(h, 1e-6)
+    for k in range(1, len(ks) - 1):
+        if h[k - 1] > 1e-6 and h[k] > 1e-6 and d[k - 1] * d[k] > 0.0:
+            w1, w2 = 2.0 * h[k] + h[k - 1], h[k] + 2.0 * h[k - 1]
+            m[k] = (w1 + w2) / (w1 / d[k - 1] + w2 / d[k])
+    return t, v, m
+
+
+def eased_keys(ts, keys):
+    """Values over time from keys [[t, v], ...]: eased from each stop to the next, held before the first key and after
+    the last; zeros without keys. A key the curve only passes on its way (rising through it, or falling) is passed
+    without stopping, so a lean keyed 2, 5, 9, 15 degrees is one lean with its pace set by the keys, not three pushes;
+    it stops where it turns round and at both ends of a hold (two keys of one value), and never goes beyond a key
+    (`_flow`). Two keys are a smoothstep. A list of such key lists (`curves`) is the sum of their curves."""
+    ts = np.asarray(ts, float)
+    cs = curves(keys)
+    if not cs:
+        return np.zeros(len(ts))
+    if len(cs) > 1:
+        return sum(eased_keys(ts, c) for c in cs)
+    t, v, m = _flow(cs[0])
+    out = np.full(len(ts), v[0])
+    for k in range(len(t) - 1):
+        on = ts >= t[k]
+        h = max(t[k + 1] - t[k], 1e-6)
+        u = np.clip((ts[on] - t[k]) / h, 0.0, 1.0)
+        out[on] = ((2 * u ** 3 - 3 * u ** 2 + 1) * v[k] + (u ** 3 - 2 * u ** 2 + u) * h * m[k]
+                   + (3 * u ** 2 - 2 * u ** 3) * v[k + 1] + (u ** 3 - u ** 2) * h * m[k + 1])
+    return out
+
+
+# ===================================================================================================================
+# 2D drawing: shapes as fields (positive inside), outlines by marching squares
+# ===================================================================================================================
+def polygon_area(P):
+    P = np.asarray(P, float)
+    return 0.5 * float(np.sum(P[:, 0] * np.roll(P[:, 1], -1) - np.roll(P[:, 0], -1) * P[:, 1]))
+
+
+def ccw(P):
+    P = np.asarray(P, float)
+    return P if polygon_area(P) > 0 else P[::-1].copy()
+
+
+# ===================================================================================================================
+# the pieces as drawn (each in its own frame, metres)
+# ===================================================================================================================
+def _rng(seed, *key):
+    return np.random.default_rng([int(seed), crc32(":".join(str(k) for k in key))])
+
+
+def star_outline(R, rng, points=5, ratio=0.46):
+    """A five-pointed star of radius R about the origin, one point up, cut by hand (every point a little off)."""
+    k = np.arange(2 * points)
+    a = 0.5 * math.pi + k * math.pi / points + rng.uniform(-0.045, 0.045, 2 * points)
+    rad = np.where(k % 2 == 0, R * rng.uniform(0.93, 1.05, 2 * points), R * ratio * rng.uniform(0.94, 1.06, 2 * points))
+    return ccw(geo.densify(np.stack([rad * np.cos(a), rad * np.sin(a)], 1), 0.006))
+
+
+def Curtain(name, side, hinge, outer, inner_z, inner_x, tie_z, pleats, paper, part):
+    return record(name=name, side=side, hinge=hinge, outer=outer, inner_z=inner_z, inner_x=inner_x, tie_z=tie_z, pleats=pleats, paper=paper, part=part)
+
+
+def pleat(curtain, u, z):
+    """The accordion fold: (x, y offset from the curtain's middle plane) at the share u (0 outer edge .. 1 inner edge)
+    of its width at height z (arrays). The paper keeps its width: where the curtain is gathered the folds are deeper."""
+    xi = np.interp(z, curtain.inner_z, curtain.inner_x)
+    x = curtain.outer + u * (xi - curtain.outer)
+    w = np.abs(xi - curtain.outer)
+    k = 2 * curtain.pleats
+    depth = np.sqrt(np.maximum((curtain.paper / k) ** 2 - (w / k) ** 2, 0.0))
+    tri = 1.0 - 2.0 * np.abs((u * k) % 2.0 - 1.0)                      # -1 .. 1, a fold every 1/k of the width
+    return x, 0.5 * depth * tri
+
+
+MIN_GAP = 3                 # frames: a step closer than this before an `on` moment is dropped (the pose before it holds)
+
+
+def steps(f0, f1, clip_fps, fps):
+    """The frames in [f0, f1) a new pose is drawn on: f0 + round(k x clip_fps / fps) for k = 0, 1, ..."""
+    out, k = [], 0
+    while True:
+        g = f0 + int(round(k * clip_fps / fps))
+        if g >= f1:
+            return out
+        if not out or g > out[-1]:
+            out.append(g)
+        k += 1
+
+
+def phased(f0, f1, clip_fps, fps, on=()):
+    """The frames in [f0, f1) a new pose is drawn on when some moments must each be drawn ON their own frame (a stick on
+    a drum, a foot on a beat): the grid of `steps` from f0, re-phased at each frame of `on` (a pose ON it, then every
+    clip_fps / fps frames after it until the next), a step closer than MIN_GAP frames before one of `on` dropped, so the
+    pose before it holds that much longer. Frames of `on` outside [f0, f1) are ignored."""
+    marks = sorted({int(round(f)) for f in on if f0 <= int(round(f)) < f1})
+    starts = [f0] + [m for m in marks if m > f0]
+    out = []
+    for i, s in enumerate(starts):
+        last = i + 1 == len(starts)
+        seg = steps(s, f1 if last else starts[i + 1], clip_fps, fps)
+        if not last and len(seg) > 1 and starts[i + 1] - seg[-1] < MIN_GAP:
+            seg = seg[:-1]
+        out.extend(seg)
+    return out
+
+
+EARLY = 0.01                   # s: what lands on a moment is there this much before the step held on its frame
+# --- the theatre (metres, its frame)
+SIZE = (0.42, 0.20, 0.34)      # width, depth, height to the roof
+OPENING = (0.30, 0.22, 0.16)   # the opening's width, height and the height of its middle
+FRONT_Y = -0.10                # the front's face
+CARD_T = 0.003                 # the box's card
+PAPER_T = 0.0012               # paper pieces (valance, curtains, trim)
+PEDIMENT = (0.185, 0.021)      # the gable over the roof: its half width at the roof, its rise at the middle (1.5 cm at
+#                                scale 0.7: it leaves her collar clear)
+TRIM = (0.003, 0.016)          # the gilt band round the opening: from this far outside the opening to this far
+VALANCE = (0.026, 0.010, 5)    # the scallops' lowest point and their cusps under the opening's top; how many (with its
+#                                fringe its lowest point stays under a seventh of the opening's height: 0.0314)
+CURTAIN = (0.118, 0.141, 0.12, 0.172, 4)   # a curtain's inner edge at its top and at the tie (|x|), the tie's height,
+#                                            its outer edge (|x|, behind the pillar), its accordion folds
+PICTURE_Y = -0.082             # where the picture of the stage stands: behind the valance and the curtains
+PICTURE = (0.34, 0.26)         # the picture's size there (it overscans the opening, seen from the side too)
+SLOT = (0.09, -0.06, 0.06)     # the open slot in the roof: its half width, its front and back (y); the stirrer along Y
+#                                (0.14) lies across it, its ends on the roof
+THREAD_END = 0.27              # the threads run straight down to this height inside (the picture's top edge is 0.29)
+REST = (0.0, 0.0)              # where the cross lies on the roof (its middle, over the slot)
+STIRRER = (0.14, 0.0065, 0.0016)   # a coffee stirrer at the toy's scale: length, width, thickness
+KNOT = (0.062, 0.050)          # a thread is knotted this far out from the crossing: on the hand bar, on the other
+HANDS = 0.034                  # where her fingers hold the hand bar, this far out from the crossing
+# her hands: where her fingertips hold the hand bar, in the cross's frame (each an empty riding it, `<name>_<key>`); and
+# where her wrists rest, in the theatre's frame: on the roof's back edge, as low as a wrist can lie there, her fingers
+# reaching forward and down to the cross (they lift with it, the wrists stay down: the hands stay under her chin)
+HOLDS = {"hand_L": (HANDS, 0.0, 2.0 * 0.0016), "hand_R": (-HANDS, 0.0, 2.0 * 0.0016)}
+WRISTS = {"wrist_L": (0.086, 0.11, 0.366), "wrist_R": (-0.086, 0.11, 0.366)}
+PIVOT = 0.08                   # m over the cross: the point a rock swings it about (her wrists)
+THREAD_R = 0.0008              # the threads' radius (1.6 mm thick)
+# the four threads: where each is knotted under the cross (her left at +X, her right at -X, the head's at the front end
+# of the stirrer along Y, the back's at its back end); each runs straight down from there into the box
+THREADS = {"head": (0.0, -KNOT[1]), "back": (0.0, KNOT[1]), "L": (KNOT[0], 0.0), "R": (-KNOT[0], 0.0)}
+ROLES = {"front": "love", "box": "love:text:0.3", "trim": "gold", "panel": "rose", "valance": "pine",
+         "fringe": "gold", "curtain": "rose:love:0.3", "inside": "surface", "medal": "gold", "star": "surface",
+         "wood": "gold:base:0.66", "thread": "text"}
+MATS = tuple(ROLES)
+THEATRE = {"lift": (), "tilt": (), "rock": (), "pivot": PIVOT, "thread_r": THREAD_R, "width": SIZE[0], "clear": None,
+           "step": 0.0, "step_from": 0.0, "on": (), "seed": 1}
+FRINGE = 0.0035                # the valance's gilt fringe shows this far under its scallops
+TASSEL = (0.0026, 0.0042, 0.0055)   # a gilt drop at each cusp: half width, half height, its middle under the cusp
+SILL = 0.04                    # a booth's clear opening stands this high over the base
+SIDE = 0.012                   # a booth's curtains show this much beside its clear opening, in the hole
+
+
+# ===================================================================================================================
+# options
+# ===================================================================================================================
+def number(v, what, lo=None, hi=None):
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+        raise ValueError(f"{what} = {v!r}: a number")
+    if (lo is not None and v < lo) or (hi is not None and v > hi):
+        raise ValueError(f"{what} = {v!r}: between {lo} and {hi}")
+    return float(v)
+
+
+def times(v, what):
+    """A clip second or a list of them, rising."""
+    v = [v] if isinstance(v, (int, float)) and not isinstance(v, bool) else v
+    if not isinstance(v, (list, tuple)):
+        raise ValueError(f"{what} = {v!r}: a clip second or a list of them")
+    out = tuple(number(x, what) for x in v)
+    if any(b <= a for a, b in zip(out, out[1:])):
+        raise ValueError(f"{what} = {list(v)!r}: rising clip seconds")
+    return out
+
+
+def keys(v, what, lo=None, hi=None, width=2):
+    """[[t, value], ...] (`width` - 1 values a key), the times rising."""
+    if not isinstance(v, (list, tuple)) or not all(isinstance(k, (list, tuple)) and len(k) == width for k in v):
+        raise ValueError(f"{what} = {v!r}: [[t, " + ", ".join(["value"] * (width - 1)) + "], ...]")
+    out = tuple((number(k[0], what),) + tuple(number(x, what, lo, hi) for x in k[1:]) for k in v)
+    if any(b[0] <= a[0] for a, b in zip(out, out[1:])):
+        raise ValueError(f"{what}: the keys' times rise")
+    return out
+
+
+def grid_options(o, slots, what):
+    """`step`, `step_from` and `on` (clip seconds the grid is re-phased at, as [[stepped]] `on` is) into `o`."""
+    if "step" in slots:
+        o["step"] = number(slots["step"], f"{what}: step", 0.0, 240.0)
+    if "step_from" in slots:
+        o["step_from"] = number(slots["step_from"], f"{what}: step_from")
+    if "on" in slots:
+        o["on"] = times(slots["on"], f"{what}: on")
+    if "seed" in slots:
+        o["seed"] = int(number(slots["seed"], f"{what}: seed"))
+    return o
+
+
+def theatre_options(slots):
+    """The theatre's own slots (THEATRE) checked and filled; colour slots are left to the builder."""
+    o = dict(THEATRE)
+    for k in ("lift", "tilt", "rock"):
+        if k in slots:
+            o[k] = keys(slots[k], f"paper_toy_theatre: {k}", *({"lift": (0.0, 0.6)}.get(k, (-60.0, 60.0))))
+    if "pivot" in slots:
+        o["pivot"] = number(slots["pivot"], "paper_toy_theatre: pivot", 0.0, 1.0)
+    if "thread_r" in slots:
+        o["thread_r"] = number(slots["thread_r"], "paper_toy_theatre: thread_r", 0.0002, 0.005)
+    if "width" in slots:
+        o["width"] = number(slots["width"], "paper_toy_theatre: width", 0.1, 1.0)
+    if slots.get("clear") is not None:
+        c = slots["clear"]
+        if not isinstance(c, (list, tuple)) or len(c) != 2:
+            raise ValueError(f"paper_toy_theatre: clear = {c!r}: [w, h], the clear opening (the theatre's metres)")
+        o["clear"] = tuple(number(v, "paper_toy_theatre: clear", 0.02, 0.4) for v in c)
+    return grid_options(o, slots, "paper_toy_theatre")
+
+
+def layout(o):
+    """The theatre's measures (its frame) from its options: `width`; `hole` (the opening cut in the front: w, h, the
+    height of its middle); `clear` (w, h, z: the clear rectangle a picture fills, or None); `valance` (its scallops'
+    lowest point and cusps under the hole's top, how many); `curtain` (the inner edge's x at the top and at the tie,
+    the tie's height, the outer edge, the folds, the paper gathered, whether the inner edge swags in); `pediment`;
+    `medal` (radius, the height of its middle); `star` (radius). Without `clear`: the 15:11 theatre (OPENING,
+    VALANCE, CURTAIN). With `clear` [w, h]: a booth laid round that rectangle: the curtains' inner edges straight down
+    its sides, the valance's lowest point (its fringe and drops) just over its top and at most a tenth of its height
+    under the hole's top, the hole round them both, standing SILL over the base. A front too small for it is refused."""
+    width, h = o["width"], SIZE[2]
+    k = min(1.0, width / SIZE[0])
+    ped = (PEDIMENT[0] * width / SIZE[0], PEDIMENT[1])
+    if o["clear"] is None:
+        hole, clear, val, cur = OPENING, None, VALANCE, CURTAIN + (1.06, True)
+    else:
+        cw, ch = o["clear"]
+        drop = min(0.09 * ch, 0.03)                    # the valance's lowest point under the hole's top
+        low = drop - FRINGE
+        hw, hh = cw / 2 + SIDE, ch + drop + 0.001
+        hole, clear = (2 * hw, hh, SILL + hh / 2), (cw, ch, SILL + ch / 2)
+        val = (low, 0.4 * low, max(2, int(round((2 * hw + 0.03) / 0.06))))
+        x_in = cw / 2 + 0.0025                            # its tie band stays outside the clear opening too
+        cur = (x_in, x_in, SILL + 0.4 * ch, hw + 0.022, 3, 1.25, False)
+    r = 0.017 * k
+    zc = max(h - 0.012, hole[2] + hole[1] / 2 + TRIM[1] + r + 0.002)
+    if hole[0] / 2 + TRIM[1] + 0.006 > width / 2 or cur[3] + 0.003 > width / 2 - CARD_T:
+        raise ValueError(f"paper_toy_theatre: width = {width:g} is too narrow for its opening ({hole[0]:.3f} wide)")
+    if hole[2] - hole[1] / 2 - TRIM[1] < 0.005 or zc + r > h + ped[1] * (1.0 - r / ped[0]) - 0.0005:
+        raise ValueError(f"paper_toy_theatre: the opening ({hole[1]:.3f} high) does not fit the front ({h:g} high)")
+    return {"width": width, "hole": hole, "clear": clear, "valance": val, "curtain": cur, "pediment": ped,
+            "medal": (r, zc), "star": 0.011 * k,
+            "thread_end": THREAD_END if clear is None else hole[2] + hole[1] / 2 - 0.004}
+
+
+# ===================================================================================================================
+# the step grid
+# ===================================================================================================================
+def Grid(frame_start, frame_end, frame0, fps, step=0.0, step_from=0.0, on=()):
+    """The frames a paper toy is keyed on: every frame (`step` 0, LINEAR), or `step` poses a second on a grid through
+    clip second `step_from`, re-phased at each of `on` (a pose ON it, then every fps / step frames after it, as
+    [[stepped]] `on` does: stepped.phased), each keyed CONSTANT half a frame before its frame. `keys` (Blender
+    frames to key), `times` (the clip second each step shows), `interp`, `arrive(t)` (when what is there ON clip
+    second t must be there: a hair before the step held on t's frame, floor(t x fps); a step that starts on the frame t
+    rounds to, as an `on` moment's does, is that step)."""
+    self = record()
+
+    def frame_of(t):
+        return math.floor(self.frame0 + t * self.fps + 1e-6)
+
+    def arrive(t):
+        f = self.frame_of(t)
+        if self.step > 0.0:
+            r = int(round(self.frame0 + t * self.fps))
+            if r in self.frames:
+                f = r
+            held = self.frames[self.frames <= f]
+            f = held.max() if len(held) else f
+        return (f - self.frame0) / self.fps - EARLY
+
+    def until(t):
+        """When a window ending at clip second t closes: arrive(t), never (inf) for a t past the scene's last frame, so
+        a window to the clip's end stays open through its last frame (the loop's wrap)."""
+        return math.inf if self.frame_of(t) > self.frame_end else self.arrive(t)
+
+    self.frame_of = frame_of
+    self.arrive = arrive
+    self.until = until
+    self.frame0, self.fps, self.step, self.frame_end = float(frame0), float(fps), float(step), int(frame_end)
+    if step <= 0.0:
+        f = np.arange(frame_start, frame_end + 1, dtype=float)
+        self.frames, self.keys, self.interp = f, f, "LINEAR"
+    else:
+        if step > fps:
+            raise ValueError(f"step = {step:g} poses a second is more than the scene's {fps:g} frames")
+        period = fps / step
+        origin = int(round(frame0 + step_from * fps))
+        lo = int(round(origin - (math.ceil((origin - frame_start) / period) + 1) * period))
+        marks = [frame0 + t * fps for t in on] + [origin]
+        g = np.array(phased(lo, int(frame_end) + 2, fps, step, marks), float)
+        first = g[g <= frame_start].max()
+        g = np.concatenate([[first], g[(g > frame_start) & (g <= frame_end)]])
+        self.frames = g
+        self.keys = g - 0.5
+        self.keys[0] = frame_start - 0.5
+        self.interp = "CONSTANT"
+    self.times = (self.frames - self.frame0) / self.fps
+    return self
+
+
+def ease_keys(grid, t, ks):
+    """eased_keys over the clip seconds t of keys whose times are moved onto the grid (each there ON its moment)."""
+    if not ks:
+        return np.zeros(len(np.atleast_1d(t)))
+    return eased_keys(t, [[grid.arrive(k[0]), k[1]] for k in ks])
+
+
+def rot_y(b, v):
+    """Vectors v (3,) turned by the angles b (n,) about Y: (n, 3)."""
+    c, s = np.cos(b), np.sin(b)
+    return np.stack([v[0] * c + v[2] * s, np.full(len(b), v[1]), -v[0] * s + v[2] * c], 1)
+
+
+def aim(p, q):
+    """XYZ Euler angles (n, 3) that turn -Z toward q - p (rows), and the distances (n,)."""
+    d = np.asarray(q, float) - np.asarray(p, float)
+    n = np.linalg.norm(d, axis=-1)
+    u = d / np.maximum(n, 1e-12)[..., None]
+    a = np.arcsin(np.clip(u[..., 1], -1.0, 1.0))
+    b = np.arctan2(-u[..., 0], -u[..., 2])
+    return np.stack([a, b, np.zeros_like(a)], -1), n
+
+
+# ===================================================================================================================
+# the cross and its threads
+# ===================================================================================================================
+def rest_point():
+    return np.array([REST[0], REST[1], SIZE[2]])
+
+
+def cross_motion(o, grid, t):
+    """(the cross's place (n, 3), its turn about Y (n,)) in the theatre's frame at the clip seconds t: lifted, rocked
+    about the point `pivot` over it, tilted about its own middle."""
+    t = np.asarray(t, float)
+    lift = ease_keys(grid, t, o["lift"])
+    tilt = np.radians(ease_keys(grid, t, o["tilt"]))
+    rock = np.radians(ease_keys(grid, t, o["rock"]))
+    h = o["pivot"]
+    base = rest_point()[None] + np.stack([np.zeros(len(t)), np.zeros(len(t)), lift], 1)
+    loc = base + np.stack([-h * np.sin(rock), np.zeros(len(t)), h - h * np.cos(rock)], 1)
+    return loc, rock - tilt
+
+
+def knots(loc, turn):
+    """{thread: (n, 3)} where each thread is tied under the cross."""
+    return {k: loc + rot_y(turn, np.array([kx, ky, -0.0002])) for k, (kx, ky) in THREADS.items()}
+
+
+def thread_ends(o):
+    """{thread: (3,)} where each thread ends inside the box: straight under its knot as the cross lies, behind the
+    valance (never down into a booth's clear opening)."""
+    z = layout(o)["thread_end"]
+    return {k: np.array([REST[0] + kx, REST[1] + ky, z]) for k, (kx, ky) in THREADS.items()}
+
+
+def threads(o, grid, t):
+    """{thread: (euler (n, 3), length (n,), knot (n, 3))}: each thread an object at its knot whose -Z runs down
+    through the slot to its end inside."""
+    loc, turn = cross_motion(o, grid, t)
+    K, E = knots(loc, turn), thread_ends(o)
+    out = {}
+    for k in THREADS:
+        e, n = aim(K[k], E[k][None])
+        out[k] = (e, n, K[k])
+    return out
+
+
+# ===================================================================================================================
+# the card
+# ===================================================================================================================
+def card(name, o, roles, objects, colliders):
+    """The theatre's card: use.anchor the opening's corners (`opening_tl`, `_tr`, `_bl`, `_br`, on the front's face)
+    and the picture's (`picture_tl`, `_tr`, `_bl`, `_br`: the clear rectangle a picture fills, on its plane),
+    `roof` (the middle of the roof), `cross_rest` (where the cross lies), `slot` (the middle of the roof's open slot),
+    `cross` and her hands' places on the cross (`hand_L` at +X and `hand_R` where her fingertips hold the hand bar,
+    `wrist_L` and `wrist_R` where her wrists rest on the roof's back edge for that; the hands ride empties under
+    `<name>_cross`, the wrists stay with the theatre); use.surface
+    `opening` (the opening on the front's face) and `picture` (where a picture of the stage stands, behind the valance
+    and the curtains, overscanning the opening); use.rest `roof_back` (the roof's back edge, for fingers hooked over
+    it); use.look `opening`, `cross`."""
+    lay = layout(o)
+    w, d, h = lay["width"], SIZE[1], SIZE[2]
+    ow, oh, oz = lay["hole"]
+    pw, ph, pz = lay["clear"] or (PICTURE[0], PICTURE[1], oz)
+    y = FRONT_Y
+    corners = {"opening_tl": (-ow / 2, y, oz + oh / 2), "opening_tr": (ow / 2, y, oz + oh / 2),
+               "opening_bl": (-ow / 2, y, oz - oh / 2), "opening_br": (ow / 2, y, oz - oh / 2),
+               "picture_tl": (-pw / 2, PICTURE_Y, pz + ph / 2), "picture_tr": (pw / 2, PICTURE_Y, pz + ph / 2),
+               "picture_bl": (-pw / 2, PICTURE_Y, pz - ph / 2), "picture_br": (pw / 2, PICTURE_Y, pz - ph / 2)}
+    cross = objects["cross"]
+    rest = rest_point()
+    anchors = [{"name": k, "point": [round(v, 4) for v in p], "dir": [0.0, -1.0, 0.0], "normal": [0.0, -1.0, 0.0]}
+               for k, p in corners.items()]
+    anchors += [{"name": "roof", "point": [0.0, 0.0, h], "dir": [0.0, -1.0, 0.0], "normal": [0.0, 0.0, 1.0]},
+                {"name": "cross_rest", "point": [REST[0], REST[1], h], "dir": [1.0, 0.0, 0.0],
+                 "normal": [0.0, 0.0, 1.0]},
+                {"name": "slot", "point": [0.0, round(0.5 * (SLOT[1] + SLOT[2]), 4), h], "dir": [1.0, 0.0, 0.0],
+                 "normal": [0.0, 0.0, 1.0]},
+                {"name": "cross", "point": [REST[0], REST[1], h], "object": cross, "dir": [1.0, 0.0, 0.0],
+                 "normal": [0.0, 0.0, 1.0]}]
+    anchors += [{"name": k, "point": [round(float(v), 4) for v in rest + np.array(off)], "object": objects[k],
+                 "dir": [1.0 if off[0] > 0 else -1.0, 0.0, 0.0], "normal": [0.0, 0.0, 1.0]} for k, off in HOLDS.items()]
+    anchors += [{"name": k, "point": list(p), "dir": [0.0, -1.0, 0.0], "normal": [0.0, 0.0, 1.0]}
+                for k, p in WRISTS.items()]
+    use = {"anchor": anchors,
+           "surface": [{"name": "opening", "center": [0.0, y, oz], "normal": [0.0, -1.0, 0.0], "up": [0.0, 0.0, 1.0],
+                        "size": [ow, oh]},
+                       {"name": "picture", "center": [0.0, PICTURE_Y, round(pz, 4)], "normal": [0.0, -1.0, 0.0],
+                        "up": [0.0, 0.0, 1.0], "size": [round(pw, 4), round(ph, 4)]}],
+           "rest": [{"name": "roof_back", "type": "edge", "a": [-w / 2, y + d, h], "b": [w / 2, y + d, h],
+                     "normal": [0.0, 0.0, 1.0]}],
+           "look": [{"name": "opening", "point": [0.0, y, oz]},
+                    {"name": "cross", "point": [REST[0], REST[1], h], "object": cross}]}
+    return {"size": [w, d, round(h + PEDIMENT[1], 4)], "origin": "floor_center", "front": "-Y", "slots": dict(roles),
+            "use": use, "colliders": colliders,
+            "toy": {"lift": [list(k) for k in o["lift"]], "tilt": [list(k) for k in o["tilt"]],
+                    "rock": [list(k) for k in o["rock"]], "objects": objects}}
+
+
+# ===================================================================================================================
+# outlines (closed polygons (n, 2) of (x, z))
+# ===================================================================================================================
+def normals(P):
+    """Outward unit normals at the vertices of the counter-clockwise closed polygon P."""
+    a = np.roll(P, -1, 0) - P
+    b = P - np.roll(P, 1, 0)
+    t = a / np.maximum(np.linalg.norm(a, axis=1), 1e-12)[:, None] + b / np.maximum(np.linalg.norm(b, axis=1), 1e-12)[:, None]
+    t = t / np.maximum(np.linalg.norm(t, axis=1), 1e-12)[:, None]
+    return np.stack([t[:, 1], -t[:, 0]], 1)
+
+
+def resample(P, step):
+    """Points every `step` metres along the closed polygon P (from its first point)."""
+    P = np.asarray(P, float)
+    Q = np.vstack([P, P[:1]])
+    s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(Q, axis=0), axis=1))])
+    n = max(int(round(s[-1] / step)), 8)
+    q = np.linspace(0.0, s[-1], n + 1)[:-1]
+    return np.stack([np.interp(q, s, Q[:, 0]), np.interp(q, s, Q[:, 1])], 1)
+
+
+def subdivide(P, step):
+    """The closed polygon P with every edge cut into pieces no longer than `step` (its vertices kept)."""
+    P = np.asarray(P, float)
+    E = np.roll(P, -1, 0) - P
+    k = np.maximum(np.ceil(np.linalg.norm(E, axis=1) / step).astype(int), 1)
+    return np.concatenate([P[i] + E[i] * (np.arange(k[i])[:, None] / k[i]) for i in range(len(P))])
+
+
+def scissor(P, seed, step, snip=0.08, turn=7.0, wobble=0.0016, least=0.004, sag=0.00025):
+    """The smooth closed outline P as scissors cut it: straight snips at most `snip` long (varying) that turn at most `turn`
+    degrees of the curve (none shorter than `least`), their joints up to `wobble` off the line (less on short snips), cut
+    into pieces no longer than `step`; the points inside a snip sag in by `sag` (no three ring points in a line: the face's
+    Delaunay fill keeps every edge of a slightly concave run)."""
+    P = geo.ccw(resample(P, 0.003))
+    e = np.roll(P, -1, 0) - P
+    ang = np.arctan2(e[:, 1], e[:, 0])
+    bend = np.degrees(np.abs((np.diff(np.concatenate([ang, ang[:1]])) + math.pi) % (2.0 * math.pi) - math.pi))
+    seg = np.linalg.norm(e, axis=1)
+    rng = np.random.default_rng(seed)
+    keep, s, b = [0], 0.0, 0.0
+    lim = snip * rng.uniform(0.6, 1.3)
+    for i in range(1, len(P)):
+        s += seg[i - 1]
+        b += bend[i - 1]
+        if s >= least and (s >= lim or b >= turn):
+            keep.append(i)
+            s, b = 0.0, 0.0
+            lim = snip * rng.uniform(0.6, 1.3)
+    if len(keep) > 3 and np.linalg.norm(P[keep[-1]] - P[0]) < least:
+        keep.pop()
+    Q = P[keep]
+    ln = np.linalg.norm(np.roll(Q, -1, 0) - Q, axis=1)
+    short = np.minimum(ln, np.roll(ln, 1))
+    Q = Q + normals(Q) * (rng.uniform(-wobble, wobble, len(Q)) * np.clip(short / 0.02, 0.0, 1.0))[:, None]
+    k = np.maximum(np.ceil(np.linalg.norm(np.roll(Q, -1, 0) - Q, axis=1) / step).astype(int), 1)
+    out = subdivide(Q, step)
+    inner = np.ones(len(out), bool)
+    inner[np.concatenate([[0], np.cumsum(k)[:-1]])] = False             # the snips' joints stay where they are
+    out[inner] -= sag * normals(out)[inner]
+    return out
+
+
+R_EDGE = 0.005                                        # the largest rolled edge (card); paper rolls 0.35 of its thickness
+
+
+def paper_theatre_cut(P, seed, spec, hole=False):
+    """The outline P as scissors cut it, `spec` (snip, wobble, step) (None: as drawn, counter-clockwise). The points
+    inside a snip sag a hair into the paper (a hole's: away from the hole), so the face's fill keeps every edge."""
+    if spec is None:
+        return geo.ccw(np.asarray(P, float))
+    snip, wobble, step = spec
+    return scissor(P, seed, step, snip=snip, wobble=wobble, least=min(0.004, 0.25 * snip),
+                       sag=(-1.0 if hole else 1.0) * min(0.00025, 0.04 * step))
+
+
+TOY_SNIP = (0.02, 0.0004, 0.003)       # scissors at the toy's scale: snip, wobble, step
+TINY_SNIP = (0.006, 0.0002, 0.001)     # a drop, a star
+R_Z90 = ((0.0, -1.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, 1.0))      # a plate's face to +X
+R_ZM90 = ((0.0, 1.0, 0.0), (-1.0, 0.0, 0.0), (0.0, 0.0, 1.0))     # to -X
+R_Z180 = ((-1.0, 0.0, 0.0), (0.0, -1.0, 0.0), (0.0, 0.0, 1.0))    # to +Y
+R_XM90 = ((1.0, 0.0, 0.0), (0.0, 0.0, 1.0), (0.0, -1.0, 0.0))     # to +Z
+R_X90 = ((1.0, 0.0, 0.0), (0.0, 0.0, -1.0), (0.0, 1.0, 0.0))      # to -Z
+
+
+def rect(x0, z0, x1, z1, step=0.004):
+    """The rectangle's outline, its edges cut into pieces of `step` (its corners kept)."""
+    return geo.densify(np.array([[x0, z0], [x1, z0], [x1, z1], [x0, z1]], float), step)
+
+
+def plate(outline, y, thick, mat, seed, cut=TOY_SNIP, holes=(), true_holes=(), front=None, spacing=None, back_mat=None):
+    """A flat piece in the x-z plane, its face toward -y at y (or at `front(x, z)`), `thick` deep: the outline and
+    `holes` cut by scissors (`cut` None: as drawn), `true_holes` as drawn; edges rolled. Material `mat`, its back face
+    (toward +y) `back_mat` when given."""
+    ring = paper_theatre_cut(outline, seed, cut)
+    hs = [paper_theatre_cut(h, seed + 1 + k, cut, hole=True) for k, h in enumerate(holes)]
+    hs += [geo.ccw(np.asarray(h, float)) for h in true_holes]
+    r = min(R_EDGE, 0.35 * thick)
+    size = ring.max(0) - ring.min(0)
+    step = cut[2] if cut else 0.003
+    if spacing is None:
+        spacing = float(np.clip(0.2 * size.min(), max(1.6 * step, 0.0015), 0.012))
+
+    def top(x, z):
+        return (np.full(np.shape(x), y) if front is None else front(x, z))
+
+    def back(x, z):
+        return top(x, z) + thick
+    if hs:
+        m = geo.holed_slab(ring, hs, top, back, r, spacing, mat)
+    else:
+        m = geo.slab(ring, top, back, r=r, n=2, wall=1, spacing=spacing, mat=mat)
+    if back_mat is not None and len(m.T):
+        P = m.V[m.T]
+        n = np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0])
+        m.Tm = np.where(n[:, 1] > 0.5 * np.linalg.norm(n, axis=1), back_mat, m.Tm).astype(m.Tm.dtype)
+    return m
+
+
+def _turned(m, R, t=(0.0, 0.0, 0.0)):
+    m = m.apply(np.asarray(R, float), t)
+    return m if m.volume() > 0 else m.flip()
+
+
+# ===================================================================================================================
+# the theatre
+# ===================================================================================================================
+def _lay(lay):
+    return layout(THEATRE) if lay is None else lay
+
+
+def front_outline(lay=None):
+    """The proscenium's outline (x, z): the front of the box and the low gable over the roof."""
+    lay = _lay(lay)
+    hw, h = lay["width"] / 2, SIZE[2]
+    a, rise = lay["pediment"]
+    return geo.densify(np.array([[-hw, 0.0], [hw, 0.0], [hw, h], [a, h], [0.0, h + rise], [-a, h], [-hw, h]]), 0.003)
+
+
+def opening(lay=None):
+    """The opening cut in the front (x, z): a true rectangle."""
+    ow, oh, oz = _lay(lay)["hole"]
+    return rect(-ow / 2, oz - oh / 2, ow / 2, oz + oh / 2)
+
+
+def box_meshes(seed, lay=None):
+    """The front (with its opening, material `front`), the sides, the roof (with its slot), the back and the base
+    (material `box`), every inside face `inside` (the box is empty and light), in the theatre's frame."""
+    lay = _lay(lay)
+    M = {r: i for i, r in enumerate(MATS)}
+    hw, d, h = lay["width"] / 2, SIZE[1], SIZE[2]
+    t, y0, ins = CARD_T, FRONT_Y, M["inside"]
+    front = plate(front_outline(lay), y0, t, M["front"], kit.seed_of(seed, "front"), true_holes=[opening(lay)],
+                  spacing=0.009, back_mat=ins)
+    yb, yt = y0 + t, y0 + d                                  # behind the front .. the back's face
+    side = rect(yb, 0.0, yt, h - t)
+    walls = [_turned(plate(side * (1.0, 1.0), -hw, t, M["box"], kit.seed_of(seed, "side_R"), back_mat=ins), R_Z90),
+             _turned(plate(side * (-1.0, 1.0), -hw, t, M["box"], kit.seed_of(seed, "side_L"), back_mat=ins), R_ZM90)]
+    back = rect(-hw + t, 0.0, hw - t, h - t)
+    walls.append(_turned(plate(back, -yt, t, M["box"], kit.seed_of(seed, "back"), back_mat=ins), R_Z180))
+    sl, s0, s1 = SLOT
+    roof = rect(-hw, yb, hw, yt)
+    slot = rect(REST[0] - sl, s0, REST[0] + sl, s1, 0.003)
+    walls.append(_turned(plate(roof, -h, t, M["box"], kit.seed_of(seed, "roof"), holes=[slot], spacing=0.008,
+                               back_mat=ins), R_XM90))
+    base = rect(-hw + t, -yt, hw - t, -yb)
+    walls.append(_turned(plate(base, 0.0, t, M["box"], kit.seed_of(seed, "base"), spacing=0.01, back_mat=ins), R_X90))
+    return geo.merge([front] + walls)
+
+
+def decor_meshes(seed, lay=None):
+    """The pieces glued on the front: the gilt band round the opening, a panel on each pillar (where there is room),
+    the medallion on the header under the gable with its star."""
+    lay = _lay(lay)
+    M = {r: i for i, r in enumerate(MATS)}
+    ow, oh, oz = lay["hole"]
+    g0, g1 = TRIM
+    y = FRONT_Y
+    lay_t = PAPER_T * 0.6
+    out = [plate(rect(-ow / 2 - g1, oz - oh / 2 - g1, ow / 2 + g1, oz + oh / 2 + g1), y - lay_t, lay_t, M["trim"],
+                 kit.seed_of(seed, "trim"), holes=[rect(-ow / 2 - g0, oz - oh / 2 - g0, ow / 2 + g0, oz + oh / 2 + g0)],
+                 spacing=0.006)]
+    hw = lay["width"] / 2
+    x0, x1 = ow / 2 + g1 + 0.006, hw - 0.008
+    if x1 - x0 >= 0.012:
+        for s in (-1.0, 1.0):
+            panel = geo.rrect(x1 - x0, oh, 0.006, 3) + (s * 0.5 * (x0 + x1), oz)
+            out.append(plate(panel, y - lay_t, lay_t, M["panel"], kit.seed_of(seed, "panel", s)))
+    r, zc = lay["medal"]
+    out.append(plate(geo.ellipse(r, r, 48) + (0.0, zc), y - lay_t, lay_t, M["medal"], kit.seed_of(seed, "medal")))
+    star = star_outline(lay["star"], _rng(seed, "toy star")) + (0.0, zc)
+    out.append(plate(star, y - 2 * lay_t, lay_t, M["star"], kit.seed_of(seed, "star"), cut=TINY_SNIP))
+    return geo.merge(out)
+
+
+def valance_meshes(seed, lay=None):
+    """The scalloped valance behind the front, hanging into the opening's top (in front of the picture's top edge),
+    the gilt fringe showing under each scallop, a gilt drop at each cusp."""
+    lay = _lay(lay)
+    M = {r: i for i, r in enumerate(MATS)}
+    ow, oh, oz = lay["hole"]
+    low, cusp, n = lay["valance"]
+    top = oz + oh / 2
+    x0, x1 = -ow / 2 - 0.015, ow / 2 + 0.015
+    sw = (x1 - x0) / n
+    zc = top - cusp
+    y = FRONT_Y + CARD_T + 0.0005
+
+    def outline(b):
+        a = np.linspace(math.pi, 2.0 * math.pi, 13)
+        pts = [np.stack([x0 + sw * (i + 0.5) + 0.5 * sw * np.cos(a), zc + b * np.sin(a)], 1)[(1 if i else 0):]
+               for i in range(n)]                       # each cusp once
+        return np.vstack([[[x0, top + 0.03]], np.vstack(pts), [[x1, top + 0.03]]])
+    out = [plate(outline(low - cusp), y, PAPER_T, M["valance"], kit.seed_of(seed, "valance")),
+           plate(outline(low - cusp + FRINGE), y + PAPER_T + 0.0003, PAPER_T, M["fringe"],
+                 kit.seed_of(seed, "fringe"))]
+    tw, th, tz = TASSEL
+    for i in range(1, n):
+        x = x0 + sw * i
+        drop = geo.ellipse(tw, th, 20) + (x, zc - tz)
+        out.append(plate(drop, y - 0.0008, 0.0006, M["fringe"], kit.seed_of(seed, "tassel", i), cut=TINY_SNIP))
+    return geo.merge(out)
+
+
+def curtain_mesh(side, seed, lay=None):
+    """One curtain (side -1 at -X, +1 at +X) drawn back: an accordion-folded sheet hung behind the valance, its inner
+    edge swagged in under the valance's ends and tied back at the pillar (a booth's: straight down the clear opening's
+    side), the skirt standing on the stage's floor; a gilt band round it at the tie."""
+    lay = _lay(lay)
+    M = {r: i for i, r in enumerate(MATS)}
+    x_top, x_tie, z_tie, outer, pleats, gather, swag = lay["curtain"]
+    ow, oh, oz = lay["hole"]
+    z0, z1 = oz - oh / 2, oz + oh / 2 + 0.015
+    if swag:
+        p0, c1 = np.array([x_top, z1]), np.array([x_top * 1.02, z_tie + 0.6 * (z1 - z_tie)])
+        p1, p2 = np.array([x_tie, z_tie]), np.array([x_tie - 0.005, z0])
+        c2 = np.array([x_tie + 0.003, 0.5 * (z_tie + z0)])
+        s = np.linspace(0.0, 1.0, 24)[:, None]
+        upper = (1 - s) ** 2 * p1 + 2 * (1 - s) * s * c1 + s ** 2 * p0
+        lower = (1 - s) ** 2 * p2 + 2 * (1 - s) * s * c2 + s ** 2 * p1
+        inner = np.vstack([lower, upper[1:]])
+    else:
+        inner = np.stack([np.full(24, x_tie), np.linspace(z0, z1, 24)], 1)
+    paper = float(np.abs(inner[:, 0] - outer).max()) * gather
+    c = Curtain("curtain", side, (0.0, 0.0, 0.0), side * outer, inner[:, 1], side * inner[:, 0], z_tie, pleats,
+                   paper, None)
+    z = np.linspace(z0, z1, 32)
+    u = np.linspace(0.0, 1.0, 4 * pleats + 1)
+    U, Z = np.meshgrid(u, z)
+    rng = np.random.default_rng(seed)
+    Z[0] = z0 + 0.002 * np.abs(np.sin(math.pi * pleats * u)) + rng.uniform(0.0, 0.0006, len(u))
+    X, Y = pleat(c, U, Z)
+    yc, t = FRONT_Y + CARD_T + 0.0072, PAPER_T
+    nr, nu = U.shape
+    F = np.stack([X, yc + Y - 0.5 * t, Z], -1).reshape(-1, 3)
+    B = np.stack([X, yc + Y + 0.5 * t, Z], -1).reshape(-1, 3)
+    V = np.concatenate([F, B])
+    off = nr * nu
+    idF = np.arange(off).reshape(nr, nu)
+    i, j = np.meshgrid(np.arange(nr - 1), np.arange(nu - 1), indexing="ij")
+    qf = np.stack([idF[i, j], idF[i, j + 1], idF[i + 1, j + 1], idF[i + 1, j]], -1).reshape(-1, 4)
+    loop = ([idF[0, jj] for jj in range(nu)] + [idF[ii, nu - 1] for ii in range(1, nr)]
+            + [idF[nr - 1, jj] for jj in range(nu - 2, -1, -1)] + [idF[ii, 0] for ii in range(nr - 2, 0, -1)])
+    a = np.array(loop)
+    b = np.roll(a, -1)
+    sheet = geo.Mesh(V, np.concatenate([qf, qf[:, ::-1] + off, np.stack([b, a, a + off, b + off], 1)]),
+                   mat=M["curtain"])
+    sheet = sheet if sheet.volume() > 0 else sheet.flip()
+    xi = side * float(np.interp(z_tie, c.inner_z, np.abs(c.inner_x)))
+    _x, ys = pleat(c, np.linspace(0.0, 1.0, 4 * pleats + 1), np.full(4 * pleats + 1, z_tie))
+    cx, aw, ad = 0.5 * (xi + side * outer), 0.5 * abs(xi - side * outer) + 0.0015, float(np.abs(ys).max()) + 0.0015
+    th = np.linspace(0.0, 2.0 * math.pi, 32, endpoint=False)
+    path = np.stack([cx + aw * np.cos(th), yc + ad * np.sin(th), np.full(len(th), z_tie)], 1)
+    band = geo.sweep(path, np.array([[-0.0007, -0.003], [0.0, -0.003], [0.0, 0.003], [-0.0007, 0.003]]), closed=True,
+                   mat=M["fringe"]).weld()
+    band = band if band.volume() > 0 else band.flip()
+    return geo.merge([sheet, band])
+
+
+# ===================================================================================================================
+# the cross, its threads
+# ===================================================================================================================
+def cross_mesh():
+    """The control: the stirrer along Y lying under, the one across (the hand bar) over it, tied where they cross, a
+    thread knotted under each end; its origin the middle of the lower stirrer's underside."""
+    M = {r: i for i, r in enumerate(MATS)}
+    L, w, t = STIRRER
+    lower = geo.rounded_panel(geo.stadium(w, L, 6), t, r_edge=0.0005, mat=M["wood"])
+    upper = geo.rounded_panel(geo.stadium(L, w, 6), t, r_edge=0.0005, mat=M["wood"]).moved((0.0, 0.0, t))
+    r = 0.00045
+    parts = [lower, upper]
+    for dvec in ((1.0, 1.0), (1.0, -1.0)):                 # the lashing: two loops round both sticks
+        dv = np.array([dvec[0], dvec[1], 0.0]) / math.sqrt(2.0)
+        phi = np.linspace(0.0, 2.0 * math.pi, 16, endpoint=False)
+        pts = np.outer(0.8 * w * np.cos(phi), dv) + np.outer(1.1 * t + r, (0.0, 0.0, 1.0)) * np.sin(phi)[:, None]
+        parts.append(geo.tube(pts + (0.0, 0.0, t), r, sides=5, closed=True, mat=M["thread"]))
+    for kx, ky in THREADS.values():
+        along_y = kx == 0.0
+        zc = 0.5 * t if along_y else 1.5 * t
+        phi = np.linspace(0.0, 2.0 * math.pi, 14, endpoint=False)
+        a, b = (w / 2 + r) * np.cos(phi), (t / 2 + r) * np.sin(phi)
+        ring = (np.stack([a + kx, np.full(14, ky), zc + b], 1) if along_y
+                else np.stack([np.full(14, kx), a + ky, zc + b], 1))
+        parts.append(geo.tube(ring, r, sides=5, closed=True, mat=M["thread"]))
+        parts.append(geo.tube(np.array([[kx, ky, zc], [kx, ky, -0.0015]]), 1.7 * r, sides=6, mat=M["thread"]))
+    return geo.merge([m if m.volume() > 0 else m.flip() for m in parts])
+
+
+def thread_mesh(radius, mat):
+    """A thread a metre long from the origin straight down (its object is scaled along Z to the thread's length)."""
+    return geo.tube(np.array([[0.0, 0.0, 0.0], [0.0, 0.0, -1.0]]), radius, sides=6, mat=mat)
+
+
+FLAT = "card and paper: a toy on a café table"
+
+
+def _paper(name, spec, slots, what):
+    c = kit.rgb(spec, slots, what)
+    return kit.materials.parent_cutout_mats.paper(name, c, tuple(min(1.0, 1.1 * v + 0.02) for v in c))
+
+
+def _mats(name, roles, slots, kind, order):
+    return [_paper(f"{name}_{role}", roles[role], slots, f"{kind}: {role}") for role in order]
+
+
+def _obj(name, mesh, parent, mats, loc=(0.0, 0.0, 0.0)):
+    o = kit.mesh_object(name, mesh, parent, lambda i: mats[i], loc=loc)
+    o.rotation_mode = "XYZ"
+    return o
+
+
+def _empty(name, parent, loc=(0.0, 0.0, 0.0), size=0.01):
+    o = kit.empty(name, parent, size=size, loc=loc)
+    return o
+
+
+def _grid(o):
+    clock = kit.clock
+    f0, fps = clock.frame0, clock.fps
+    return Grid(clock.start, clock.end, f0, fps, o["step"], o["step_from"], o["on"])
+
+
+def _key(o, path, grid, values, index=None):
+    """Keys on the grid: values (n,) on one index, or (n, k) on indices 0..k-1; a channel that never changes is set."""
+    V = np.asarray(values, float)
+    cols = [(index, V)] if V.ndim == 1 else list(enumerate(V.T))
+    for i, v in cols:
+        if np.ptp(v) < 1e-9:
+            now = list(getattr(o, path))
+            now[i] = float(v[0])
+            setattr(o, path, now)
+        else:
+            kit.set_fcurve(o, path, i, grid.keys, v, interp=grid.interp)
+
+
+name = kit.name
+root = kit.root
+slots = dict(slots or {})
+O = theatre_options(slots)
+lay = layout(O)
+roles = kit.roles(slots, ROLES, "paper_toy_theatre")
+mats = _mats(name, roles, slots, "paper_toy_theatre", MATS)
+seed = O["seed"]
+kit.exempt(_obj(f"{name}_box", box_meshes(seed, lay), root, mats), FLAT)
+kit.exempt(_obj(f"{name}_decor", decor_meshes(seed, lay), root, mats), FLAT)
+kit.exempt(_obj(f"{name}_valance", valance_meshes(seed, lay), root, mats), FLAT)
+for side, tag in ((1, "L"), (-1, "R")):
+    kit.exempt(_obj(f"{name}_curtain_{tag}", curtain_mesh(side, seed + side, lay), root, mats), FLAT)
+cross = kit.exempt(_obj(f"{name}_cross", cross_mesh(), root, mats, loc=tuple(rest_point())),
+                  "flat stirrers: a toy's control")
+grid = _grid(O)
+t = grid.times
+loc, turn = cross_motion(O, grid, t)
+_key(cross, "location", grid, loc)
+_key(cross, "rotation_euler", grid, turn, index=1)
+thread = MATS.index("thread")
+names = {"cross": cross.name, "threads": {}}
+for k, off in HOLDS.items():                       # her hands' places, riding the cross
+    names[k] = _empty(f"{name}_{k}", cross, off).name
+for k, (eul, length, knot) in threads(O, grid, t).items():
+    th = _obj(f"{name}_thread_{k}", thread_mesh(O["thread_r"], thread), root, mats)
+    _key(th, "location", grid, knot)
+    _key(th, "rotation_euler", grid, eul)
+    _key(th, "scale", grid, length, index=2)
+    names["threads"][k] = th.name
+w, d, h = lay["width"], SIZE[1], SIZE[2]
+col = kit.mesh_object(f"{name}_col", geo.rounded_box((w, d, h), center=(0.0, 0.0, 0.5 * h), r=0.006), root,
+                     lambda i: mats[0])
+kit.as_collider(col)
+kit.exempt(col, "a collider: never rendered")
+colliders = [{"type": "box", "object": col.name, "rnd": 0.006, "tag": name}]
+kit.card(card(name, O, roles, names, colliders))

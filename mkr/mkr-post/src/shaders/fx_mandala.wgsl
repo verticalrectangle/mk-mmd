@@ -1,7 +1,7 @@
-// Stickers laid as mkmmd.mandala.lay lays them (a mandala's copies, its figure in the middle): each within its box of
+// Stickers laid as mandala.lay lays them (a mandala's copies, its figure in the middle): each within its box of
 // the picture (P.bw x P.bh at (P.x0, P.y0)), the tile warped into it (fx/figure.rs), then `lay_merge` puts the edge
 // under the picture (`a` in the box plane `aux2`'s .x for the shadow), `lay_put` the shadow under both and the sticker
-// over the picture. `figure_cut` and `figure_tile` make a tile of the figure itself (mkmmd.mandala.figure_tile).
+// over the picture. `figure_cut` and `figure_tile` make a tile of the figure itself (mandala.figure_tile).
 
 struct Params {
     bw: u32,            // the box (or the tile)
@@ -82,7 +82,8 @@ fn figure_cut(@builtin(global_invocation_id) id: vec3<u32>) {
     let o = (P.y0 + id.y) * P.w + P.x0 + id.x;
     let m = aux[o].x;
     dst[i] = vec4<f32>(m, 0.0, 0.0, 0.0);
-    aux2[i] = vec4<f32>(src[o].xyz * m, 0.0);
+    // a print's plates as they are, a picture times what covers it
+    aux2[i] = vec4<f32>(src[o].xyz * select(m, 1.0, P.pad0 == 1u), 0.0);
 }
 
 // figure_tile: the tile (P.bw x P.bh, P.pad round the cut part) from the cut part resized (`src` its coverage, `aux`
@@ -106,6 +107,9 @@ fn figure_tile(@builtin(global_invocation_id) id: vec3<u32>) {
     var rgb = P.edge.xyz * cov;
     if (P.fill == 0u) {
         rgb = min(clamp(aux[j].xyz, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(cov));
+    }
+    if (P.pad0 == 1u) {
+        rgb = aux[j].xyz;
     }
     dst[i] = vec4<f32>(rgb, cov);
     aux2[i] = vec4<f32>(cov, 0.0, 0.0, 0.0);

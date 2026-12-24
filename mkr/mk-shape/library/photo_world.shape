@@ -1,0 +1,20 @@
+"""Nothing spatial: the set root is only an empty, and the photo is in WORLD directions."""
+import math
+
+import numpy as np
+
+FAR = 1.0e5                       # distance of the card's look points (m): far enough to be a direction
+
+
+def to_root(v, yaw):
+    """A world-space vector in the frame of a root turned by `yaw` (radians) about Z."""
+    c, s = math.cos(yaw), math.sin(yaw)
+    return np.array([c * v[0] + s * v[1], -s * v[0] + c * v[1], v[2]])
+
+
+root = kit.root
+palette = kit.colors
+spec = slots
+toward = kit.photo_world(spec)
+look = [{"name": "centre", "point": to_root(toward * FAR, root.rotation_euler[2]).tolist()}]
+kit.card({"kind": "photo_world", "paths": {}, "use": {"look": look, "surface": []}, "colliders": [], "lights": []})

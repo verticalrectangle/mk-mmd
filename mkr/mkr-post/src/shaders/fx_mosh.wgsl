@@ -1,5 +1,5 @@
 // needs sample.wgsl
-// mkmmd.framefx.mosh_step, mosh_carry and FrameFx._mosh: the held picture carried along block moves, and mixed over
+// framefx.mosh_step, mosh_carry and FrameFx._mosh: the held picture carried along block moves, and mixed over
 // the frame.
 //   step   the held picture one frame on along the cut's own motion: each pixel takes what stood its block's move
 //          behind it (cv2.remap at (x - mx, y - my), INTER_LINEAR, BORDER_REPLICATE; with `edges` BORDER_CONSTANT

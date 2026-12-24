@@ -1,0 +1,37 @@
+"""Character spec: TOML files with `include` lists, merged into one dict.
+
+A spec is one TOML file whose `[model]` table lists the parts to build and the files to merge:
+
+    [model]
+    name = "rin"
+    parts = ["body", "head", "hair", "outfit"]
+    include = ["proportions.toml", "colors.toml", "body.toml"]     # relative to this file; `~` works
+    out = "~/mk-assets/models/rin_mk"
+    seed = 1
+
+Included files are merged first, in order (later files override earlier ones), then the including file's own content
+on top. Tables merge key by key; every other value (lists included) is replaced. Included files may have their own
+`[model] include`. The merged dict keeps no `include` key; `Spec.files` lists every file read, in merge order.
+
+Model bases: `include = ["base:girl"]` merges a complete character shipped with mk (`mkr/mk-model-core/bases/girl/model.toml`
+and what it includes) under the file's own tables, and a path value `"base:girl/hand.npz"` names a file inside that
+base. A character made with `mk model new` is such a file: the base, then only what it changes (docs/model_base.md).
+
+    spec = load("model.toml")
+    spec["hair"]["length"]        # a plain dict
+    spec.get_path("model.out")    # Path with `~` expanded
+    spec.digest()                 # sha1 of the merged content (cache keys)
+
+Unread keys: the builders see the spec through `watch(spec)`, which notes every key they read (also through `merge`
+with their defaults); `unread(watched)` lists the rest, so a misspelt or invented key is reported, not silently ignored.
+"""
+
+
+def expand(path, base=None):
+    """A path of the spec as a whole one: against the spec's folder, or `base:NAME/file`."""
+    return under(str(path))
+
+
+def merge(a, b):
+    """`b` over `a` (None: nothing), tables key by key; a new dict. What is read of the spec through it is noted."""
+    return merged(a, b)

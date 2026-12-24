@@ -1,4 +1,4 @@
-//! The bend fit against mkmmd/core/bend.py's numpy (cases in tests/data/bend, written by its `cases.py`): a seeded
+//! The bend fit against bend's numpy (cases in tests/data/bend, written by its `cases.py`): a seeded
 //! synthetic mesh (open and closed fans, sharp edges, flat faces, faces wound the other way, an edge of three faces)
 //! and a crop of the girl base's body with Blender's corner normals. The fans and every integer choice identical, alpha
 //! and beta and the rebuilt normals within 1e-7 (numpy's `arccos` and ours differ by an ulp; near 1 that is 1e-8 of an
@@ -132,10 +132,8 @@ fn check(dir: &Path, name: &str) {
     let k = sp.len() / nv;
     let shapes: Vec<Shape> =
         (0..k).map(|i| Shape { positions: &sp[i * nv..(i + 1) * nv], normals: &sn[i * nl..(i + 1) * nl] }).collect();
-    let fit = topo.fit(&rest, &rest_cn, &shapes, None);
+    let fit = topo.fit(&rest, &rest_cn, &shapes);
     same_fit(name, &fit, &c.fit("fit_"));
-    let (pr, po) = (c.u32s("prior_ref"), c.u32s("prior_other"));
-    same_fit(&format!("{name} (prior)"), &topo.fit(&rest, &rest_cn, &shapes, Some((&pr, &po))), &c.fit("prior_fit_"));
 
     // the rebuild: the bake's arrays (a baked vertex per corner) and per corner on Blender's vertices
     let want = c.f64s("normals");

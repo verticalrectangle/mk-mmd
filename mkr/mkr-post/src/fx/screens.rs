@@ -1,4 +1,4 @@
-//! screens: a wall of toy televisions (or roundels) on the canvas's grid (mkmmd.gpufx.screens works out the layout,
+//! screens: a wall of toy televisions (or roundels) on the canvas's grid (screens works out the layout,
 //! which set shows which clip's frame and which have just landed; shaders/fx_screens.wgsl). Each set is drawn in its
 //! tile on cells of `cell` px from the frame's top-left corner: a television is a rounded box in its colour, a canvas
 //! pixel of outline, two knobs, an aerial, a checker drop shadow, and on its screen its clip's frame (decoded by
@@ -123,14 +123,13 @@ impl Effect for Screens {
         let mut flags = 0u32;
         let mut cov = src.clone();
         let skip = self.figure.as_ref().map_or(0, |f| f.inputs().len());
-        if let Some(c) = &self.figure {
-            if !matches!(figure::support(cx, c, &files[0]), Some(None)) {
+        if let Some(c) = &self.figure
+            && !matches!(figure::support(cx, c, &files[0]), Some(None)) {
                 let plane = cx.scratch("screens.cov", plane_bytes(w, h));
                 figure::cut(cx, c, files, &plane, None);
                 cov = plane;
                 flags |= 1;
             }
-        }
         let mut planes = Vec::new();
         for (k, shown) in self.clips.iter().enumerate() {
             let s = &shown.source;

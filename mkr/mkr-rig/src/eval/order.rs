@@ -22,7 +22,7 @@ pub(super) enum Step {
 }
 
 /// An IK tree (`ik::trees`) of an armature: its goals index the armature's `iks`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Tree {
     pub arm: usize,
     pub ik: ik::Tree,
@@ -114,6 +114,25 @@ impl Graph {
         self.trees_of[a][b].last().map_or(self.bone_base[a] + b, |&t| self.tree_base + t)
     }
 
+    pub fn id(&self, s: Step) -> usize {
+        match s {
+            Step::Object(o) => o,
+            Step::Bone(a, b) => self.bone_base[a] + b,
+            Step::Tree(t) => self.tree_base + t,
+            Step::Driver(i) => self.driver_base + i,
+        }
+    }
+
+    /// The nodes a step reads.
+    pub fn deps(&self, s: Step) -> &[usize] {
+        &self.deps[self.id(s)]
+    }
+
+    /// The node that gives bone `b` as it stands before tree `t`: the last earlier tree that holds it, else its own.
+    pub fn bone_before(&self, a: usize, b: usize, t: usize) -> usize {
+        self.trees_of[a][b].iter().rev().find(|&&x| x < t).map_or(self.bone_base[a] + b, |&x| self.tree_base + x)
+    }
+
     /// The node of transform driver `i`.
     pub fn driver(&self, i: usize) -> usize {
         self.driver_base + i
@@ -122,6 +141,37 @@ impl Graph {
     /// Every step, in order.
     pub fn steps(&self) -> Vec<Step> {
         self.order.iter().map(|&id| self.step(id)).collect()
+    }
+
+    /// This graph with objects put at the end of the objects (`live`: which are evaluated) that depend on nothing and that
+    /// nothing depends on: [`graph`]'s own order with them, which takes the smallest ready node first.
+    pub fn with_objects(&self, live: &[bool]) -> Graph {
+        let (n, k) = (self.n_obj, live.len());
+        let moved = |id: usize| if id < n { id } else { id + k };
+        let old = |d: &[Vec<usize>]| d.iter().map(|d| d.iter().map(|&id| moved(id)).collect()).collect::<Vec<_>>();
+        let mut deps = Vec::with_capacity(self.deps.len() + k);
+        deps.extend(old(&self.deps[..n]));
+        deps.resize_with(n + k, Vec::new);
+        deps.extend(old(&self.deps[n..]));
+        // ready from the start, they come once no old object is, before the first of what follows the objects
+        let at = self.order.iter().position(|&id| id >= n).unwrap_or(self.order.len());
+        let mut order = Vec::with_capacity(self.order.len() + k);
+        order.extend_from_slice(&self.order[..at]);
+        order.extend((0..k).filter(|&i| live[i]).map(|i| n + i));
+        order.extend(self.order[at..].iter().map(|&id| moved(id)));
+        let mut ik_objects = self.ik_objects.clone();
+        ik_objects.resize(n + k, false);
+        Graph {
+            n_obj: n + k,
+            bone_base: self.bone_base.iter().map(|b| b + k).collect(),
+            tree_base: self.tree_base + k,
+            driver_base: self.driver_base + k,
+            trees_of: self.trees_of.clone(),
+            deps,
+            order,
+            ik_bones: self.ik_bones.clone(),
+            ik_objects,
+        }
     }
 
     /// The steps of the nodes `wanted` and of everything they depend on, in order.
@@ -172,10 +222,6 @@ pub(super) fn graph(
         }
     }
     let mut g = Graph { n_obj, bone_base, tree_base, driver_base, trees_of, deps: vec![Vec::new(); n], order: Vec::new(), ik_bones: Vec::new(), ik_objects: Vec::new() };
-    // Bone `b` as it stands before tree `before` (the last earlier tree that holds it, else its own node).
-    let bone_before = |g: &Graph, a: usize, b: usize, before: usize| {
-        g.trees_of[a][b].iter().rev().find(|&&t| t < before).map_or(g.bone_base[a] + b, |&t| g.tree_base + t)
-    };
     let final_target = |g: &Graph, t: &Target| match *t {
         Target::Object(o) => objects[o].live.then_some(o),
         Target::Bone { arm, bone, .. } => Some(g.final_bone(arm, bone)),
@@ -203,7 +249,7 @@ pub(super) fn graph(
             if let Some(p) = bone.parent {
                 // The parent as it stands when this bone's first tree starts (final, when the bone is in none).
                 deps[id].push(match g.trees_of[a][b].first() {
-                    Some(&t) => bone_before(&g, a, p, t),
+                    Some(&t) => g.bone_before(a, p, t),
                     None => g.final_bone(a, p),
                 });
             }
@@ -214,7 +260,7 @@ pub(super) fn graph(
     for (t, tree) in trees.iter().enumerate() {
         let arm = &arms[tree.arm];
         let id = tree_base + t;
-        deps[id].extend(tree.ik.bones.iter().map(|&b| bone_before(&g, tree.arm, b, t)));
+        deps[id].extend(tree.ik.bones.iter().map(|&b| g.bone_before(tree.arm, b, t)));
         for &(k, _) in &tree.ik.goals {
             let ik = &arm.iks[k];
             deps[id].extend(final_target(&g, &ik.target));

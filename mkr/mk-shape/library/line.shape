@@ -1,0 +1,235 @@
+"""    [[prop]]
+    name = "tightrope"
+    card = "library:line"
+    at = [-2.0, 0.0, 0.0]
+    slots = { length = 40, ticks = 0.6, bar = 4, ripples = [[3.79, 4.5, -0.04]] }   # [t, x, amp]
+    [[key]]                                   # the line retracts into its +X end and shoots back out
+    target = "tightrope"
+    prop = "extent"
+    keys = [[17.36, 1.0], [17.42, 0.0], [17.83, 0.0], [17.86, 1.0]]
+
+    [[prop]]
+    name = "bh"
+    card = "library:hole"                     # a black sphere: root property `breathe` scales it
+    at = [38.0, 0.0, 0.0]
+    slots = { radius = 1.6 }
+
+    [[prop]]
+    name = "board"
+    card = "library:round_board"              # rings `board_r<i>` turn by omega_i * `phase`; overlays `board_hot_r<i>s<j>`
+    at = [38.0, 0.0, 0.0]
+    slots = { inner = 2.4, width = 0.9, rings = 6, sectors = 16 }
+
+    [[prop]]
+    name = "knight1"
+    card = "library:chess"
+    parent = "board_r3"                       # it rides the ring
+    slots = { piece = "knight", height = 2.2, color = "#F4F6FF", metal = 0.6 }
+
+    [[prop]]
+    name = "sky"
+    card = "library:stars"                    # flat stars facing -Y: [x, z, size, t] in the root's frame
+    at = [0.0, 3.0, 0.0]
+    slots = { points = [[1.0, 2.2, 1.0, 0.0], [1.6, 2.6, 0.8, 0.38]], lines = true }
+
+    [[prop]]
+    name = "ground"
+    card = "library:floor"                    # to the horizon: mirror | chess | grid | asphalt
+    slots = { kind = "chess", cell = 2.0, color = "text", fade = [40, 220] }   # fade_to = "clear": the world beyond
+
+    [[prop]]
+    name = "warp"
+    card = "library:starfield"                # streaks along -X past the root, two tiles leapfrogging
+    slots = { speed = 14, streak = 1.2, surge = [[11.0, 0.0], [12.2, 90.0]] }
+
+    [[prop]]
+    name = "accretion"
+    card = "library:disc"                     # a glowing ring round the hole, its streaks orbiting (Kepler)
+    at = [38.0, 0.0, 0.0]
+    rot = [12.0, 0.0, 0.0]
+    slots = { inner = 2.0, outer = 7.5, color = "iris", spin = 0.3 }
+
+Objects: line `<name>_seg<k>` (k from the anchor) and `<name>_tick<j>` (tagged `mk_line`), hole `<name>_shadow` (tagged
+`mk_hole` = its radius), board `<name>_r<i>` and `<name>_hot_r<i>s<j>` (hidden: a [[key]] on `hide_render` shows an
+attacked square), chess `<name>_piece`, stars `<name>_star<i>` and `<name>_line<i>` (from star i to i + 1), floor
+`<name>_floor`, starfield `<name>_tile0` / `<name>_tile1`, disc `<name>_disc`.
+Materials `<name>_line`, `<name>_shadow`, `<name>_light` / `<name>_dark` / `<name>_hot`, `<name>_piece`, `<name>_star`,
+`<name>_floor`, `<name>_disc`: a vector look's `[vector] materials` rules give them tones by these names."""
+import math
+
+import numpy as np
+
+LINE = {"length": 40.0, "radius": 0.012, "seg": 0.25, "anchor": "end", "ticks": 0.0, "bar": 4, "tick": [0.05, 0.12],
+        "tick_width": 0.006, "color": "text", "ripples": [], "ripple": {}}
+RIPPLE = {"speed": 7.0, "decay": 0.3, "width": 0.5, "life": 1.0}
+MIN_SCALE = 0.0005           # never exactly 0: a singular matrix upsets everything that inverts one
+
+
+def options(defaults, slots, what):
+    """The prop's options: `defaults` with the `slots` given laid over them. A slot that is no option and no palette
+    colour override (`#hex` under a palette slot's name) is a SpaceError listing the options."""
+    out = {k: (dict(v) if isinstance(v, dict) else list(v) if isinstance(v, list) else v) for k, v in defaults.items()}
+    colours = set(kit.PALETTES["rose-pine"])
+    for k, v in (slots or {}).items():
+        if k in out:
+            out[k] = v
+        elif not (k in colours and isinstance(v, str)):
+            raise ValueError(f"{what}: unknown option {k!r} (options: {', '.join(sorted(defaults))})")
+    return out
+
+
+def _positive(o, keys, what):
+    for k in keys:
+        if not isinstance(o[k], (int, float)) or o[k] <= 0:
+            raise ValueError(f"{what}: {k} must be a positive number, not {o[k]!r}")
+
+
+# ================================================================================================================ line
+def line_options(slots):
+    o = options(LINE, slots, "line")
+    _positive(o, ("length", "radius", "seg"), "line")
+    if o["anchor"] not in ("end", "start"):
+        raise ValueError(f"line: anchor is \"end\" (the line retracts into its +X end) or \"start\", not {o['anchor']!r}")
+    if not isinstance(o["ticks"], (int, float)) or o["ticks"] < 0:
+        raise ValueError("line: ticks is the spacing of the tick marks in metres (0: none)")
+    o["ripple"] = options(RIPPLE, o["ripple"], "line ripple")
+    _positive(o["ripple"], ("speed", "decay", "width", "life"), "line ripple")
+    for i, r in enumerate(o["ripples"]):
+        if not (isinstance(r, (list, tuple)) and len(r) == 3 and all(isinstance(v, (int, float)) for v in r)):
+            raise ValueError(f"line: ripples[{i}] is [t, x, amp] (clip seconds, metres along the line, metres up)")
+    return o
+
+
+def segments(length, seg, anchor):
+    """[(x0, x1, a)]: the line's segments along +X, x0 < x1 in the line's frame, and `a`, how far the segment's
+    anchor-side end lies from the anchor. Counted from the anchor; the last may be shorter."""
+    n = max(1, int(math.ceil(length / seg - 1e-9)))
+    out = []
+    for k in range(n):
+        a, b = k * seg, min((k + 1) * seg, length)
+        out.append((length - b, length - a, a) if anchor == "end" else (a, b, a))
+    return out
+
+
+def segment_expr(a, s, length):
+    """The driver expression of a segment's scale along the line, of the root's `e` (its `extent`)."""
+    return f"clamp((e * {length:.6g} - {a:.6g}) / {s:.6g}, {MIN_SCALE}, 1.0)"
+
+
+def tick_expr(d, length):
+    """The driver expression of a tick's scale: shown while the line reaches it (it pops in over 2 cm)."""
+    return f"clamp((e * {length:.6g} - {d:.6g}) / 0.02, {MIN_SCALE}, 1.0)"
+
+
+def ticks(length, spacing, bar):
+    """[(x, long)]: tick marks every `spacing` m from x = 0 to the length, every `bar`-th one long (the first is)."""
+    if spacing <= 0:
+        return []
+    n = int(math.floor(length / spacing + 1e-9))
+    return [(round(k * spacing, 6), bar > 0 and k % int(bar) == 0) for k in range(n + 1)]
+
+
+def ripple(ts, xs, events, speed, decay, width, life):
+    """Heights (F, X) of the line at clip seconds `ts` and positions `xs` under `events` [(t, x, amp)]: each sends a
+    pulse both ways from x at `speed` m/s, a Ricker wavelet of `width` m ((1 - 2u^2) exp(-u^2), u its distance from the
+    front over `width`: a dip with a lift on either side for a negative amp), fading as exp(-age / decay) and gone after
+    `life` s."""
+    ts, xs = np.asarray(ts, float), np.asarray(xs, float)
+    z = np.zeros((len(ts), len(xs)))
+    for t0, x0, amp in events:
+        age = ts - float(t0)
+        live = (age >= 0.0) & (age <= life)
+        if not live.any():
+            continue
+        u = (np.abs(xs[None, :] - float(x0)) - speed * age[live, None]) / width
+        z[live] += float(amp) * np.exp(-age[live, None] / decay) * (1.0 - 2.0 * u * u) * np.exp(-u * u)
+    return z
+
+
+def segment_mesh(s, radius, toward):
+    """A segment's tube from its origin (its anchor-side end) `s` m along -X (toward = -1) or +X (+1), capped."""
+    path = np.array([[0.0, 0.0, 0.0], [toward * s, 0.0, 0.0]])
+    return geo.tube(path, radius, sides=10)
+
+
+def tick_mesh(height, width):
+    """A tick: a thin vertical rod across the line, centred on it."""
+    return geo.tube(np.array([[0.0, 0.0, -height / 2.0], [0.0, 0.0, height / 2.0]]), width / 2.0, sides=8,
+                   up=(1.0, 0.0, 0.0))
+
+
+def _colour(spec, slots):
+    palette = {k: v for k, v in slots.items() if isinstance(v, str) and (v.startswith("#") or k in kit.PALETTES["rose-pine"])}
+    return kit.linear(kit.resolve(spec, palette))
+
+
+def _driver(owner, path, expr, root, prop, index=-1):
+    """A driver `expr` on owner[path] whose one variable is the root's custom property `prop`, by its first letter."""
+    kit.drive(owner, path, expr, index, (prop[0], root, f'["{prop}"]'))
+
+
+def _live(root, prop, value, doc):
+    kit.custom(root, prop, float(value))
+
+
+def _clock():
+    frames = np.arange(kit.clock.start, kit.clock.end + 1)
+    return frames, (frames - kit.clock.frame0) / kit.clock.fps
+
+
+def _bounds(lo, hi):
+    return {"min": [round(float(v), 4) for v in lo], "max": [round(float(v), 4) for v in hi]}
+
+
+# ================================================================================================================ line
+
+
+name = kit.name
+root = kit.root
+o = line_options(slots)
+kit.clear_drivers(root)
+_live(root, "extent", 1.0, "how much of the line there is, from its anchor end (0..1)")
+mat = kit.materials.hearts.material(f"{name}_line", _colour(o["color"], slots or {}), 2.0)
+L, s, r, end = float(o["length"]), float(o["seg"]), float(o["radius"]), o["anchor"] == "end"
+toward = -1.0 if end else 1.0
+segs = []
+for k, (x0, x1, a) in enumerate(segments(L, s, o["anchor"])):
+    length = x1 - x0
+    ob = kit.mesh_object(f"{name}_seg{k}", segment_mesh(length, r, toward), root, lambda _r: mat,
+                        loc=(x1 if end else x0, 0.0, 0.0))
+    ob["mk_line"] = True
+    kit.exempt(ob, "a drawn line")
+    _driver(ob, "scale", segment_expr(a, length, L), root, "extent", 0)
+    for i in (1, 2):                                            # gone, it leaves no end cap behind
+        _driver(ob, "scale", segment_expr(a, min(length, 0.005), L), root, "extent", i)
+    segs.append((ob, x1 if end else x0, x0 if end else x1, length))
+hi_t = float(max(o["tick"]))
+for j, (x, long) in enumerate(ticks(L, float(o["ticks"]), int(o["bar"]))):
+    h = float(o["tick"][1] if long else o["tick"][0])
+    ob = kit.mesh_object(f"{name}_tick{j}", tick_mesh(h, float(o["tick_width"])), root, lambda _r: mat,
+                        loc=(x, 0.0, 0.0))
+    ob["mk_line"] = True
+    kit.exempt(ob, "a drawn tick")
+    expr = tick_expr((L - x) if end else x, L)
+    for i in range(3):
+        _driver(ob, "scale", expr, root, "extent", i)
+rip = o["ripple"]
+keyed = 0
+if o["ripples"]:
+    frames, ts = _clock()
+    ends = np.array([[a, b] for _, a, b, _ in segs])
+    z = ripple(ts, ends.ravel(), o["ripples"], rip["speed"], rip["decay"], rip["width"], rip["life"])
+    z = z.reshape(len(ts), len(segs), 2)
+    for k, (ob, _, _, length) in enumerate(segs):
+        zk = z[:, k]
+        if not np.abs(zk).max() > 1e-6:
+            continue
+        tilt = -toward * np.arctan2(zk[:, 1] - zk[:, 0], length)
+        kit.set_fcurve(ob, "location", 2, frames, zk[:, 0], interp="LINEAR")
+        kit.set_fcurve(ob, "rotation_euler", 1, frames, tilt, interp="LINEAR")
+        keyed += 1
+kit.card({"size": [round(L, 4), round(2 * r, 4), round(hi_t, 4)], "origin": "start", "front": "-Y", "blocks": False,
+        "bounds": _bounds((0.0, -r, -hi_t / 2), (L, r, hi_t / 2)), "layers": [],
+        "line": {"segments": len(segs), "anchor": o["anchor"], "ticks": len(ticks(L, float(o["ticks"]),
+                                                                                   int(o["bar"]))),
+                 "rippled_segments": keyed}})

@@ -1,7 +1,7 @@
-//! thread: a cotton thread tied to a sheet's live sticker (mkmmd.thread.draw; SheetFx._thread). Python
-//! (mkmmd.gpufx.thread) works out the thread's points as the CPU path does (its tie where the sheet lays the sticker,
+//! thread: a cotton thread tied to a sheet's live sticker (thread.draw; SheetFx._thread). Python
+//! (thread) works out the thread's points as the CPU path does (its tie where the sheet lays the sticker,
 //! its wave and lag) and, for its shadow and for the thread, the box it is drawn in and the cv2.polylines call
-//! mkmmd.thread.coverage makes there (the points at SUPER times the size, in fixed point; the thickness). Here each is
+//! thread.coverage makes there (the points at SUPER times the size, in fixed point; the thickness). Here each is
 //! drawn byte for byte as OpenCV draws it (fx/lines.rs), shrunk by area as cv2.resize does it (INTER_AREA by 2:
 //! shaders/fx_thread.wgsl), blurred as cv2.GaussianBlur blurs the box (plane::blur) and laid over the picture in its
 //! colour; the strength mixes the result in.
@@ -18,10 +18,10 @@ use super::plane::{self, Area};
 use super::{Ctx, Decoded, Drawn, Effect};
 
 const SRC: &str = include_str!("../shaders/fx_thread.wgsl");
-/// mkmmd.thread.SUPER: the line is drawn this many times larger and shrunk by area.
+/// thread.SUPER: the line is drawn this many times larger and shrunk by area.
 const SUPER: u32 = 2;
 
-/// One mkmmd.thread._lay: the box (x0, y0, x1, y1, frame px) its coverage is worked out over, the polyline drawn there
+/// One thread._lay: the box (x0, y0, x1, y1, frame px) its coverage is worked out over, the polyline drawn there
 /// (lines::Segment, 4 fractional bits, at SUPER times the box), the coverage's blur (cv2.GaussianBlur's sigma, px; 0:
 /// none), its colour and alpha (float32).
 #[derive(Debug, Clone, Deserialize)]

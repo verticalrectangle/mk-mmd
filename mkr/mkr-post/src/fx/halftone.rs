@@ -1,5 +1,5 @@
-//! halftone: comic print (mkmmd.framefx.halftone; FrameFx._halftone): Ben-Day dots in the darks, the red and blue
-//! plates off register, mixed in by the strength (shaders/fx_halftone.wgsl). Python (mkmmd.gpufx.halftone) gives the
+//! halftone: comic print (framefx.halftone; FrameFx._halftone): Ben-Day dots in the darks, the red and blue
+//! plates off register, mixed in by the strength (shaders/fx_halftone.wgsl). Python (halftone) gives the
 //! constants.
 
 use std::sync::Arc;

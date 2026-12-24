@@ -1,5 +1,5 @@
 // needs fields.wgsl
-// liquid (mkmmd.fields.liquid; FieldFx._liquid): the light show, step by step as the CPU draws it. On the work grid
+// liquid (fields.liquid; FieldFx._liquid): the light show, step by step as the CPU draws it. On the work grid
 // (`f` render px per cell): the water's swirl (liquid_psi, then a Gaussian blur, then liquid_warp: the warped
 // coordinates and the dye clouds), each dish's oil field (liquid_field) and its slope (liquid_slope), the oil cells
 // (liquid_cells). On the render picture (those resized up by bicubic): the dyed water (liquid_dye), each dish's oil laid
@@ -50,7 +50,7 @@ struct Params {
     px24: f32,
     px14: f32,
     strength: f32,
-    pad0: f32,
+    keep: f32,          // float32(1 - soft): what is left of the lines along a soft edge
     pad1: f32,
     pad2: f32,
     ca: f32,            // this oil dish's turn (cos, sin) and pivot (units)
@@ -73,7 +73,7 @@ struct Dye {
     ink: vec4<f32>,
 }
 
-// A bubble: its centre and radius (px), its glint's centre and radius (float32 as mkmmd.fields._bubbles makes them),
+// A bubble: its centre and radius (px), its glint's centre and radius (float32 as fields._bubbles makes them),
 // and the box it is drawn in.
 struct Bubble {
     c: vec4<f32>,       // cx, cy, rad, glint radius
@@ -91,7 +91,7 @@ struct Bubble {
 @group(0) @binding(7) var<storage, read> bubbles: array<Bubble>;
 @group(0) @binding(8) var<storage, read> region: array<vec4<f32>>;
 
-// The work cell's centre in units about the render centre (mkmmd.fields._work).
+// The work cell's centre in units about the render centre (fields._work).
 fn work_xy(x: u32, y: u32) -> vec2<f32> {
     let fx = f32(P.f);
     return vec2<f32>(((f32(x) + 0.5) * fx - 0.5 - P.rcx) / P.runit, ((f32(y) + 0.5) * fx - 0.5 - P.rcy) / P.runit);
@@ -119,7 +119,7 @@ fn gradient(x: u32, y: u32, w: u32, h: u32, dx: f32) -> vec2<f32> {
     return vec2<f32>(gx, gy);
 }
 
-// (x, y) turned into a dish turned (ca, sa) about `pivot` (mkmmd.fields._turned).
+// (x, y) turned into a dish turned (ca, sa) about `pivot` (fields._turned).
 fn turned(x: f32, y: f32, ca: f32, sa: f32, pvx: f32, pvy: f32) -> vec2<f32> {
     let dx = x - pvx;
     let dy = y - pvy;
@@ -272,7 +272,8 @@ fn liquid_oil(@builtin(global_invocation_id) id: vec3<u32>) {
     let r = clamp(1.0 - d / P.runit06, 0.0, 1.0);
     let lens = s.z * c * (r * r);
     dark = dark * (1.0 - 0.22 * max(-lens, 0.0));
-    lit = lit + 0.3 * max(lens, 0.0);
+    lit = (lit + 0.3 * max(lens, 0.0)) * P.keep;
+    dark = select(1.0 - (1.0 - dark) * P.keep, dark, P.keep == 1.0);
     var rgb = p.xyz;
     if (P.clear == 1u) {
         let a = 0.85 * c;

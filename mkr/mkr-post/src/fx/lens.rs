@@ -1,5 +1,5 @@
-//! lens (mkmmd.framefx.lens): a black hole's lensing about a point, the picture remapped (shaders/fx_lens.wgsl);
-//! mkmmd.gpufx.lens works its centre and Einstein radius out.
+//! lens (framefx.lens): a black hole's lensing about a point, the picture remapped (shaders/fx_lens.wgsl);
+//! lens works its centre and Einstein radius out.
 
 use std::sync::Arc;
 

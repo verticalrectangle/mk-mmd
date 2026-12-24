@@ -1,0 +1,323 @@
+"""Props).
+
+    [[prop]]
+    name = "hat"
+    card = "library:paper_cowboy_hat"
+    attach = "<cast>:head"
+    attach_rot = [-90, 0, 0]                      # stands it on a head bone (+Y up); tilt it back by a few more
+    slots = { on = 13.0, holes = [[0.07, -0.035, 0.036, 0.026], [-0.075, -0.02, 0.036, 0.024]], step = 12 }
+
+    [[prop]]
+    name = "bag_floor"
+    card = "library:backpack"
+    at = [0.4, -0.3, 0.0]
+    slots = { drop = [12.2, 0.8], straps = "loose", step = 12 }
+
+    [[prop]]
+    name = "ball_1"
+    card = "library:paper_ball"
+    slots = { throw = { t = 0.0833, from = [1.2, -0.6, 1.8], to = [0.1, 0.0, 1.3], bounce = [0.6, -0.4, 0.9] }, step = 12 }
+
+Objects: the hat `<name>_hat`; the backpack `<name>_bag` under the empty `<name>_body` (the drop: its location and
+rotation about X); the desk `<name>_desk`; the notebook `<name>_book` and, with `key = true`, `<name>_page_key` (the
+right page's card, flat, in the `key` colour); the pencil `<name>_pencil`; the ball `<name>_ball` (its throw on its
+location and rotation); the closet `<name>_walls` (flat panels), `<name>_closet` (shelf, rods, coats) and `<name>_door` (origin on the hinge, opening on rotation z).
+Card and paper are flat on purpose (`mk_form_exempt`); the turned and bent pieces are forms."""
+import math
+
+import numpy as np
+
+G = 9.81
+HAT_ROLES = {"card": "gold:text:0.25", "band": "love:text:0.35", "lip": "gold:text:0.4"}
+BAG = {"size": [0.30, 0.13, 0.40], "pocket": [0.22, 0.045, 0.17], "strap": {"width": 0.045, "spread": 0.085,
+       "shoulder": 0.285, "over": 0.21}}
+BAG_ROLES = {"body": "pine:text:0.3", "pocket": "pine:text:0.45", "strap": "text:pine:0.3", "loop": "text:pine:0.3"}
+DESK_ROLES = {"top": "surface:gold:0.3", "seat": "pine:surface:0.4", "frame": "subtle", "tray": "subtle:text:0.2"}
+HAT_MATS, BAG_MATS, DESK_MATS = tuple(HAT_ROLES), tuple(BAG_ROLES), tuple(DESK_ROLES)
+
+
+def _num(v, what, lo=None, hi=None):
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise ValueError(f"{what}: a number, got {v!r}")
+    if (lo is not None and v < lo) or (hi is not None and v > hi):
+        raise ValueError(f"{what}: {v!r} is outside {lo}..{hi}")
+    return float(v)
+
+
+def _vec(v, what, n=3):
+    if not isinstance(v, (list, tuple)) or len(v) != n:
+        raise ValueError(f"{what}: a list of {n} numbers, got {v!r}")
+    return [_num(x, what) for x in v]
+
+
+def common_options(slots, kind):
+    """`on`, `off` (clip seconds: shown in [on, off)), `step`, `step_from`, `size` (a uniform scale of the meshes)."""
+    o = {"on": None, "off": None, "step": 0.0, "step_from": 0.0, "size": 1.0}
+    for k in ("on", "off"):
+        if slots.get(k) is not None:
+            o[k] = _num(slots[k], f"{kind}: {k}")
+    if "step" in slots:
+        o["step"] = _num(slots["step"], f"{kind}: step", 0.0, 240.0)
+    if "step_from" in slots:
+        o["step_from"] = _num(slots["step_from"], f"{kind}: step_from")
+    if "size" in slots:
+        o["size"] = _num(slots["size"], f"{kind}: size", 0.1, 5.0)
+    return o
+
+
+def shown(o, t):
+    """Per clip second: shown in [on, off)."""
+    t = np.asarray(t, float)
+    s = np.ones(len(t), bool)
+    if o["on"] is not None:
+        s &= t >= o["on"] - 1e-9
+    if o["off"] is not None:
+        s &= t < o["off"] - 1e-9
+    return s
+
+
+def _scaled(meshes, k):
+    return meshes if k == 1.0 else [m.apply(np.eye(3) * k) for m in meshes]
+
+
+def _outward(m):
+    return m if m.volume() > 0 else m.flip()
+
+
+def spline(P, n):
+    """n points along a Catmull-Rom curve through the points P (m, 3), ends included."""
+    P = np.asarray(P, float)
+    E = np.concatenate([[2 * P[0] - P[1]], P, [2 * P[-1] - P[-2]]])
+    seg = len(P) - 1
+    u = np.linspace(0.0, seg, n)
+    i = np.minimum(u.astype(int), seg - 1)
+    t = (u - i)[:, None]
+    p0, p1, p2, p3 = E[i], E[i + 1], E[i + 2], E[i + 3]
+    return 0.5 * (2 * p1 + (p2 - p0) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t ** 2 + (3 * p1 - p0 - 3 * p2 + p3) * t ** 3)
+
+
+def _tube_path(P, r, n=24, sides=10, mat=0, up=(0.0, 0.0, 1.0), aspect=1.0):
+    return geo.tube(spline(P, n), r, sides=sides, mat=mat, up=up, aspect=aspect)
+
+
+def _box(size, center, r, mat, rot=None):
+    m = geo.rounded_box(size, (0.0, 0.0, 0.0), r=r, k=2, mat=mat)
+    if rot is not None:
+        m = m.apply(geo.rot_matrix(*rot))
+    return _outward(m.moved(center))
+
+
+# ===================================================================================================================
+# the backpack
+# ===================================================================================================================
+def bag_options(slots):
+    o = common_options(slots, "backpack")
+    st = dict(BAG["strap"])
+    st.update(slots.get("fit") or {})
+    o["strap"] = {k: _num(v, f"backpack: fit.{k}", 0.0, 1.0) for k, v in st.items()}
+    o["straps"] = str(slots.get("straps", "worn"))
+    if o["straps"] not in ("worn", "loose"):
+        raise ValueError("backpack: straps = \"worn\" (over a wearer's shoulders) or \"loose\" (flat down its back)")
+    o["path"] = None
+    if slots.get("strap_path") is not None:
+        rows = slots["strap_path"]
+        if o["straps"] != "worn" or not isinstance(rows, (list, tuple)) or len(rows) < 3:
+            raise ValueError("backpack: strap_path = [[x, y, z, nx, ny, nz], ...] (three or more points on the wearer) "
+                            "goes with worn straps")
+        a = np.asarray([_vec(r, "backpack: strap_path row", 6) for r in rows], float)
+        n = np.linalg.norm(a[:, 3:], axis=1)
+        if not (n > 1e-6).all():
+            raise ValueError("backpack: strap_path: every normal needs a length")
+        o["path"] = (a[:, :3], a[:, 3:] / n[:, None])
+    o["drop"] = None
+    if slots.get("drop") is not None:
+        t, h = _vec(slots["drop"], "backpack: drop = [t, h]", 2)
+        o["drop"] = (t, max(h, 0.0))
+    return o
+
+
+def strap_path(o, side):
+    """A shoulder strap's centre line (bag frame), `side` +1 (+x) or -1: up from the panel's top over the shoulder,
+    down the chest and back under the arm into the bag's bottom corner."""
+    w, d, h = BAG["size"]
+    st = o["strap"]
+    sx, top, over = st["spread"] * side, st["shoulder"], st["over"]
+    if o["straps"] == "loose":
+        return np.asarray([(0.075 * side, -0.004, h / 2 - 0.03), (0.09 * side, -0.025, h / 2 - 0.10),
+                           (0.11 * side, -0.03, -0.02), (0.12 * side, -0.012, -h / 2 + 0.06),
+                           (side * (w / 2 - 0.03), 0.004, -h / 2 + 0.02)], float)
+    P = [(0.075 * side, -0.004, h / 2 - 0.03), (sx, -0.02, top - 0.04), (sx, -0.42 * over, top),
+         (sx * 1.05, -0.92 * over, top - 0.07), (sx * 1.15, -over, top - 0.20), (side * (w / 2 - 0.01), -0.55 * over, -0.02),
+         (side * (w / 2 - 0.015), -0.012, -h / 2 + 0.06), (side * (w / 2 - 0.03), 0.004, -h / 2 + 0.02)]
+    return np.asarray(P, float)
+
+
+def _band(P, N, width, thick, mat):
+    """A flat band along the points P lying on a surface whose outward normals are N (one per point): `width` across,
+    `thick` out from the surface, closed (its ends capped)."""
+    n = len(P)
+    T = np.gradient(P, axis=0)
+    T /= np.maximum(np.linalg.norm(T, axis=1), 1e-9)[:, None]
+    N = N - T * np.sum(N * T, axis=1)[:, None]
+    N /= np.maximum(np.linalg.norm(N, axis=1), 1e-9)[:, None]
+    A = np.cross(N, T)
+    rails = [P - A * width / 2, P + A * width / 2, P + A * width / 2 + N * thick, P - A * width / 2 + N * thick]
+    V = np.concatenate(rails)
+    i = np.arange(n - 1)
+    Q = [np.stack([a * n + i, b * n + i, b * n + i + 1, a * n + i + 1], 1) for a, b in ((0, 1), (1, 2), (2, 3), (3, 0))]
+    Q.append(np.array([[0, 3 * n, 2 * n, n], [n - 1, 2 * n - 1, 3 * n - 1, 4 * n - 1]]))
+    return _outward(geo.Mesh(V, np.concatenate(Q), mat=mat))
+
+
+def bag_strap_meshes(o):
+    """The fitted straps (`strap_path`; none otherwise): their own object, so the bag's bounds are the bag's."""
+    if o["path"] is None:
+        return []
+    strap = BAG_MATS.index("strap")
+    P, N = o["path"]
+    P, N = spline(P, 64), spline(N, 64)
+    out = []
+    for side in (1.0, -1.0):
+        m = np.array([side, 1.0, 1.0])
+        out.append(_band(P * m, N * m, o["strap"]["width"], 0.004, strap))
+    return out
+
+
+def bag_meshes(o):
+    body, pocket, strap, loop = (BAG_MATS.index(r) for r in BAG_MATS)
+    w, d, h = BAG["size"]
+    pw, pd, ph = BAG["pocket"]
+    out = [_box((w, d, h), (0.0, d / 2, 0.0), 0.05, body),
+           _box((pw, pd, ph), (0.0, d + pd / 2 - 0.012, -h / 2 + ph / 2 + 0.04), 0.02, pocket),
+           _tube_path([(-0.035, 0.03, h / 2 - 0.01), (0.0, 0.03, h / 2 + 0.035), (0.035, 0.03, h / 2 - 0.01)], 0.006,
+                      n=16, sides=8, mat=loop, up=(0.0, 1.0, 0.0), aspect=0.4)]
+    sw = o["strap"]["width"]
+    for side in (1, -1):
+        if o["path"] is None:
+            out.append(_tube_path(strap_path(o, side), sw / 2, n=48, sides=10, mat=strap, up=(1.0, 0.0, 0.0),
+                                  aspect=0.16))
+    return _scaled(out, o["size"])
+
+
+def bag_fall(o):
+    """Seconds the drop falls (from `h` up to the floor)."""
+    return math.sqrt(2.0 * o["drop"][1] / G) if o["drop"] else 0.0
+
+
+def bag_motion(o, t):
+    """Per clip second (the bag body's offset from the root, its rotation about X in degrees, shown): falling upright
+    from `h` (its bottom `h` over the floor), landing ON `t`, then tipping over its bottom back edge onto its back in
+    0.3 s, settling with a small rebound. Without `drop`: still, upright on its own origin."""
+    t = np.asarray(t, float)
+    n = len(t)
+    loc, rx, vis = np.zeros((n, 3)), np.zeros(n), shown(o, t)
+    if o["drop"] is None:
+        return loc, rx, vis
+    td, h = o["drop"]
+    half = BAG["size"][2] / 2
+    t0 = td - bag_fall(o)
+    vis &= t >= t0 - 1e-9
+    fall = np.clip(t - t0, 0.0, td - t0)
+    z_bottom = np.maximum(h - 0.5 * G * fall ** 2, 0.0)
+    tip = np.clip((t - td) / 0.3, 0.0, 1.0)
+    ang = 90.0 * tip ** 2 - 6.0 * np.sin(np.pi * np.clip((t - td - 0.3) / 0.2, 0.0, 1.0))
+    a = np.radians(ang)
+    # turn about the bottom back edge (y = 0, z = -half in the bag's frame), which stays on the floor; lying, the
+    # loose straps under its back lift it a little
+    loc[:, 1] = -half * np.sin(a)
+    loc[:, 2] = z_bottom + half * np.cos(a) + 0.03 * np.sin(a)
+    rx[:] = ang
+    return loc, rx, vis
+
+
+def bag_card(name, o, roles):
+    w, d, h = (np.asarray(BAG["size"]) * o["size"]).tolist()
+    k = o["size"]
+    anchors = [{"name": "handle", "point": [0.0, round(0.03 * k, 4), round(h / 2 + 0.03 * k, 4)], "dir": [0.0, 0.0, 1.0]},
+               {"name": "bottom", "point": [0.0, round(d / 2, 4), round(-h / 2, 4)], "dir": [0.0, 0.0, -1.0]}]
+    for side, nm in ((1, "strap_L"), (-1, "strap_R")):
+        if o["path"] is None:
+            p = strap_path(o, side)[2] * k
+        else:                                     # a fitted strap's top: its highest point, on the shoulder
+            p = o["path"][0][int(np.argmax(o["path"][0][:, 2]))] * np.array([side, 1.0, 1.0])
+        anchors.append({"name": nm, "point": [round(float(v), 4) for v in p], "dir": [0.0, 0.0, 1.0]})
+    card = {"size": [round(w, 4), round(d + 0.03 * k, 4), round(h, 4)], "origin": "keep", "front": "-Y",
+            "blocks": False, "colliders": [], "slots": dict(roles),
+            "use": {"anchor": anchors, "grip": [{"name": "handle", "type": "pinch", "center": anchors[0]["point"],
+                                                 "axis": [1.0, 0.0, 0.0]}],
+                    "look": [{"name": "bag", "point": [0.0, round(d / 2, 4), 0.0]}]},
+            "bag": {"on": o["on"], "off": o["off"], "drop": list(o["drop"]) if o["drop"] else None}}
+    if o["drop"]:
+        card["bag"]["leaves_hand"] = round(o["drop"][0] - bag_fall(o), 4)
+    return card
+
+
+def _mats(name, roles, slots, kind):
+    mats = {}
+    for role, spec in roles.items():
+        c = kit.rgb(spec, slots, f"{kind}: {role}")
+        mats[role] = kit.materials.parent_cutout_mats.paper(f"{name}_{role}", c, tuple(min(1.0, 1.1 * v + 0.02) for v in c))
+    return mats
+
+
+def _object(name, meshes, parent, mats, order, loc=(0.0, 0.0, 0.0)):
+    o = kit.mesh_object(name, geo.merge(meshes), parent, lambda i: mats[order[i]], loc=loc)
+    o.rotation_mode = "XYZ"
+    return o
+
+
+def _empty(name, parent, loc=(0.0, 0.0, 0.0), size=0.03):
+    o = kit.empty(name, parent, size=size, loc=loc)
+    return o
+
+
+def _key_shown(o, keys, shown):
+    """hide_render and hide_viewport keyed CONSTANT where `shown` (per key) changes, and on the first key."""
+    shown = np.asarray(shown, bool)
+    ch = np.concatenate([[True], shown[1:] != shown[:-1]])
+    for attr in ("hide_render", "hide_viewport"):
+        setattr(o, attr, not bool(shown[0]))
+        kit.set_fcurve(o, attr, 0, np.asarray(keys, float)[ch], (~shown[ch]).astype(float), interp="CONSTANT")
+
+
+def _times(o):
+    clock = kit.clock
+    f0, fps = clock.frame0, clock.fps
+    return kit.key_times(clock.start, clock.end, f0, fps, o["step"], o["step_from"])
+
+
+def _shown_keys(objs, o, extra=None):
+    if o["on"] is None and o["off"] is None and extra is None:
+        return
+    keys, times, _interp = _times(o)
+    vis = shown(o, times) if extra is None else extra(times)
+    for ob in objs:
+        _key_shown(ob, keys, vis)
+
+
+def _setup(name, slots, roles, kind):
+    slots = dict(slots or {})
+    r = kit.roles(slots, roles, kind)
+    return slots, r, _mats(name, r, slots, kind)
+
+
+name = kit.name
+root = kit.root
+slots, roles, mats = _setup(name, slots, BAG_ROLES, "backpack")
+o = bag_options(slots)
+body = _empty(f"{name}_body", root)
+bag = _object(f"{name}_bag", bag_meshes(o), body, mats, BAG_MATS)
+objs = [bag]
+if o["path"] is not None:                      # fitted straps (`strap_path`): their own object
+    objs.append(_object(f"{name}_straps", bag_strap_meshes(o), body, mats, BAG_MATS))
+if o["drop"] is not None:
+    keys, times, interp = _times(o)
+    loc, rx, _vis = bag_motion(o, times)
+    body.rotation_mode = "XYZ"
+    for i in range(3):
+        kit.set_fcurve(body, "location", i, keys, loc[:, i], interp=interp)
+    kit.set_fcurve(body, "rotation_euler", 0, keys, np.radians(rx), interp=interp)
+    _shown_keys(objs, o, lambda t: bag_motion(o, t)[2])
+else:
+    _shown_keys(objs, o)
+kit.card(bag_card(name, o, roles))

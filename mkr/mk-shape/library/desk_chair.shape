@@ -1,0 +1,416 @@
+"""Bedroom furniture of the 80s room: a writing desk and the desk chair that goes with it. Both register themselves with
+@register when imported. Materials are procedural (object coordinates, no image files); no custom properties, no lights.
+
+`[[prop]] slots = {pine = "#123456"}` overrides single slots. The non-colour keys named below choose which slot plays
+which role (`slots = {edge = "love"}`); each takes slot names, anything else is an error. Every part is an object
+`<name>_<part>` under the prop's root.
+
+bedroom_desk  An 80s writing desk of 1.20 x 0.60 x 0.74 m. Origin = the floor under the centre of the top, front = -Y (the
+              sitter's side), +Z up. The upper face of the top is at exactly z = 0.74. Options: `edge` (slot of the band
+              round the top, default pine), `drawers` (slots of the three drawer fronts, top to bottom, a list or a comma
+              separated string, default "foam,love,gold"). Parts:
+                top        0.03 m slab (z 0.71 .. 0.74), rounded corners (r 0.04), pale speckled laminate with fine
+                           scratches in patches and a thin clear coat; the edge band is the wall, a 6 mm round-over and an
+                           11 mm border on the top; the underside is plain
+                pedestal   the carcass of the three-drawer unit under the -X end, a moulded hollow tube (open at the foot
+                           and under the slab): plan a rounded rectangle x in [-0.5816, -0.2904], y in [-0.2666, 0.285]
+                           with 70 mm (front) / 100 mm (back) corner radii, z 0 .. 0.7099; the foot rolls inward (14 mm radius) over a recessed
+                           dark kick plate (z < 0.077, set in 22 mm); pale laminate walls. Geometry:
+                           bedroom_furniture_ped.py (shell toolkit, docs/modelling.md)
+                drawers    three pastel plastic fronts that wrap round the corners of the carcass: 10 mm thick shells
+                           (3.5 mm rounded rims), crowned 3 mm up their height on the flat of the front, running 35 mm
+                           past the corner arcs along the sides; x in [-0.592, -0.28], front face at y = -0.28; heights
+                           0.165 / 0.19 / 0.22 with 4 mm joints, the top one reaching z = 0.695, the lowest starting at
+                           0.112
+                joints     dark reveal strips on the carcass in the two 4 mm gaps between the fronts
+                handles    three chrome bar pulls (0.064 m between the round ends, radius 5.5 mm) on two posts, 10.5 mm in
+                           front of the fronts' middle row; the nearest point of the desk to the sitter is y = -0.2994, in
+                           front of the top's front edge at -0.30
+                frame      chrome-look tubular steel loop (tube radius 12.5 mm, bends 55 mm) in the plane x = 0.58 under
+                           the +X end: two legs at y = +-0.255, a rail on the floor and a rail tight under the top
+                panel      thin modesty panel at the back, x in [-0.37, 0.58] (its left end is buried in the rounded back
+                           corner of the carcass), y in [0.264, 0.28], z in [0.30, 0.71]
+              The kneehole is open: below the top (z < 0.66) nothing stands between x = -0.28 and x = 0.5675 except the
+              back panel (y >= 0.264), so a chair can be pulled in more than 0.5 m. Card: size [1.2, 0.6, 0.74], origin
+              "floor_center", front "-Y"; use.rest [top: plane, centre [0, 0, 0.74], normal [0, 0, 1], size [1.2, 0.6];
+              front: edge from [-0.3, -0.30, 0.74] to [0.3, -0.30, 0.74], normal [0, 0, 1]], use.look [top: [0, 0, 0.74]];
+              colliders (hidden boxes, rnd 0.008, tag = the prop name): `col_top` (the slab, 1.2 x 0.6 x 0.03) and
+              `col_pedestal` (x in [-0.592, -0.28], y in [-0.28, 0.285], z in [0, 0.71]).
+
+desk_chair    A chrome tubular-steel cantilever chair with a padded seat and a padded back, no arms, built to the numbers
+              of `cafe_chair`: the same `use.sit`, `use.feet` and collider geometry, so a character that sits on one sits
+              identically on the other. Origin = the floor under the seat's centre, front = -Y (the sitter faces -Y, the
+              backrest is at +Y), seat top at z = 0.45. Options: `upholstery` (slot of the fabric, default iris),
+              `accent` (slot of the stripe and the piping, default love). Parts:
+                seat       0.42 x 0.42 x 0.052 cushion (corners r 0.08, 18 mm round-over, z 0.398 .. 0.45): the flat top
+                           is at exactly z = 0.45 and nothing stands above it; accent piping (radius 3.5 mm) round the
+                           top edge, a dark underside
+                back       0.415 x 0.39 x 0.045 cushion (corners r 0.075) in the frame of the backrest collider (origin
+                           [0, 0.2086, 0.66], tilted 10.4 deg back about X; x across, y through the cushion, z up its
+                           face): the flat front face is the collider's front face (y = -0.015 there; the face a
+                           character's back and hair rest against, nothing stands in front of it) and covers x in
+                           +-0.1895, z in [-0.157, 0.197]; accent piping round the front edge, a horizontal accent stripe
+                           (z = 0.06, 0.04 wide) with double top-stitching, a hard plastic shell on the rear face
+                frame      one bent tube per side at x = +-0.2175 (radius 11.5 mm): a runner on the floor (y from 0.235
+                           forward), the C-shaped front (apex y = -0.225), the seat rail under the cushion (z = 0.3865)
+                           and the back post beside the backrest (through the middle of the cushion) with a rounded cap
+                           above it; cross tubes under the seat (y = -0.02 and 0.09) and on the floor (y = 0.20)
+                feet       dark plugs closing the runners; bolts   four chrome bolt heads on the posts
+              Size about [0.46, 0.51, 0.88]. Card: use.sit [seat: hip [0, 0.035, 0.525], facing [0, -1, 0], seat_z 0.45,
+              floor_z 0, pelvis_deg 6, back_deg 0, back_tilt_deg 10.4], use.feet [floor: L [0.115, -0.33, None], R
+              [-0.105, -0.36, None], floor_z 0], use.rest [seat_front: edge from [-0.15, -0.14, 0.45] to [0.15, -0.14,
+              0.45], normal [0, 0, 1]]; colliders (hidden boxes, rnd 0.012, tag = the prop name): `col_back` (0.38 x 0.030
+              x 0.46, centre [0, 0.2086, 0.66], rotated -10.4 deg about X) and `col_seat` (0.42 x 0.42 x 0.04, centre
+              [0, 0, 0.43]; a box, where cafe_chair describes the same mesh as a cylinder)."""
+import math
+
+import numpy as np
+
+SEAT_Z = 0.45                                                   # top of the seat
+BACK_TILT = math.atan2(0.244 - 0.170, 0.853 - 0.450)            # rake of the backrest (rad), 10.4 deg
+
+
+def back_y(z):
+    """Backrest plane of the chair: y as a function of height (the plane through the collider's centre line)."""
+    return 0.170 + (z - SEAT_Z) * math.tan(BACK_TILT)
+
+
+BACK_C = (0.0, back_y(0.66), 0.66)                              # centre of the backrest collider box
+
+
+def pad_point(x, yp, zp):
+    """Pad frame (origin BACK_C, axes rotated -BACK_TILT about X) -> chair frame."""
+    c, s = math.cos(BACK_TILT), math.sin(BACK_TILT)
+    return (x, BACK_C[1] + yp * c + zp * s, BACK_C[2] - yp * s + zp * c)
+
+
+# ================================================================= outlines
+def rrect(w, h, r, n=6, inset=0.0):
+    """Counter-clockwise outline (list of (x, y), 4 * (n + 1) points) of a w x h rectangle centred on the origin with
+    corner radius r, shrunk by `inset` on every side. The radius shrinks with the inset (never below 0.1 mm), so every
+    inset of the same (w, h, r, n) has the same point count and point k of one ring faces point k of the next."""
+    hw, hh = w / 2.0 - inset, h / 2.0 - inset
+    if hw <= 0 or hh <= 0:
+        raise ValueError(f"rrect {w} x {h} inset {inset}: nothing left")
+    rr = max(min(r - inset, hw, hh), 1e-4)
+    out = []
+    for cx, cy, a0 in ((hw - rr, hh - rr, 0.0), (rr - hw, hh - rr, 90.0), (rr - hw, rr - hh, 180.0),
+                       (hw - rr, rr - hh, 270.0)):
+        for k in range(n + 1):
+            a = math.radians(a0 + 90.0 * k / n)
+            out.append((cx + rr * math.cos(a), cy + rr * math.sin(a)))
+    return out
+
+
+# ================================================================= bent tubes
+def _sub(a, b):
+    return tuple(x - y for x, y in zip(a, b))
+
+
+def _add(a, b):
+    return tuple(x + y for x, y in zip(a, b))
+
+
+def _mul(a, s):
+    return tuple(x * s for x in a)
+
+
+def _dot(a, b):
+    return sum(x * y for x, y in zip(a, b))
+
+
+def _cross(a, b):
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+def _len(a):
+    return math.sqrt(_dot(a, a))
+
+
+def _unit(a):
+    n = _len(a)
+    if n < 1e-12:
+        raise ValueError("round_path: two corner points coincide")
+    return _mul(a, 1.0 / n)
+
+
+def _rotate(v, axis, ang):
+    """Rodrigues: v rotated about the unit `axis` by `ang`."""
+    c, s = math.cos(ang), math.sin(ang)
+    return _add(_add(_mul(v, c), _mul(_cross(axis, v), s)), _mul(axis, _dot(axis, v) * (1.0 - c)))
+
+
+def round_path(pts, radii, arc_deg=6.0, step=0.05, closed=False):
+    """Dense centre line through the corner points `pts` (3-tuples) with a circular fillet of radius radii[i] (a number or
+    one per point) at every corner: the interior corners of an open path, all corners of a closed one. Straight runs are
+    cut into pieces of at most `step`, arcs get a point per `arc_deg`. A fillet that would not fit between its
+    neighbours is shortened to half of the shorter adjacent run (so two fillets of one run never overlap). A closed path
+    does not repeat its first point. Returns a list of 3-tuples without repeated points."""
+    P = [tuple(float(c) for c in p) for p in pts]
+    n = len(P)
+    if n < 2:
+        raise ValueError("round_path needs at least two points")
+    rad = list(radii) if isinstance(radii, (list, tuple)) else [float(radii)] * n
+    corners = []                                     # per point: None or (A, B, centre, axis, turn angle)
+    for i in range(n):
+        if not closed and i in (0, n - 1):
+            corners.append(None)
+            continue
+        p0, p1, p2 = P[(i - 1) % n], P[i], P[(i + 1) % n]
+        d1, d2 = _unit(_sub(p1, p0)), _unit(_sub(p2, p1))
+        cosang = max(-1.0, min(1.0, _dot(d1, d2)))
+        turn = math.acos(cosang)
+        r = float(rad[i])
+        if turn < 1e-6 or r <= 0.0:
+            corners.append(None)
+            continue
+        if turn > math.pi - 1e-6:
+            raise ValueError(f"round_path: corner {i} doubles back")
+        t = r * math.tan(turn / 2.0)
+        tmax = 0.5 * min(_len(_sub(p1, p0)), _len(_sub(p2, p1)))
+        if t > tmax:
+            r, t = tmax / math.tan(turn / 2.0), tmax
+        axis = _unit(_cross(d1, d2))
+        a, b = _sub(p1, _mul(d1, t)), _add(p1, _mul(d2, t))
+        centre = _add(p1, _mul(_unit(_sub(d2, d1)), r / math.cos(turn / 2.0)))
+        corners.append((a, b, centre, axis, turn))
+
+    out = []
+
+    def emit(p):
+        if not out or _len(_sub(p, out[-1])) > 1e-9:
+            out.append(p)
+
+    def between(a, b):                              # points strictly between a and b, at most `step` apart
+        m = max(int(math.ceil(_len(_sub(b, a)) / step - 1e-9)), 1)
+        for k in range(1, m):
+            emit(_add(a, _mul(_sub(b, a), k / m)))
+
+    entry = [c[0] if c else P[i] for i, c in enumerate(corners)]       # where the path reaches / leaves corner i
+    leave = [c[1] if c else P[i] for i, c in enumerate(corners)]
+    for i in range(n):
+        c = corners[i]
+        if c is None:
+            emit(P[i])
+        else:
+            a, b, centre, axis, turn = c
+            m = max(int(math.ceil(math.degrees(turn) / arc_deg - 1e-9)), 1)
+            va = _sub(a, centre)
+            for k in range(m):
+                emit(_add(centre, _rotate(va, axis, turn * k / m)))
+            emit(b)
+        if closed:
+            between(leave[i], entry[(i + 1) % n])
+        elif i < n - 1:
+            between(leave[i], entry[i + 1])
+    if closed and len(out) > 1 and _len(_sub(out[0], out[-1])) < 1e-9:
+        out.pop()
+    return out
+
+
+# ================================================================= chair dimensions
+SEAT_T = 0.052                           # thickness of the seat cushion (top 0.45)
+SEAT_W = 0.42                            # = the seat collider
+BACK_W, BACK_H, BACK_T = 0.415, 0.39, 0.045
+BACK_ZC = 0.02                           # centre of the back cushion up the pad frame
+BACK_FRONT = -0.015                      # front face of the cushion = front face of the collider (0.030 thick)
+RAIL_X = 0.2175                          # side tubes
+TUBE_R = 0.0115
+RAIL_Z = SEAT_Z - SEAT_T - TUBE_R        # seat rail: its top touches the cushion
+FRONT_APEX = -0.225                      # front of the C-shaped bend (tube centre)
+POST_YP = 0.0075                         # post line: through the middle of the cushion (pad frame)
+POST_TOP = 0.212                         # post end up the pad frame (the round cap adds the tube radius)
+RUNNER_END = 0.235                       # where the floor runners stop (the plugs close them)
+SEAM = 3                                 # ring of a cushion's round-over (45 deg) where the fabric meets the piping
+
+
+# ================================================================= small helpers
+def _opt(K, key, default):
+    v = K.slots.get(key, default)
+    if v not in kit.DAWN:
+        raise ValueError(f"{K.name}: option {key!r} must be a palette slot ({', '.join(sorted(kit.DAWN))}), not {v!r}")
+    return v
+
+
+def _blend(K, *pairs, **kw):
+    """K.blend of (slot, weight) pairs; a slot named twice adds up (a role may be played by any slot)."""
+    w = {}
+    for slot, wt in pairs:
+        w[slot] = w.get(slot, 0.0) + wt
+    return K.blend(**w, **kw)
+
+
+def _pastel(K, slot, lift=0.18, chroma=1.0):
+    """A palette slot lifted toward the text colour (a pastel plastic); `chroma` scales its saturation after the lift."""
+    w = {"text": lift}
+    w[slot] = w.get(slot, 0.0) + 1.0 - lift
+    return K.blend(chroma=chroma, **w)
+
+
+def _lofted(rings, mats, cap_a=None, cap_b=None, crisp=(False, False), smooth=True):
+    """Closed body from rings (lists of 3D points of equal length): quad strips between consecutive rings (material
+    mats[i] for strip i, smooth shaded) and n-gon caps on the first / last ring (material index or None; crisp = the
+    rim of the cap is a sharp edge). Normals are made to point outward. -> polygons."""
+    bm = geo.Poly()
+    vr = [[bm.vert(p) for p in ring] for ring in rings]
+    n = len(vr[0])
+    for i in range(len(vr) - 1):
+        for j in range(n):
+            bm.face((vr[i][j], vr[i][(j + 1) % n], vr[i + 1][(j + 1) % n], vr[i + 1][j]), mats[i], smooth)
+    for ring, mat, hard in ((vr[0], cap_a, crisp[0]), (vr[-1], cap_b, crisp[1])):
+        if mat is not None:
+            bm.face(ring, mat)
+            if hard:
+                bm.sharp([(ring[k], ring[(k + 1) % n]) for k in range(n)])
+    bm.recalc_face_normals()
+    return bm
+
+
+def _put(bm, src, loc=(0.0, 0.0, 0.0), rot=None):
+    """Append (and free) `src` at `loc`; rot = a 3x3 / 4x4 matrix applied first."""
+    m = geo.translation(loc)
+    if rot is not None:
+        m = m @ rot
+    geo.bm_append(bm, src, m)
+
+
+def _tube(bm, pts, r, sides=16, mat=0, cap=("flat", "flat"), closed=False, up=(0, 0, 1)):
+    return geo.bm_tube(bm, [geo.vec(p) for p in pts], r, sides=sides, mat=mat, cap=cap, closed=closed, up=up, uv=False)
+
+
+def _arc_ring(rs, n_arcs):
+    """Profile of a round-over of radius rs: points (inset, depth) from the flat face to the wall (90 deg)."""
+    return [(rs - rs * math.sin(math.radians(90.0 * k / n_arcs)), rs - rs * math.cos(math.radians(90.0 * k / n_arcs)))
+            for k in range(n_arcs + 1)]
+
+
+def _chrome_mat(K, rough=0.16, metal=0.9):
+    """Chrome-look steel: metallic, low roughness, tinted from the text / subtle slots. A tenth of it is not metal, so a
+    tube still has a body (and does not turn black) where the room offers it nothing to reflect."""
+    return K.simple_mat("chrome", K.blend(text=.72, subtle=.28), rough=rough, metal=metal, spec=0.5)
+
+
+def _box_collider(K, base, size, centre, rot=(0.0, 0.0, 0.0)):
+    """Hidden box (not rendered, drawn as wire) for the solvers: a spec {"type": "box", "object": ...} takes its bounds."""
+    bm = geo.Poly()
+    geo.bm_box(bm, size, (0, 0, 0))
+    return K.collider(K.to_obj(base, bm, [], loc=centre, rot=rot))
+
+
+# ================================================================= chair
+def _cushion_rings(w, h, rc, cmap, profile, n=10):
+    """Rings of a cushion: one per profile entry (inset, depth), outline points mapped by cmap(u, v, depth)."""
+    return [[cmap(u, v, t) for u, v in rrect(w, h, rc, n=n, inset=i)] for i, t in profile]
+
+
+def _cushion_profile(rs, T, back_chamfer, steps=6):
+    """(profile, strip materials) of a cushion of thickness T seen from its flat front: a round-over of radius rs in
+    `steps` steps, the wall, a chamfer at the rear. Strips before the seam ring SEAM (45 deg of the round-over) are the
+    front fabric (0), the rest the boxing strip (1); the caps are the front (0) and the rear (2)."""
+    prof = _arc_ring(rs, steps) + [(0.0, T - back_chamfer), (back_chamfer, T)]
+    return prof, [0] * SEAM + [1] * (len(prof) - 1 - SEAM)
+
+
+def _chair_seat(K, fabric, underside, piping):
+    prof, mats = _cushion_profile(0.018, SEAT_T, 0.007)
+    rings = _cushion_rings(SEAT_W, SEAT_W, 0.08, lambda u, v, t: (u, v, SEAT_Z - t), prof)
+    bm = _lofted(rings, mats, cap_a=0, cap_b=2, crisp=(False, True))
+    _tube(bm, rings[SEAM], 0.0035, sides=8, mat=3, cap=("none", "none"), closed=True)
+    return K.to_obj("seat", bm, [fabric, fabric, underside, piping])
+
+
+def _chair_back(K, fabric, shell, piping):
+    prof, mats = _cushion_profile(0.018, BACK_T, 0.010)
+    rings = _cushion_rings(BACK_W, BACK_H, 0.075, lambda u, v, t: (u, BACK_FRONT + t, BACK_ZC + v), prof)
+    bm = _lofted(rings, mats, cap_a=0, cap_b=2, crisp=(False, True))
+    _tube(bm, rings[SEAM], 0.0035, sides=8, mat=3, cap=("none", "none"), closed=True, up=(0, 1, 0))
+    return K.to_obj("back", bm, [fabric, fabric, shell, piping], loc=BACK_C, rot=(-BACK_TILT, 0, 0))
+
+
+def _plug_bm():
+    """Rubber plug closing the end of a runner (axis +Z, base at z = 0)."""
+    b = geo.Poly()
+    rp = TUBE_R + 0.0005                                     # a hair wider than the tube (its axis sits 0.5 mm higher)
+    geo.bm_lathe(b, [(0.0, 0.0), (rp - 0.0012, 0.0), (rp, 0.0012), (rp, 0.0115), (rp - 0.0012, 0.0135), (0.0, 0.0138)],
+             segs=24, uv=False)
+    return b
+
+
+def _dome_bm():
+    """Bolt head (axis +Z, base at z = 0)."""
+    b = geo.Poly()
+    geo.bm_lathe(b, [(0.0, 0.0), (0.0075, 0.0), (0.0078, 0.0006), (0.0068, 0.0026), (0.0045, 0.0039), (0.0, 0.0043)],
+             segs=20, uv=False)
+    return b
+
+
+def _chair_frame(K, chrome):
+    """One bent tube per side (runner -> C-shaped front -> seat rail -> back post) and the cross tubes."""
+    bm = geo.Poly()
+    r_front = (RAIL_Z - TUBE_R) / 2
+    c, s = math.cos(BACK_TILT), math.sin(BACK_TILT)
+    y_corner = pad_point(0.0, POST_YP, (RAIL_Z - BACK_C[2] + POST_YP * s) / c)[1]
+    y_top, z_top = pad_point(0.0, POST_YP, POST_TOP)[1:]
+    for sx in (-1, 1):
+        x = sx * RAIL_X
+        pts = [(x, RUNNER_END, TUBE_R), (x, FRONT_APEX, TUBE_R), (x, FRONT_APEX, RAIL_Z), (x, y_corner, RAIL_Z),
+               (x, y_top, z_top)]
+        _tube(bm, round_path(pts, [0.0, r_front, r_front, 0.055, 0.0], arc_deg=7.5, step=0.05), TUBE_R, sides=18,
+              cap=("flat", "round"))
+    # cross tubes end on the axis of the side tubes, so they must meet the straight part of the rail (y from -0.0375 to
+    # y_corner - 0.05) and the floor runner
+    for y, z in ((-0.02, RAIL_Z), (0.09, RAIL_Z), (0.20, TUBE_R)):
+        _tube(bm, [(-RAIL_X, y, z), (0.0, y, z), (RAIL_X, y, z)], TUBE_R * 0.85, sides=16, cap=("none", "none"))
+    return K.to_obj("frame", bm, [chrome])
+
+
+def _chair_bolts(K, chrome, zps=(0.12, -0.10)):
+    """Chrome bolt heads on the outside of both posts, where the cushion is clamped."""
+    bm = geo.Poly()
+    for sx in (-1, 1):
+        for zp in zps:
+            _put(bm, _dome_bm(), pad_point(sx * (RAIL_X + TUBE_R - 0.0025), POST_YP, zp),
+                 geo.rotation(sx * math.pi / 2, "Y"))
+    return K.to_obj("bolts", bm, [chrome])
+
+
+def _chair_feet(K, rubber):
+    bm = geo.Poly()
+    for sx in (-1, 1):
+        _put(bm, _plug_bm(), (sx * RAIL_X, RUNNER_END, TUBE_R + 0.0005), geo.rotation(-math.pi / 2, "X"))
+    return K.to_obj("feet", bm, [rubber])
+
+
+name = kit.name
+root = kit.root
+K = kit.Kit(name, root, slots)
+up_slot = _opt(K, "upholstery", "iris")
+acc_slot = _opt(K, "accent", "love")
+fab = _pastel(K, up_slot, 0.08, chroma=1.25)
+acc = _pastel(K, acc_slot, 0.12, chroma=1.1)
+sheen = _pastel(K, up_slot, 0.5)
+thread = _pastel(K, acc_slot, 0.7)
+z_stripe = 0.06
+fab_seat = kit.materials.bedroom_furniture.fabric_mat(K, "fabric_seat", fab, sheen)
+fab_back = kit.materials.bedroom_furniture.fabric_mat(K, "fabric_back", fab, sheen, stripe=(z_stripe, 0.04, acc), thread=thread)
+shell = K.simple_mat("shell", _blend(K, ("muted", .55), (up_slot, .45)), rough=0.42, spec=0.4)
+under = K.simple_mat("underside", K.blend(base=.7, overlay=.3), rough=0.8, spec=0.2)
+piping = K.simple_mat("piping", acc, rough=0.5, spec=0.4, sheen=0.5)
+rubber = K.simple_mat("rubber", K.blend(base=.75, overlay=.25), rough=0.75, spec=0.3)
+chrome = _chrome_mat(K)
+_chair_seat(K, fab_seat, under, piping)
+_chair_back(K, fab_back, shell, piping)
+_chair_frame(K, chrome)
+_chair_bolts(K, chrome)
+_chair_feet(K, rubber)
+col_back = _box_collider(K, "col_back", (0.38, 0.030, 0.46), BACK_C, rot=(-BACK_TILT, 0.0, 0.0))
+col_seat = _box_collider(K, "col_seat", (SEAT_W, SEAT_W, 0.04), (0.0, 0.0, SEAT_Z - 0.02))
+use = {
+    "sit": [{"name": "seat", "hip": [0.0, 0.035, SEAT_Z + 0.075], "facing": [0, -1, 0], "seat_z": SEAT_Z,
+             "floor_z": 0.0, "pelvis_deg": 6.0, "back_deg": 0.0, "back_tilt_deg": round(math.degrees(BACK_TILT), 1)}],
+    "feet": [{"name": "floor", "L": [0.115, -0.33, None], "R": [-0.105, -0.36, None], "floor_z": 0.0}],
+    "rest": [{"name": "seat_front", "type": "edge", "a": [-0.15, -0.14, SEAT_Z], "b": [0.15, -0.14, SEAT_Z],
+              "normal": [0, 0, 1]}],
+}
+colliders = [{"type": "box", "object": o.name, "rnd": 0.012, "tag": name} for o in (col_back, col_seat)]
+kit.card(K.card(use=use, colliders=colliders, origin="floor_center", front="-Y"))

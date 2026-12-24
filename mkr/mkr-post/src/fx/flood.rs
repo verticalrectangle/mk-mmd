@@ -1,5 +1,5 @@
-//! flood: ink dropped from a point, filling the frame and drawing back (mkmmd.fields.flood; FieldFx._flood). Python
-//! (mkmmd.gpufx.flood) works out the drops on the frame (CF.flood_drops), their noise calls and the constants; the
+//! flood: ink dropped from a point, filling the frame and drawing back (fields.flood; FieldFx._flood). Python
+//! (flood) works out the drops on the frame (CF.flood_drops), their noise calls and the constants; the
 //! fronts, the colour and the lay are drawn here (shaders/fx_flood.wgsl).
 
 use std::sync::Arc;

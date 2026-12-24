@@ -1,5 +1,5 @@
 // Normals that bend with a deforming mesh as Blender's do, rebuilt from the frame's posed vertices after the skin pass
-// (mkr/mkr/src/bend.rs; mkmmd/core/bend.py `normals` is the reference, the bake's MESH `bend` the data), over every
+// (mkr/mkr/src/bend.rs; bend `normals` is the reference, the bake's MESH `bend` the data), over every
 // bending mesh at once (vertices are the posed buffer's, faces and fans numbered across the meshes):
 //   faces: per face n_f = the unit sum of its triangles' cross products;
 //   fans:  per fan lnor = the unit sum over its corners of n_f times the face's angle at the corner, ra = the mean angle

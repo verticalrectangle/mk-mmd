@@ -1,5 +1,5 @@
 //! The sticker work the collages and the masked effects share (shaders/fx_figure.wgsl), each the OpenCV / numpy code of
-//! mkmmd.framefx and mkmmd.mandala it stands for: OpenCV's Gaussian blur, a coverage grown into a die-cut ring
+//! framefx and mandala it stands for: OpenCV's Gaussian blur, a coverage grown into a die-cut ring
 //! (`_grow`), a plate printed off register (`plate_shift`), a drop shadow (`_cast`), an affine warp shrunk by area first
 //! (`_warp`, `_laid`), INTER_AREA and INTER_LINEAR resizes, and a figure cut out and pasted. Planes are buffers of
 //! w x h vec4<f32> (a coverage in .x); a pasted figure's coverage, ring and shadow are single-float planes over the
@@ -146,7 +146,7 @@ fn blur_with(cx: &mut Ctx, src: &wgpu::Buffer, dst: &wgpu::Buffer, tmp: &wgpu::B
 }
 
 // ---------------------------------------------------------------------------------------------------- grow
-/// mkmmd.framefx._grow: coverage `cov` (.x) grown by `width` px all round into `out`: the exact distance to the
+/// framefx._grow: coverage `cov` (.x) grown by `width` px all round into `out`: the exact distance to the
 /// figure (its pixels covered half or more), clip(r + 0.5 - d, 0, 1), from r = 3 px blurred by r / 4 and sharpened
 /// back, never under the coverage itself. `t1`, `t2` planes of scratch.
 #[allow(clippy::too_many_arguments)]
@@ -183,14 +183,14 @@ pub fn inverse64(m: &[f64; 6]) -> [f32; 6] {
     [a11 as f32, a12 as f32, b1 as f32, a21 as f32, a22 as f32, b2 as f32]
 }
 
-/// mkmmd.framefx.plate_shift: a plane printed `dx`, `dy` px off (warpAffine by [[1, 0, dx], [0, 1, dy]] as float32,
+/// framefx.plate_shift: a plane printed `dx`, `dy` px off (warpAffine by [[1, 0, dx], [0, 1, dy]] as float32,
 /// INTER_LINEAR, its edge repeated).
 pub fn shift(cx: &mut Ctx, src: &wgpu::Buffer, dst: &wgpu::Buffer, w: u32, h: u32, dx: f64, dy: f64) {
     let m = inverse(&[1.0, 0.0, dx as f32, 0.0, 1.0, dy as f32]);
     warp(cx, src, (w, h), dst, (w, h), &m, BORDER_REPLICATE, [0.0; 3]);
 }
 
-/// How mkmmd.framefx._warp carries a picture by an affine map, as Python works it out (mkmmd.gpufx.figure.warp_spec):
+/// How framefx._warp carries a picture by an affine map, as Python works it out (figure.warp_spec):
 /// `m` the float32 map from the (shrunk) source's px to the picture's, `shrink` the size (w, h) the source is first
 /// resized to by area when the map shrinks it under SHRINK_BY_AREA.
 #[derive(Debug, Clone, Deserialize)]
@@ -200,7 +200,7 @@ pub struct WarpSpec {
     pub shrink: Option<[u32; 2]>,
 }
 
-/// mkmmd.framefx._warp: plane `src` (sw x sh) carried by `spec` into `dst` (w x h; nothing outside it), through `tmp`
+/// framefx._warp: plane `src` (sw x sh) carried by `spec` into `dst` (w x h; nothing outside it), through `tmp`
 /// (a plane of the shrunk size) when it is shrunk by area first.
 #[allow(clippy::too_many_arguments)]
 pub fn affine(cx: &mut Ctx, src: &wgpu::Buffer, (sw, sh): (u32, u32), dst: &wgpu::Buffer, (w, h): (u32, u32),
@@ -246,7 +246,7 @@ pub fn carried_support(cover: &super::Cover, spec: &WarpSpec, (w, h): (u32, u32)
     }
     // the span of layer columns (rows) the sample at `s` reads with any weight, or none; Err: not to be told here
     let span = |s: f32, n: u32, cell: &[(u32, u32)]| -> Result<Option<(u32, u32)>, ()> {
-        if !(s.abs() < 1.0e9) {
+        if s.is_nan() || s.abs() >= 1.0e9 {
             return Err(());
         }
         let f = s.floor();
@@ -408,7 +408,7 @@ pub fn cubic_weights(x: f32) -> [f32; 4] {
 
 /// cv2.resize(src, ..., fx, fy, interpolation=INTER_CUBIC) of a float plane (sw x sh) by `f` = (fx, fy) (OpenCV's
 /// inverse scales: the written size over the read one as cv2.resize works them out), its first `cw` x `ch` pixels
-/// written into `dst` (a picture cut to a size, as mkmmd.fields._up cuts it).
+/// written into `dst` (a picture cut to a size, as fields._up cuts it).
 pub fn resize_cubic(cx: &mut Ctx, src: &wgpu::Buffer, (sw, sh): (u32, u32), dst: &wgpu::Buffer, (cw, ch): (u32, u32),
                     f: (f64, f64)) {
     let mut tab: Vec<u32> = Vec::with_capacity(5 * (cw + ch) as usize);
@@ -427,7 +427,7 @@ pub fn resize_cubic(cx: &mut Ctx, src: &wgpu::Buffer, (sw, sh): (u32, u32), dst:
 }
 
 // ---------------------------------------------------------------------------------------------------- sticker parts
-/// A drop shadow as mkmmd.framefx._shadow gives it: its colour, offset (px), blur (a Gaussian's sigma, px) and alpha.
+/// A drop shadow as framefx._shadow gives it: its colour, offset (px), blur (a Gaussian's sigma, px) and alpha.
 #[derive(Debug, Clone, Copy, Deserialize)]
 pub struct Shadow {
     pub color: [f32; 3],
@@ -436,7 +436,7 @@ pub struct Shadow {
     pub alpha: f64,
 }
 
-/// A die-cut edge as mkmmd.framefx._edge gives it: its colour and width (px).
+/// A die-cut edge as framefx._edge gives it: its colour and width (px).
 #[derive(Debug, Clone, Copy, Deserialize)]
 pub struct Edge {
     pub color: [f32; 3],
@@ -465,7 +465,7 @@ pub fn copy(cx: &mut Ctx, src: &wgpu::Buffer, dst: &wgpu::Buffer, w: u32, h: u32
 }
 
 /// Plane `src` (w x h) reflected left for right about x = `x2` / 2 into `dst`: pixel x shows pixel x2 - x (nothing
-/// where that falls outside), as mkmmd.stack.lay reflects a layer.
+/// where that falls outside), as stack.lay reflects a layer.
 pub fn flip(cx: &mut Ctx, src: &wgpu::Buffer, dst: &wgpu::Buffer, w: u32, h: u32, x2: i32) {
     run(cx, "flip", Params { n: x2 as u32, ..Params::size(w, h) }, &[(1, src), (2, dst)]);
 }
@@ -480,8 +480,8 @@ pub fn blit(cx: &mut Ctx, packed: &wgpu::Buffer, (sw, sh): (u32, u32), dst: &wgp
 }
 
 // ---------------------------------------------------------------------------------------------------- the figure
-/// A collage's figure on this frame as mkmmd.gpufx.figure.cutout gives it: its figure layer (read as
-/// mkmmd.cutfx.read_figure reads it), the picture it is cut from (None: the picture as it reaches the op; else a PNG,
+/// A collage's figure on this frame as figure.cutout gives it: its figure layer (read as
+/// cutfx.read_figure reads it), the picture it is cut from (None: the picture as it reaches the op; else a PNG,
 /// its own shot's) and the map that sets it into the frame (None: where its frame shows it).
 #[derive(Debug, Clone, Deserialize)]
 pub struct Cutout {
@@ -618,7 +618,7 @@ pub fn paste_reach(edge: Option<&Edge>, shadow: Option<&Shadow>) -> u32 {
     ring + cast + 2
 }
 
-/// `dst` (in place) with a figure laid on it as mkmmd.framefx._paste lays one unscaled: its coverage `cov` drawn as its
+/// `dst` (in place) with a figure laid on it as framefx._paste lays one unscaled: its coverage `cov` drawn as its
 /// premultiplied picture `rgb` (`fill` None) or in the flat colour `fill`, over an `edge` grown round it, the two
 /// casting a `shadow`. Worked out over the box `at` alone (`cov` a single-float plane, `rgb` a vec4 plane over it),
 /// which holds everything the figure, its ring and its shadow reach (paste_reach): the whole frame's pixels in it,

@@ -84,6 +84,19 @@ fn fs_look_normal(in: LookOut, @builtin(front_facing) front: bool) -> @location(
     return vec4<f32>(select(-n, n, front), 1.0);
 }
 
+// Both at once, for the fast look: the ids, their depth and the normals of the same draw.
+struct AllOut {
+    @location(0) id: u32,
+    @location(1) depth: f32,
+    @location(2) normal: vec4<f32>,
+}
+
+@fragment
+fn fs_look_all(in: LookOut, @builtin(front_facing) front: bool) -> AllOut {
+    let n = normalize(in.n);
+    return AllOut(look_draws[in.draw].info.x, in.depth, vec4<f32>(select(-n, n, front), 1.0));
+}
+
 // The texture colour: the image (sampled as Workbench samples it: no mipmaps), cut where its alpha is under 0.1, or the
 // viewport colour; the material's alpha. Linear: the film turns it to display values.
 @fragment

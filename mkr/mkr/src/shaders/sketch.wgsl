@@ -1,4 +1,4 @@
-// A vector look drawn as line art in pencil, finished on the GPU (sketch.rs, sketch_gpu.rs): mkmmd.core.shotstyle's
+// A vector look drawn as line art in pencil, finished on the GPU (sketch.rs, sketch_gpu.rs): shotstyle's
 // _vector_slots (the lines) and _sketch (the strokes, the hatch, the dense graphite) on the passes at twice the frame's
 // size, then compose_vector's box down, the type laid over it and the 8-bit frame, as numpy works them out.
 //
@@ -14,7 +14,7 @@ struct Frame {
     pen: vec4<f32>,      // ink - paper
     mult: vec4<u32>,     // PCG64's multiplier, least significant word first
     depth: vec4<f32>,    // depth_breaks' step and rel, each as two float32 (hi, lo)
-    fill: vec4<u32>,     // a flat fill (1; 0 a pencil), whether the texture pass is there, the masks' last half
+    fill: vec4<u32>,     // a flat fill (1; 0 a pencil), whether the texture pass is there
     bg: vec4<f32>,       // a flat fill's background, line and inner colours
     line: vec4<f32>,
     inner: vec4<f32>,
@@ -39,6 +39,16 @@ struct Op {
     c: vec4<u32>,
 }
 
+// a stroke of the sketch: its wobble's grids a.y, a.z (c.x columns, row table c.y, column table c.z). A plain one: its
+// number a.x, its pressure's grid b.x (c.w columns, tables a.w, b.w: `noise`); a dense one (b.z = 1): the angle
+// (f.x, f.y) = (cos, sin). b.y: 1 + the grain's field it takes, 0 none
+struct Stroke {
+    a: vec4<u32>,
+    b: vec4<u32>,
+    f: vec4<f32>,
+    c: vec4<u32>,
+}
+
 @group(0) @binding(0) var<uniform> fr: Frame;
 @group(0) @binding(1) var<storage, read_write> idb: array<u32>;
 @group(0) @binding(2) var<storage, read_write> depthb: array<f32>;
@@ -46,7 +56,8 @@ struct Op {
 @group(0) @binding(4) var<storage, read_write> typeb: array<u32>;
 @group(0) @binding(5) var<storage, read> idinfo: array<vec2<u32>>;
 @group(0) @binding(6) var<storage, read_write> flags: array<u32>;
-@group(0) @binding(7) var<storage, read_write> ink: array<f32>;
+// the strokes laid on, in order (`inked`)
+@group(0) @binding(7) var<storage, read> strokes: array<Stroke>;
 @group(0) @binding(8) var<storage, read_write> grain: array<f32>;
 @group(0) @binding(9) var<storage, read> grids: array<f32>;
 @group(0) @binding(10) var<storage, read> axes: array<vec4<u32>>;
@@ -64,21 +75,21 @@ struct Op {
 
 var<immediate> op: Op;
 
-// the bits of a pixel's word
-const COVER: u32 = 1u;          // a figure is there (id > 0)
-const EOUT: u32 = 2u;           // edges(cover)
-const EIN: u32 = 4u;            // (edges(groups) | depth_breaks) & cover
-const LIT0: u32 = 8u;           // shade at or over the look's shadow
-const DENSE_C: u32 = 16u;       // the sketch's `dense` takes the material
-const NOHATCH: u32 = 32u;       // `dense` or `bare` takes it: no plain hatch
-const LIT: u32 = 2048u;         // _lit: opened and closed
-const DIN: u32 = 4096u;
-const DCOV: u32 = 8192u;
-const DOUT: u32 = 16384u;
-const LINES: u32 = 32768u;      // the outline or an inner line (slots 1 and 2)
-const DLINES: u32 = 65536u;
-const DENSE: u32 = 131072u;     // shaded close: dense, a hair off its lines
-const SHADOW: u32 = 262144u;    // hatched: covered, not lit, plain
+// the masks, a plane of bits each in `flags`: pixel x of a row is bit x % 32 of its word x / 32
+const COVER: u32 = 0u;          // a figure is there (id > 0)
+const EOUT: u32 = 1u;           // edges(cover)
+const EIN: u32 = 2u;            // (edges(groups) | depth_breaks) & cover
+const LIT0: u32 = 3u;           // shade at or over the look's shadow
+const DENSE_C: u32 = 4u;        // the sketch's `dense` takes the material
+const NOHATCH: u32 = 5u;        // `dense` or `bare` takes it: no plain hatch
+const LIT: u32 = 9u;            // _lit: opened and closed (6 to 8: on the way)
+const DIN: u32 = 10u;
+const DCOV: u32 = 11u;
+const DOUT: u32 = 12u;
+const LINES: u32 = 13u;         // the outline or an inner line (slots 1 and 2)
+const DLINES: u32 = 14u;
+const DENSE: u32 = 15u;         // shaded close: dense, a hair off its lines
+const SHADOW: u32 = 16u;        // hatched: covered, not lit, plain
 
 // A value the driver must take as it is: a product rounded to float32 before what it is added to, as numpy rounds it
 // (the driver may fuse a multiply and an add into one fma). A select on a uniform it cannot know keeps it apart.
@@ -94,12 +105,23 @@ fn npix() -> u32 {
     return fr.size.x * fr.size.y;
 }
 
-fn at(id: vec3<u32>) -> u32 {
-    return id.y * fr.size.x + id.x;
+fn row_words() -> u32 {
+    return (fr.size.x + 31u) >> 5u;
 }
 
-fn inside(id: vec3<u32>) -> bool {
-    return id.x < fr.size.x && id.y < fr.size.y;
+// where word 0 of row 0 of a plane is
+fn plane(p: u32) -> u32 {
+    return p * row_words() * fr.size.y;
+}
+
+fn bit(p: u32, x: u32, y: u32) -> bool {
+    return ((flags[plane(p) + y * row_words() + (x >> 5u)] >> (x & 31u)) & 1u) != 0u;
+}
+
+// the bits of word `wx` of a row that are pixels
+fn valid(wx: u32) -> u32 {
+    let past = (wx + 1u) * 32u;
+    return select((1u << (fr.size.x & 31u)) - 1u, 0xffffffffu, past <= fr.size.x);
 }
 
 // ------------------------------------------------------------------------------------------------ the passes
@@ -151,107 +173,129 @@ fn breaks(z0: f32, z1: f32, z2: f32) -> bool {
     return keep(d.x + keep(d.y + keep(lo - qlo))) > 0.0;
 }
 
-// the bits a pixel starts with
-@compute @workgroup_size(16, 16)
-fn prep(@builtin(global_invocation_id) id: vec3<u32>) {
-    if !inside(id) { return; }
-    let i = at(id);
+// the masks a pixel starts with, a bit each (COVER to NOHATCH)
+fn starts(x: u32, y: u32) -> u32 {
     let w = fr.size.x;
     let h = fr.size.y;
+    let i = y * w + x;
     let mid = idb[i];
     let cover = mid > 0u;
     let g = idinfo[mid].x;
     var bits = 0u;
-    if cover { bits |= COVER; }
+    if cover { bits |= 1u << COVER; }
     var eo = false;
     var eg = false;
-    if id.x + 1u < w {
+    if x + 1u < w {
         let r = idb[i + 1u];
         eo = eo || ((r > 0u) != cover);
         eg = eg || (idinfo[r].x != g);
     }
-    if id.y + 1u < h {
+    if y + 1u < h {
         let d = idb[i + w];
         eo = eo || ((d > 0u) != cover);
         eg = eg || (idinfo[d].x != g);
     }
-    if eo { bits |= EOUT; }
+    if eo { bits |= 1u << EOUT; }
     var inner = eg;
-    if cover && !inner && id.x >= 1u && id.x + 1u < w && idb[i - 1u] > 0u && idb[i + 1u] > 0u {
+    if cover && !inner && x >= 1u && x + 1u < w && idb[i - 1u] > 0u && idb[i + 1u] > 0u {
         inner = breaks(depthb[i - 1u], depthb[i], depthb[i + 1u]);
     }
-    if cover && !inner && id.y >= 1u && id.y + 1u < h && idb[i - w] > 0u && idb[i + w] > 0u {
+    if cover && !inner && y >= 1u && y + 1u < h && idb[i - w] > 0u && idb[i + w] > 0u {
         inner = breaks(depthb[i - w], depthb[i], depthb[i + w]);
     }
-    if inner && cover { bits |= EIN; }
-    if (shadeb[i] & 255u) >= fr.misc.x { bits |= LIT0; }
+    if inner && cover { bits |= 1u << EIN; }
+    if (shadeb[i] & 255u) >= fr.misc.x { bits |= 1u << LIT0; }
     let cls = idinfo[mid].y;
-    if cls == 1u { bits |= DENSE_C; }
-    if cls != 0u { bits |= NOHATCH; }
-    flags[i] = bits;
+    if cls == 1u { bits |= 1u << DENSE_C; }
+    if cls != 0u { bits |= 1u << NOHATCH; }
+    return bits;
 }
 
-// dilate_round: bit a.x (inverted with b.x) of the half a.z dilated by a square of b.z px then b.w steps of a cross,
-// into bit a.y (inverted with b.y) of the other half; every other bit copied
-@compute @workgroup_size(16, 16)
-fn dilate(@builtin(global_invocation_id) id: vec3<u32>) {
-    if !inside(id) { return; }
-    let n = npix();
-    let src = op.a.z * n;
-    let dst = (1u - op.a.z) * n;
-    let i = at(id);
-    let sq = i32(op.b.z);
-    let st = i32(op.b.w);
-    let r = sq + st;
-    let y = i32(id.y);
-    let x = i32(id.x);
-    let h = i32(fr.size.y);
-    let w = i32(fr.size.x);
-    var hit = false;
-    for (var dy = -r; dy <= r && !hit; dy++) {
-        let yy = y + dy;
-        if yy < 0 || yy >= h { continue; }
-        let ey = max(abs(dy) - sq, 0);
-        let room = st - ey;
-        if room < 0 { continue; }
-        let span = sq + room;
-        for (var dx = -span; dx <= span; dx++) {
-            let xx = x + dx;
-            if xx < 0 || xx >= w { continue; }
-            let v = (flags[src + u32(yy) * fr.size.x + u32(xx)] & op.a.x) != 0u;
-            if v != (op.b.x != 0u) {
-                hit = true;
-                break;
-            }
+// a thread a pixel (neighbours read together), a group 8 words of a column: its bits gathered, then written
+const FIRST: u32 = 6u;          // the planes `starts` makes, COVER to NOHATCH
+var<workgroup> gathered: array<atomic<u32>, 48>;        // FIRST * 8
+
+@compute @workgroup_size(32, 8)
+fn prep(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_id) at: vec3<u32>) {
+    if id.x < fr.size.x && id.y < fr.size.y {
+        let b = starts(id.x, id.y);
+        for (var p = 0u; p < FIRST; p++) {
+            if ((b >> p) & 1u) != 0u { atomicOr(&gathered[p * 8u + at.y], 1u << at.x); }
         }
     }
-    if op.b.y != 0u { hit = !hit; }
-    var word = flags[src + i] & ~op.a.y;
-    if hit { word |= op.a.y; }
-    flags[dst + i] = word;
-}
-
-// the lines (slots 1 and 2) and what is hatched, in the half a.z
-@compute @workgroup_size(16, 16)
-fn marks(@builtin(global_invocation_id) id: vec3<u32>) {
-    if !inside(id) { return; }
-    let i = op.a.z * npix() + at(id);
-    var word = flags[i];
-    if ((word & DIN) != 0u && (word & DCOV) != 0u) || (word & DOUT) != 0u { word |= LINES; }
-    if fr.misc.w != 0u && (word & COVER) != 0u && (word & LIT) == 0u && (word & NOHATCH) == 0u { word |= SHADOW; }
-    flags[i] = word;
-}
-
-// the dense graphite: a dense material a hair off its lines, in the half a.z; found[0] counts it
-@compute @workgroup_size(16, 16)
-fn dense_marks(@builtin(global_invocation_id) id: vec3<u32>) {
-    if !inside(id) { return; }
-    let i = op.a.z * npix() + at(id);
-    var word = flags[i];
-    if (word & DENSE_C) != 0u && (word & DLINES) == 0u {
-        flags[i] = word | DENSE;
-        atomicAdd(&found[0], 1u);
+    workgroupBarrier();
+    if at.x < FIRST && id.y < fr.size.y {
+        flags[plane(at.x) + id.y * row_words() + (id.x >> 5u)] = atomicLoad(&gathered[at.x * 8u + at.y]);
     }
+}
+
+// word `wx` of a row of the mask being dilated (its first word flags[row]), inverted with b.x
+fn source(row: u32, wx: u32) -> u32 {
+    let v = flags[row + wx];
+    return select(v, ~v & valid(wx), op.b.x != 0u);
+}
+
+// dilate_round: plane a.x (inverted with b.x) dilated by a square of b.z px then b.w steps of a cross, into plane a.y
+// (inverted with b.y): every row within reach, its pixels spread sideways as far as the disc is wide there
+@compute @workgroup_size(8, 8)
+fn dilate(@builtin(global_invocation_id) id: vec3<u32>) {
+    let ww = row_words();
+    if id.x >= ww || id.y >= fr.size.y { return; }
+    let sq = i32(op.b.z);
+    let st = i32(op.b.w);
+    let y = i32(id.y);
+    let first = plane(op.a.x);
+    var hit = 0u;
+    for (var dy = max(-(sq + st), -y); dy <= min(sq + st, i32(fr.size.y) - 1 - y); dy++) {
+        let span = sq + st - max(abs(dy) - sq, 0);
+        let row = first + u32(y + dy) * ww;
+        var c = source(row, id.x);
+        for (var a = 0; a < min(span, 31);) {           // what the word itself holds, the spread doubled each time
+            let s = min(2 * a + 1, min(span, 31) - a);
+            c |= (c << u32(s)) | (c >> u32(s));
+            a += s;
+        }
+        hit |= c;
+        for (var j = 1; 32 * j - 31 <= span; j++) {     // of the words beside it the nearest pixel alone matters
+            if id.x + u32(j) < ww {
+                let v = source(row, id.x + u32(j));
+                if v != 0u {
+                    let t = i32(firstTrailingBit(v)) + 32 * j - span;
+                    if t <= 31 { hit |= 0xffffffffu << u32(max(t, 0)); }
+                }
+            }
+            if id.x >= u32(j) {
+                let v = source(row, id.x - u32(j));
+                if v != 0u {
+                    let t = i32(firstLeadingBit(v)) - 32 * j + span;
+                    if t >= 0 { hit |= 0xffffffffu >> u32(31 - min(t, 31)); }
+                }
+            }
+        }
+        if hit == 0xffffffffu { break; }
+    }
+    flags[plane(op.a.y) + id.y * ww + id.x] = select(hit, ~hit, op.b.y != 0u) & valid(id.x);
+}
+
+// the lines (slots 1 and 2) and what is hatched
+@compute @workgroup_size(8, 8)
+fn marks(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= row_words() || id.y >= fr.size.y { return; }
+    let i = id.y * row_words() + id.x;
+    flags[plane(LINES) + i] = (flags[plane(DIN) + i] & flags[plane(DCOV) + i]) | flags[plane(DOUT) + i];
+    var shadow = 0u;
+    if fr.misc.w != 0u { shadow = flags[plane(COVER) + i] & ~flags[plane(LIT) + i] & ~flags[plane(NOHATCH) + i]; }
+    flags[plane(SHADOW) + i] = shadow;
+}
+
+// the dense graphite: a dense material a hair off its lines; found[0] says there is some
+@compute @workgroup_size(8, 8)
+fn dense_marks(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= row_words() || id.y >= fr.size.y { return; }
+    let i = id.y * row_words() + id.x;
+    let v = flags[plane(DENSE_C) + i] & ~flags[plane(DLINES) + i];
+    flags[plane(DENSE) + i] = v;
+    if v != 0u { atomicOr(&found[0], 1u); }
 }
 
 // ---------------------------------------------------------------------------------------------- numpy's PCG64
@@ -269,35 +313,49 @@ fn mul_wide(a: u32, b: u32) -> vec2<u32> {
     return vec2<u32>((p00 & 0xffffu) | (mid << 16u), p11 + (p01 >> 16u) + (p10 >> 16u) + (mid >> 16u));
 }
 
-// the generator's step: state * multiplier + increment, modulo 2^128
+// a + b, and what it carries over
+fn add(a: u32, b: u32) -> vec2<u32> {
+    let s = a + b;
+    return vec2<u32>(s, select(0u, 1u, s < a));
+}
+
+// s * m + inc modulo 2^128 (the products by the words they start at)
+fn mad128(s: vec4<u32>, m: vec4<u32>, inc: vec4<u32>) -> vec4<u32> {
+    let p00 = mul_wide(s.x, m.x);
+    let p01 = mul_wide(s.x, m.y);
+    let p10 = mul_wide(s.y, m.x);
+    let p02 = mul_wide(s.x, m.z);
+    let p11 = mul_wide(s.y, m.y);
+    let p20 = mul_wide(s.z, m.x);
+    let r0 = add(p00.x, inc.x);
+    var t = add(p00.y, r0.y);
+    var c1 = t.y;
+    t = add(t.x, p01.x);
+    c1 += t.y;
+    t = add(t.x, p10.x);
+    c1 += t.y;
+    t = add(t.x, inc.y);
+    c1 += t.y;
+    let r1 = t.x;
+    t = add(p01.y, c1);
+    var c2 = t.y;
+    t = add(t.x, p10.y);
+    c2 += t.y;
+    t = add(t.x, p02.x);
+    c2 += t.y;
+    t = add(t.x, p11.x);
+    c2 += t.y;
+    t = add(t.x, p20.x);
+    c2 += t.y;
+    t = add(t.x, inc.z);
+    c2 += t.y;
+    let r3 = p02.y + p11.y + p20.y + s.x * m.w + s.y * m.z + s.z * m.y + s.w * m.x + inc.w + c2;
+    return vec4<u32>(r0.x, r1, t.x, r3);
+}
+
+// the generator's step
 fn pcg_step(s: vec4<u32>, inc: vec4<u32>) -> vec4<u32> {
-    var r = array<u32, 4>(0u, 0u, 0u, 0u);
-    let a = array<u32, 4>(s.x, s.y, s.z, s.w);
-    let m = array<u32, 4>(fr.mult.x, fr.mult.y, fr.mult.z, fr.mult.w);
-    for (var i = 0u; i < 4u; i++) {
-        var carry = 0u;
-        for (var j = 0u; i + j < 4u; j++) {
-            let k = i + j;
-            let p = mul_wide(a[i], m[j]);
-            let s1 = r[k] + p.x;
-            let c1 = select(0u, 1u, s1 < p.x);
-            let s2 = s1 + carry;
-            let c2 = select(0u, 1u, s2 < s1);
-            r[k] = s2;
-            carry = p.y + c1 + c2;
-        }
-    }
-    let i = array<u32, 4>(inc.x, inc.y, inc.z, inc.w);
-    var carry = 0u;
-    for (var k = 0u; k < 4u; k++) {
-        let s1 = r[k] + i[k];
-        let c1 = select(0u, 1u, s1 < i[k]);
-        let s2 = s1 + carry;
-        let c2 = select(0u, 1u, s2 < s1);
-        r[k] = s2;
-        carry = c1 + c2;
-    }
-    return vec4<u32>(r[0], r[1], r[2], r[3]);
+    return mad128(s, fr.mult, inc);
 }
 
 // XSL-RR: the 64-bit draw of a state, as (lo, hi) words
@@ -318,23 +376,31 @@ fn pcg_out(s: vec4<u32>) -> vec2<u32> {
 }
 
 // rng.random((H, W), dtype=float32): a 64-bit draw makes two pixels' values, its low word first. A thread takes the
-// CHUNK draws from states[a.x + chunk] (the state before its first), the increment c.
+// CHUNK draws from states[a.x + chunk] (the state before its first), the increment c, into the grain's field a.y.
+// The group's draws are gathered first and written side by side: each thread's own run lies 512 bytes from the next's.
 const CHUNK: u32 = 64u;
+const RUNS: u32 = 64u;
+var<workgroup> drawn_bits: array<u32, 8192>;     // RUNS * CHUNK * 2
 
 @compute @workgroup_size(64)
-fn grain_fill(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn grain_fill(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) run: u32) {
     let n = npix();
-    let first = gid.x * CHUNK;
-    if 2u * first >= n { return; }
-    var s = states[op.a.x + gid.x];
-    for (var k = 0u; k < CHUNK; k++) {
-        let d = first + k;
-        if 2u * d >= n { break; }
-        s = pcg_step(s, op.c);
-        let v = pcg_out(s);
-        grain[2u * d] = f32(v.x >> 8u) * (1.0 / 16777216.0);
-        if 2u * d + 1u < n {
-            grain[2u * d + 1u] = f32(v.y >> 8u) * (1.0 / 16777216.0);
+    let at = op.a.y * n;
+    let first = group.x * RUNS * CHUNK * 2u;            // the group's first float
+    if first + run * CHUNK * 2u < n {
+        var s = states[op.a.x + group.x * RUNS + run];
+        for (var k = 0u; k < CHUNK; k++) {
+            s = pcg_step(s, op.c);
+            let v = pcg_out(s);
+            drawn_bits[2u * (run * CHUNK + k)] = v.x >> 8u;
+            drawn_bits[2u * (run * CHUNK + k) + 1u] = v.y >> 8u;
+        }
+    }
+    workgroupBarrier();
+    for (var k = 0u; k < 2u * CHUNK; k++) {
+        let i = k * RUNS + run;
+        if first + i < n {
+            grain[at + first + i] = f32(drawn_bits[i]) * (1.0 / 16777216.0);
         }
     }
 }
@@ -372,66 +438,76 @@ fn div(a: f32, b: f32) -> f32 {
 }
 
 // _warp's source pixel: the nearest to (y + dy, x + dx), inside the passes
-fn warped(y: u32, x: u32, dy: f32, dx: f32) -> u32 {
+fn warped(y: u32, x: u32, dy: f32, dx: f32) -> vec2<u32> {
     let yy = u32(clamp(round(f32(y) + dy), 0.0, f32(fr.size.y - 1u)));
     let xx = u32(clamp(round(f32(x) + dx), 0.0, f32(fr.size.x - 1u)));
-    return yy * fr.size.x + xx;
+    return vec2<u32>(xx, yy);
 }
 
-// the ink of one sketch stroke (pass a.x): its wobble's grids a.y, a.z (c.x columns, row table c.y, column table c.z),
-// its pressure's b.x (c.w columns, tables a.w, b.w: `noise`), the grain when b.y, the flags' half b.z
-@compute @workgroup_size(16, 16)
-fn stroke(@builtin(global_invocation_id) id: vec3<u32>) {
-    if !inside(id) { return; }
-    let i = at(id);
-    let dy = keep(noise(vec4<u32>(op.a.y, op.c.x, op.c.y, op.c.z), id.y, id.x) * fr.px.x);
-    let dx = keep(noise(vec4<u32>(op.a.z, op.c.x, op.c.y, op.c.z), id.y, id.x) * fr.px.x);
-    let src = flags[op.b.z * npix() + warped(id.y, id.x, dy, dx)];
-    var a = select(0.0, 1.0, (src & LINES) != 0u);
-    if fr.misc.w != 0u {
-        let xs = f32(id.x) + dx;
-        let ys = f32(id.y) + dy;
-        let v = select(xs - ys, xs + ys, op.a.x % 2u == 0u);
+// how much of a plain stroke is on a pixel before its grain: a line, or the hatch in the shadow
+fn plain(s: Stroke, x: u32, y: u32) -> f32 {
+    let dy = keep(noise(vec4<u32>(s.a.y, s.c.x, s.c.y, s.c.z), y, x) * fr.px.x);
+    let dx = keep(noise(vec4<u32>(s.a.z, s.c.x, s.c.y, s.c.z), y, x) * fr.px.x);
+    let src = warped(y, x, dy, dx);
+    var a = select(0.0, 1.0, bit(LINES, src.x, src.y));
+    if a == 0.0 && fr.misc.w != 0u && bit(SHADOW, src.x, src.y) {
+        let xs = f32(x) + dx;
+        let ys = f32(y) + dy;
+        let v = select(xs - ys, xs + ys, s.a.x % 2u == 0u);
         let u = div(v, fr.hatch.x);
-        let on = abs(u - round(u)) * fr.hatch.y < fr.px.w && (src & SHADOW) != 0u;
-        a = max(a, select(0.0, 1.0, on) * 0.6);
+        if abs(u - round(u)) * fr.hatch.y < fr.px.w { a = 0.6; }
     }
-    let p = noise(vec4<u32>(op.b.x, op.c.w, op.a.w, op.b.w), id.y, id.x);
-    a *= keep(fr.px.y * (0.8 + keep(0.2 * p)));
-    if op.b.y != 0u {
-        a *= 1.0 - keep(fr.hatch.z * grain[i]);
-    }
-    ink[i] = 1.0 - keep((1.0 - ink[i]) * (1.0 - a));
+    if a == 0.0 { return 0.0; }
+    let p = noise(vec4<u32>(s.b.x, s.c.w, s.a.w, s.b.w), y, x);
+    return a * keep(fr.px.y * (0.8 + keep(0.2 * p)));
 }
 
-// one dense pass (a.x) of close strokes at the angle (f.x, f.y) = (cos, sin): its wobble's grids a.y, a.z (c as a
-// stroke's), the grain when b.y, the flags' half b.z; nothing when no pixel is dense
-@compute @workgroup_size(16, 16)
-fn dense(@builtin(global_invocation_id) id: vec3<u32>) {
-    if !inside(id) || atomicLoad(&found[0]) == 0u { return; }
-    let i = at(id);
-    let dy = keep(noise(vec4<u32>(op.a.y, op.c.x, op.c.y, op.c.z), id.y, id.x) * fr.px.x);
-    let dx = keep(noise(vec4<u32>(op.a.z, op.c.x, op.c.y, op.c.z), id.y, id.x) * fr.px.x);
-    let src = flags[op.b.z * npix() + warped(id.y, id.x, dy, dx)];
-    let xs = f32(id.x) + dx;
-    let ys = f32(id.y) + dy;
-    let u = div(keep(xs * op.f.x) + keep(ys * op.f.y), fr.hatch.w);
-    let on = abs(u - round(u)) * fr.hatch.w < fr.dense.x && (src & DENSE) != 0u;
-    var a = select(0.0, 0.8, on);
-    if op.b.y != 0u {
-        a *= 1.0 - keep(fr.hatch.z * grain[i]);
+// how much of a dense pass's close strokes
+fn close(s: Stroke, x: u32, y: u32) -> f32 {
+    let dy = keep(noise(vec4<u32>(s.a.y, s.c.x, s.c.y, s.c.z), y, x) * fr.px.x);
+    let dx = keep(noise(vec4<u32>(s.a.z, s.c.x, s.c.y, s.c.z), y, x) * fr.px.x);
+    let src = warped(y, x, dy, dx);
+    if !bit(DENSE, src.x, src.y) { return 0.0; }
+    let xs = f32(x) + dx;
+    let ys = f32(y) + dy;
+    let u = div(keep(xs * s.f.x) + keep(ys * s.f.y), fr.hatch.w);
+    return select(0.0, 0.8, abs(u - round(u)) * fr.hatch.w < fr.dense.x);
+}
+
+// the ink of the `op.a.x` strokes on a pixel, one laid over the next (one that leaves none there changes nothing: ink
+// is 1 less a float32, which taken from 1 and back is itself)
+fn inked(x: u32, y: u32) -> f32 {
+    let dense = atomicLoad(&found[0]) != 0u;
+    var ink = 0.0;
+    for (var k = 0u; k < op.a.x; k++) {
+        let s = strokes[k];
+        var a = 0.0;
+        if s.b.z == 0u {
+            a = plain(s, x, y);
+        } else if dense {
+            a = close(s, x, y);
+        }
+        if a == 0.0 { continue; }
+        if s.b.y != 0u {
+            a *= 1.0 - keep(fr.hatch.z * grain[(s.b.y - 1u) * npix() + y * fr.size.x + x]);
+        }
+        ink = 1.0 - keep((1.0 - ink) * (1.0 - a));
     }
-    ink[i] = 1.0 - keep((1.0 - ink[i]) * (1.0 - a));
+    return ink;
 }
 
 // ------------------------------------------------------------------------------------------------ the frame
-// _vector_slots and _flat: a flat fill's pass pixel, the outline over the inner lines over the tones' fills (flat, lit
-// or in shadow, drawn: the band the texture's brightness picks, the last only for texels greyer than `grey`; cel: times
-// the texture)
-fn filled(i: u32) -> vec3<f32> {
-    let word = flags[fr.fill.z * npix() + i];
-    if (word & DOUT) != 0u { return fr.line.rgb; }
-    if (word & DIN) != 0u && (word & DCOV) != 0u { return fr.inner.rgb; }
+// _vector_slots and _flat: a flat fill's pass pixel, the outline over the inner lines over the tones' fills
+fn filled(x: u32, y: u32) -> vec3<f32> {
+    if bit(DOUT, x, y) { return fr.line.rgb; }
+    if bit(DIN, x, y) && bit(DCOV, x, y) { return fr.inner.rgb; }
+    return toned(x, y);
+}
+
+// a surface's tone at a pass pixel: flat, lit or in shadow, drawn (the band the texture's brightness picks, the last only
+// for texels greyer than `grey`), cel (times the texture); the background where there is none
+fn toned(x: u32, y: u32) -> vec3<f32> {
+    let i = y * fr.size.x + x;
     let id = idb[i];
     if id == 0u { return fr.bg.rgb; }
     let t = tones[idinfo[id].y];
@@ -443,7 +519,7 @@ fn filled(i: u32) -> vec3<f32> {
     let c = vec3<f32>(units[tc.x], units[tc.y], units[tc.z]);
     var band = 0u;
     if t.kind == 1u {
-        band = select(1u, 0u, (word & LIT) != 0u);
+        band = select(1u, 0u, bit(LIT, x, y));
     } else if t.kind == 2u {
         for (var k = 0u; k < t.steps; k++) {
             if tc.z >= steps[t.table + k * 65536u + tc.x * 256u + tc.y] {
@@ -463,23 +539,25 @@ fn filled(i: u32) -> vec3<f32> {
     return col;
 }
 
-fn drawn(i: u32) -> vec3<f32> {
+fn drawn(x: u32, y: u32) -> vec3<f32> {
     if fr.fill.x != 0u {
-        return filled(i);
+        return filled(x, y);
     }
-    return fr.paper.rgb + keep3(fr.pen.rgb * ink[i]);
+    return fr.paper.rgb + keep3(fr.pen.rgb * inked(x, y));
 }
 
 fn type_byte(i: u32) -> u32 {
     return (typeb[i >> 2u] >> (8u * (i & 3u))) & 255u;
 }
 
-// compose_vector's box down (numpy's order: ((p00 + p01) + p10) + p11, over 4), the type laid over it, 8 bits
+// each pixel drawn (a pencil's `op.a.x` strokes), compose_vector's box down (numpy's order: ((p00 + p01) + p10) + p11,
+// over 4), the type laid over it, 8 bits
 @compute @workgroup_size(16, 16)
 fn finish(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= fr.size.z || id.y >= fr.size.w { return; }
-    let i = (2u * id.y) * fr.size.x + 2u * id.x;
-    var c = ((drawn(i) + drawn(i + 1u)) + drawn(i + fr.size.x)) + drawn(i + fr.size.x + 1u);
+    let x = 2u * id.x;
+    let y = 2u * id.y;
+    var c = ((drawn(x, y) + drawn(x + 1u, y)) + drawn(x, y + 1u)) + drawn(x + 1u, y + 1u);
     c = c / 4.0;
     let o = id.y * fr.size.z + id.x;
     if fr.misc.z != 0u {

@@ -1,6 +1,6 @@
 //! The stepped stage's holds: a curve's keys rewritten so it holds its value on each step of a window, as
-//! `mkmmd/blender/build/stepped.py` keys them (`hold_all`, `hold`, `_held`, `_moved`, `_write`; the windows from
-//! `mkmmd/core/stepped.py`).
+//! `stepped` keys them (`hold_all`, `hold`, `_held`, `_moved`, `_write`; the windows from
+//! `stepped`).
 //!
 //! The rule (mk's Python; `tests/blender/held_cases.py` runs it in Blender 4.2 on synthetic curves):
 //! - A window is its steps (frames, increasing) and its end `to` (the first frame it does not hold). It writes a key
@@ -140,7 +140,7 @@ impl<'a> KeysMut<'a> {
     }
 }
 
-/// A window of a stepped entry (`mkmmd.core.stepped.normalize`): the frames a new pose is drawn on (increasing) and
+/// A window of a stepped entry (`stepped.normalize`): the frames a new pose is drawn on (increasing) and
 /// the first frame it no longer holds (`to`).
 #[derive(Clone, Copy, Debug)]
 pub struct Window<'a> {

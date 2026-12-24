@@ -1,10 +1,10 @@
-//! The clip stage over the frames (`mkmmd/blender/build/clip.py`: `Clip.frame`, `Clip.key`, `Reach`; with
-//! `mkmmd/blender/depth.py`'s `Depth`): on each frame a shot camera is live on, the depth of the nearest geometry it
+//! The clip stage over the frames (`clip`: `Clip.frame`, `Clip.key`, `Reach`; with
+//! `depth`'s `Depth`): on each frame a shot camera is live on, the depth of the nearest geometry it
 //! sees, the clip_start that makes, the keys the stage writes and where each object was. Frames in parallel; the scene
 //! is the caller's, behind [`Scene`].
 
 use super::lens::{Fields, Fisheye, Panorama};
-use super::search::{Affine, Item, Mesh, Piece, Pieces, Scratch, least_depth_of, least_distance_of};
+use super::search::{Affine, Item, Mesh, Piece, Pieces, Scratch, Seed, least_depth_of, least_distance_of};
 use super::{CHUNK, Cone, Fit, MARGIN, NEAR_MIN, View, near_of, nmax, nmin};
 use crate::math::{DMat4, DVec3, DVec4};
 use anyhow::{Result, anyhow, bail};
@@ -157,7 +157,7 @@ pub enum Chunks {
     /// Its triangles never change: chunked once, from its mesh on this frame (any frame `Scene::vertices` and
     /// `Scene::triangles` answer for it, drawn there or not; its counts must be the ones it is drawn with).
     Fixed(i64),
-    /// Chunked again from its mesh on every frame it is read on (triangles that change from frame to frame).
+    /// Chunked from its mesh as it is on the frame, its triangles as they come, and again when they are others.
     EachFrame,
 }
 
@@ -218,8 +218,9 @@ pub fn to_camera(world: &DMat4) -> DMat4 {
 
 /// The depth (m) of the nearest geometry camera `cam` sees for a picture of `size` px (`Depth.least`): `items` the
 /// drawn things in its axes (`to_camera(cam.world) @ world`), `pieces` their triangles. Through a fisheye, its distance.
-/// None for a camera the search does not project; else (depth, the index of the item it is of).
-pub fn least(items: &[Item], pieces: &mut dyn Pieces, cam: &Camera, size: [f64; 2], sc: &mut Scratch) -> Result<Option<(f64, Option<usize>)>> {
+/// None for a camera the search does not project; else (depth, its triangle, the index of the item it is of).
+/// `seed`: a triangle that is likely near.
+pub fn least(items: &[Item], pieces: &mut dyn Pieces, cam: &Camera, size: [f64; 2], sc: &mut Scratch, seed: Seed) -> Result<Option<(f64, Seed, Option<usize>)>> {
     Ok(match cam.kind {
         Kind::Pano => {
             let fields = Fields {
@@ -233,7 +234,7 @@ pub fn least(items: &[Item], pieces: &mut dyn Pieces, cam: &Camera, size: [f64; 
                 shift: cam.shift,
             };
             match Fisheye::from_blender(&fields, size) {
-                Ok(lens) => Some(least_distance_of(items, pieces, &Cone::new(lens.reach(), MARGIN), sc)?),
+                Ok(lens) => Some(least_distance_of(items, pieces, &Cone::new(lens.reach(), MARGIN), sc, seed)?),
                 Err(_) => None,
             }
         }
@@ -241,7 +242,7 @@ pub fn least(items: &[Item], pieces: &mut dyn Pieces, cam: &Camera, size: [f64; 
         Kind::Persp => {
             let sensor = if cam.fit == Fit::Vertical { cam.sensor_height } else { cam.sensor_width };
             let view = View::new(cam.lens, sensor, size, cam.shift, cam.fit, MARGIN);
-            Some(least_depth_of(items, pieces, &view, sc)?)
+            Some(least_depth_of(items, pieces, &view, sc, seed)?)
         }
     })
 }
@@ -330,6 +331,8 @@ pub struct Work {
     /// Per thing the slot it was read into last (kept from frame to frame), and per slot whether this frame took it.
     home: HashMap<usize, usize>,
     taken: Vec<bool>,
+    /// Per camera the thing and triangle nearest on the frame before.
+    nearest: HashMap<String, (usize, u32)>,
 }
 
 struct FramePieces<'a, S: Scene> {
@@ -407,7 +410,10 @@ impl<S: Scene> Pieces for FramePieces<'_, S> {
                     }
                     Chunks::EachFrame => {
                         scene.triangles(frame, name, &mut slot.tris)?;
-                        Held::Own(Piece::new(&slot.verts, &slot.tris, CHUNK)?)
+                        match std::mem::take(&mut slot.held) {
+                            Held::Own(p) if p.verts == slot.verts.len() && p.tris == slot.tris => Held::Own(p),
+                            _ => Held::Own(Piece::in_order(slot.verts.len(), &slot.tris, CHUNK)?),
+                        }
                     }
                 };
                 let slot = &mut self.slots[s];
@@ -434,7 +440,7 @@ pub struct FrameOut {
 }
 
 fn frame<S: Scene>(scene: &S, store: &Store, f: i64, cams: &[Live], w: &mut Work) -> Result<FrameOut> {
-    let Work { drawn, items, scratch, slots, at, home, taken } = w;
+    let Work { drawn, items, scratch, slots, at, home, taken, nearest } = w;
     scene.drawn(f, drawn)?;
     let boxes = drawn
         .iter()
@@ -460,9 +466,20 @@ fn frame<S: Scene>(scene: &S, store: &Store, f: i64, cams: &[Live], w: &mut Work
         items.clear();
         items.extend(drawn.iter().map(|d| Item { lo: d.lo, hi: d.hi, m: to_cam * d.world }));
         let mut pieces = FramePieces { scene, store, frame: f, drawn, slots, at, home, taken };
-        let got = least(items, &mut pieces, &cam, live.size, scratch)?;
+        let seed = nearest.get(&live.camera).and_then(|&(name, t)| Some((drawn.iter().position(|d| d.name == name && d.mesh.is_some())?, t)));
+        let got = least(items, &mut pieces, &cam, live.size, scratch, seed)?;
         let depth = got.map(|g| g.0);
-        seen.push(Seen { depth, who: got.and_then(|g| g.1).map(|i| drawn[i].name), near: near_of(depth, cam.clip_end) });
+        match got.and_then(|g| g.1) {
+            Some((i, t)) => {
+                let now = (drawn[i].name, t);
+                match nearest.get_mut(&live.camera) {
+                    Some(n) => *n = now,
+                    None => drop(nearest.insert(live.camera.clone(), now)),
+                }
+            }
+            None => drop(nearest.remove(&live.camera)),
+        }
+        seen.push(Seen { depth, who: got.and_then(|g| g.2).map(|i| drawn[i].name), near: near_of(depth, cam.clip_end) });
     }
     Ok(FrameOut { seen, boxes })
 }

@@ -1,0 +1,540 @@
+"""Plants of the cafe: a trailing pothos on the window sill (`cafe_pothos`), a haworthia in a small white pot
+(`cafe_haworthia`) and a floor monstera (`cafe_monstera`). Each is its own prop with its own root; they share a private
+leaf toolkit (spine frames, polylines, shader-node shorthands) and the per-vertex data their shaders read.
+
+Every plant is a pot (lathe), a soil surface (same lathe, second material slot) and ONE plant mesh (stems and blades)
+whose faces carry the data the leaf shaders need: two per-vertex floats `pl_seed` (random per leaf) and `pl_age`
+(0 = young, 1 = old) and the UV layers `UVMap` (u across / v along a blade, or around / along a tube), `UVGore` (gore
+width, vein length) and `UVLeaf` (planar metres). The geometry is deterministic (fixed seeds), so a leaf always lands
+where it did when the plant was first assembled.
+
+Custom properties: none (the plants are static).
+
+Colours are palette-slot blends (`COLORS`); the greens are rotations of the foam slot (cool) and the gold slot (warm), so
+a project palette recolours them consistently."""
+import math
+
+import numpy as np
+
+# ================================================================= colours
+# Kit.blend recipes (fitted on Rose Pine Dawn, OKLab error x100 <= 1.7, most < 0.5).
+COLORS = {
+    # potting soil (shared by the pothos and the monstera)
+    "soil_dark": dict(hl_high=.65, gold=.35, k=.4),
+    "soil_mid": dict(hl_high=.65, gold=.35, k=.5),
+    "soil_light": dict(hl_high=.7, gold=.3, k=.7),
+    "soil_fleck": dict(hl_high=.8, gold=.2),
+    # pothos pot: blush glaze dipped over raw terracotta
+    "glaze_light": dict(surface=.5, rose=.5),
+    "glaze_deep": dict(rose=.65, base=.35),
+    "glaze_fleck_light": dict(overlay=1),
+    "glaze_fleck_dark": dict(rose=.65, overlay=.35, k=.6),
+    "terracotta_a": dict(gold=.5, muted=.5, k=1.2),
+    "terracotta_b": dict(gold=.5, hl_high=.5),
+    # monstera pot: speckled cream stoneware dipped in dusty sage
+    "cream_a": dict(overlay=1),
+    "cream_b": dict(overlay=.75, gold=.25),
+    "cream_fleck_cool": dict(muted=1),
+    "cream_fleck_warm": dict(overlay=.6, gold=.4, k=.55),
+    "sage_a": dict(foam=.65, hl_low=.35, k=1.1, hue=-70, chroma=1.5),
+    "sage_b": dict(foam=.65, overlay=.35, k=.95, hue=-65, chroma=2.0),
+    "sage_fleck": dict(surface=.8, foam=.2),
+    # pothos blades: deep green -> green -> lime -> yellow -> cream marbling, pale veins, paler underside
+    "poth_deep": dict(foam=1, k=.65, hue=-45, chroma=1.25),
+    "poth_mid": dict(foam=1, k=.95, hue=-50, chroma=1.25),
+    "poth_lime": dict(gold=.65, overlay=.35, k=.7, hue=65, chroma=1.5),
+    "poth_yellow": dict(gold=.65, base=.35, k=.95, hue=30, chroma=1.25),
+    "poth_cream": dict(gold=.5, surface=.5, k=1.15, hue=35),
+    "poth_young": dict(gold=.65, surface=.35, k=1.05, hue=60, chroma=1.25),
+    "poth_vein": dict(gold=.2, overlay=.8, k=1.1, hue=60, chroma=1.75),
+    "poth_under": dict(foam=.65, overlay=.35, k=1.3, hue=-65, chroma=2.0),
+    "poth_stem_dark": dict(foam=.8, overlay=.2, k=.75, hue=-60, chroma=2.25),
+    "poth_stem_light": dict(foam=.8, overlay=.2, k=1.15, hue=-65, chroma=2.0),
+    # monstera blades and stem: deep pine/foam greens, lighter veins and margins, paler underside
+    "mons_dark": dict(foam=1, k=.65, hue=-40, chroma=1.25),
+    "mons_light": dict(foam=.8, surface=.2, k=.65, hue=-40, chroma=2.5),
+    "mons_margin": dict(foam=.8, hl_low=.2, k=1.05, hue=-45, chroma=1.75),
+    "mons_cross": dict(foam=.8, surface=.2, k=1.3, hue=-45, chroma=1.5),
+    "mons_young": dict(foam=.8, base=.2, k=1.35, hue=-55, chroma=2.25),
+    "mons_vein": dict(foam=.8, surface=.2, k=1.2, hue=-45, chroma=1.75),
+    "mons_rib": dict(foam=.65, overlay=.35, k=1.2, hue=-40, chroma=2.5),
+    "mons_under": dict(foam=.8, surface=.2, k=1.2, hue=-45, chroma=1.5),
+    "mons_stem_dark": dict(foam=1, k=1.15, hue=-55),
+    "mons_stem_light": dict(foam=.8, base=.2, k=1.25, hue=-60, chroma=1.75),
+    "aerial_root": dict(hl_med=.55, gold=.45, k=.7),
+    # haworthia: matte teal leaf with pale bands, white glazed pot, sand and pale stones
+    "haw_leaf": dict(foam=.65, hl_high=.35, k=.53, hue=-50, chroma=2.0),
+    "haw_leaf_light": dict(foam=.65, hl_high=.35, k=.62, hue=-50, chroma=2.0),
+    "haw_band": dict(gold=.2, surface=.8, k=.8, hue=35, chroma=1.25),
+    "haw_tip": dict(surface=.7, foam=.3),
+    "haw_pot": dict(overlay=.8, surface=.2, k=.8),
+    "haw_pot_cool": dict(overlay=.8, muted=.2, k=.9, chroma=.5),
+    "haw_pot_dark": dict(overlay=.8, muted=.2, k=.55, chroma=.5),
+    "haw_sand_dark": dict(hl_high=.65, gold=.35, k=.36),
+    "haw_sand_light": dict(hl_high=.65, gold=.35, k=.45),
+    "haw_stone_a": dict(overlay=.65, surface=.35, k=.8, chroma=1.75),
+    "haw_stone_b": dict(base=.5, surface=.5, k=.65, chroma=2.25),
+    "haw_stone_c": dict(base=.8, rose=.2, k=.8, chroma=1.25),
+}
+
+
+def _c(K, name):
+    return K.blend(**COLORS[name])
+
+
+_UP = geo.vec((0.0, 0.0, 1.0))
+_GRAVITY = geo.vec((0.0, 0.0, -1.0))
+
+
+# ================================================================= small maths
+def _smooth(e0, e1, x):
+    t = min(1.0, max(0.0, (x - e0) / (e1 - e0)))
+    return t * t * (3.0 - 2.0 * t)
+
+
+def _rodrigues(v, axis, c, s):
+    return v * c + axis.cross(v) * s + axis * (axis.dot(v) * (1.0 - c))
+
+
+def _perp(t):
+    a = geo.vec((1.0, 0.0, 0.0)) if abs(t.x) < 0.9 else geo.vec((0.0, 1.0, 0.0))
+    return (a - t * a.dot(t)).normalized()
+
+
+def _basis(m0, n_pref, roll=0.0):
+    """Orthonormal (T, N): T along m0, N = n_pref made perpendicular to T, optionally rolled about T."""
+    T = geo.vec(m0).normalized()
+    npf = geo.vec(n_pref)
+    N_ = npf - T * npf.dot(T)
+    if N_.length < 1e-4:
+        N_ = _perp(T)
+    N_ = N_.normalized()
+    if roll:
+        N_ = N_ * math.cos(roll) + T.cross(N_) * math.sin(roll)
+    return T, N_
+
+
+def _Frame(O, T0, N0, kappa=0.0, D=None, twist=0.0):
+    """Leaf spine: rigid frame (X across, T along, N normal) transported along a circular arc that bends toward D
+    (default: gravity) with curvature k [rad/m], optional twist [rad/m] about T.   at(y): y = arc length from base."""
+    self = record()
+
+    def at(y):
+        th = self.k * y
+        c, s = math.cos(th), math.sin(th)
+        if abs(self.k) > 1e-9:
+            S = self.O + self.T0 * (s / self.k) + self.D * ((1.0 - c) / self.k)
+        else:
+            S = self.O + self.T0 * y
+        X = _rodrigues(self.X0, self.B, c, s)
+        T = _rodrigues(self.T0, self.B, c, s)
+        N_ = _rodrigues(self.N0, self.B, c, s)
+        if self.tw:
+            a = self.tw * y
+            ca, sa = math.cos(a), math.sin(a)
+            X, N_ = X * ca + N_ * sa, N_ * ca - X * sa
+        return S, X, T, N_
+
+    def pt(x, y, z=0.0):
+        S, X, _, N_ = self.at(y)
+        return S + X * x + N_ * z
+
+    self.at = at
+    self.pt = pt
+    T0 = geo.vec(T0).normalized()
+    N0 = geo.vec(N0)
+    N0 = N0 - T0 * N0.dot(T0)
+    N0 = N0.normalized() if N0.length > 1e-6 else _perp(T0)
+    self.O, self.T0, self.N0, self.X0 = geo.vec(O), T0, N0, T0.cross(N0)
+    if D is None:
+        D = _GRAVITY - T0 * _GRAVITY.dot(T0)
+        D = D.normalized() if D.length > 1e-3 else -N0
+    else:
+        D = geo.vec(D)
+        D = (D - T0 * D.dot(T0)).normalized()
+    self.D, self.B = D, T0.cross(D)
+    self.k, self.tw = kappa, twist
+    return self
+
+
+def _emit(bm, m2, place, mat, seed, age):
+    """2D leaf mesh {'verts': [(x,y)], 'faces': [idx...], 'uv': [[(u,v,gw,al)...]]} -> bm via place(x, y). Beside its UV
+    map: per vertex the leaf's seed and age, per corner the maps the leaf shaders read."""
+    vs = [bm.vert(place(x, y), pl_seed=seed, pl_age=age) for x, y in m2["verts"]]
+    for idx, fuv in zip(m2["faces"], m2["uv"]):
+        if len(set(idx)) == len(idx):
+            bm.face([vs[i] for i in idx], mat, True, [(u, v) for u, v, gw, al in fuv], UVGore=[(gw, al) for u, v, gw, al in fuv],
+                    UVLeaf=[m2["verts"][i] for i in idx])
+    return vs
+
+
+def _smooth_poly(pts, iters=2):
+    pts = [geo.vec(p) for p in pts]
+    for _ in range(iters):
+        q = [pts[0]]
+        for i in range(1, len(pts) - 1):
+            q.append(pts[i] * 0.5 + (pts[i - 1] + pts[i + 1]) * 0.25)
+        q.append(pts[-1])
+        pts = q
+    return pts
+
+
+def _bezier(p0, p1, p2, p3, n):
+    out = []
+    for i in range(n + 1):
+        t = i / n
+        a = (1 - t) ** 3
+        b = 3 * (1 - t) ** 2 * t
+        c = 3 * (1 - t) * t * t
+        d = t ** 3
+        out.append(p0 * a + p1 * b + p2 * c + p3 * d)
+    return out
+
+
+# ================================================================= pots (lathe profiles: (radius, height) from the base)
+def _pot_collider(K, radius, height, rnd=0.004):
+    """Hidden cylinder over a pot, base at the prop origin (the card's collider spec)."""
+    bm = geo.cone(24, radius, radius, height)
+    o = K.collider(K.to_obj("col_pot", bm, loc=(0.0, 0.0, height / 2)))
+    return {"type": "cylinder", "object": o.name, "R": radius, "half_h": height / 2, "rnd": rnd, "tag": K.name}
+
+
+_MONS_POT_PROF = [(0.0, 0.0), (0.100, 0.0), (0.108, 0.004), (0.1115, 0.012), (0.1160, 0.05), (0.1260, 0.12),
+                  (0.1420, 0.20), (0.1590, 0.26), (0.1685, 0.292), (0.1715, 0.296), (0.1720, 0.300), (0.1700, 0.3035),
+                  (0.1670, 0.3025), (0.1650, 0.299), (0.1620, 0.285), (0.1590, 0.2625),
+                  # soil (material 1)
+                  (0.1570, 0.2630), (0.1400, 0.2655), (0.0900, 0.2690), (0.0450, 0.2715), (0.0, 0.2725)]
+_MONS_SOIL_FIRST = 16
+_MONS_SOIL_Z = 0.262
+# ================================================================= monstera
+_MS_B = [0.00, 0.05, 0.12, 0.20, 0.29, 0.39, 0.50, 0.61, 0.72, 0.83]        # midrib start of lateral veins 0..9 (x L)
+_MS_A0 = [133, 112, 97, 84, 73, 64, 56, 49, 43, 38]                         # initial heading, deg from +y (tip)
+_MS_TAU = [0.9, 0.9, 0.8, 0.7, 0.6, 0.55, 0.5, 0.45, 0.4, 0.35]             # heading turn toward the tip, rad per L
+_MS_FS = [0.62, 0.55, 0.48, 0.44, 0.42, 0.45, 0.50, 0.58, None, None]        # slit start (fraction of vein length)
+
+
+@cached
+def _ms_outline_table():
+    """Polar table r_out(theta) (theta measured from +y toward +x about c=(0,0.4)) of the heart-shaped blade margin
+    (L=1)."""
+    pts = [(0.0, 1.0), (0.05, 0.92), (0.13, 0.83), (0.26, 0.745), (0.385, 0.655), (0.47, 0.54), (0.505, 0.40),
+           (0.49, 0.26), (0.435, 0.13), (0.35, 0.02), (0.25, -0.09), (0.14, -0.17), (0.03, -0.20)]
+    dense = geo.catmull([(x, y, 0.0) for x, y in pts], 8)
+    cx, cy = 0.0, 0.40
+    ang = [(math.atan2(p.x - cx, p.y - cy), math.hypot(p.x - cx, p.y - cy)) for p in dense]
+    ang.append((math.pi, math.hypot(0.0, -0.215 - cy)))
+    N_ = 721
+    tab = []
+    j = 0
+    for k in range(N_):
+        th = math.pi * k / (N_ - 1)
+        while j + 2 < len(ang) and ang[j + 1][0] < th:
+            j += 1
+        a0, r0 = ang[j]
+        a1, r1 = ang[j + 1]
+        t = 0.0 if a1 <= a0 else min(1.0, max(0.0, (th - a0) / (a1 - a0)))
+        tab.append(r0 * (1 - t) + r1 * t)
+    return tuple(tab)
+
+
+def _ms_inside(x, y):
+    tab = _ms_outline_table()
+    dx, dy = abs(x), y - 0.40
+    th = math.atan2(dx, dy)
+    return math.hypot(dx, dy) < tab[min(720, max(0, int(th / math.pi * 720 + 0.5)))]
+
+
+def _ms_veins(rng, jit=1.0):
+    """Lateral veins as dicts {b, a0, tau, A}: closed-form curved rays from the midrib; A = length to the margin.
+    The last entry is the pseudo-vein at the tip (A=0)."""
+    out = []
+    for k in range(len(_MS_B)):
+        v = {"b": _MS_B[k], "a0": math.radians(_MS_A0[k] + rng.uniform(-3, 3) * jit),
+             "tau": _MS_TAU[k] * (1 + rng.uniform(-0.12, 0.12) * jit)}
+        s_lo, s_hi = 0.0, 1.3
+        for _ in range(60):
+            sm = 0.5 * (s_lo + s_hi)
+            a = v["a0"] - v["tau"] * sm
+            x = (math.cos(a) - math.cos(v["a0"])) / v["tau"]
+            y = v["b"] - (math.sin(a) - math.sin(v["a0"])) / v["tau"]
+            if _ms_inside(x, y):
+                s_lo = sm
+            else:
+                s_hi = sm
+        v["A"] = s_lo * 0.985
+        out.append(v)
+    out.append({"b": 1.0, "a0": 0.0, "tau": 0.0, "A": 0.0})
+    return out
+
+
+def _ms_vp(v, f):
+    if v["A"] <= 0.0:
+        return 0.0, v["b"]
+    s = f * v["A"]
+    a = v["a0"] - v["tau"] * s
+    return ((math.cos(a) - math.cos(v["a0"])) / v["tau"], v["b"] - (math.sin(a) - math.sin(v["a0"])) / v["tau"])
+
+
+def _ms_vt(v, f):
+    if v["A"] <= 0.0:
+        return 0.0, 1.0
+    a = v["a0"] - v["tau"] * f * v["A"]
+    return math.sin(a), math.cos(a)
+
+
+def _ms_specs(rng, mature=True):
+    specs = []
+    for g in range(len(_MS_B)):
+        sp = {}
+        fs = _MS_FS[g]
+        if mature and fs is not None and (g < 2 or rng.random() > 0.08):
+            sp["fs"] = fs + rng.uniform(-0.05, 0.05)
+            sp["wmax"] = rng.uniform(0.30, 0.44)
+            sp["round"] = 0.62
+        if mature and 1 <= g <= 5 and rng.random() < 0.85:
+            fc = rng.uniform(0.17, 0.27)
+            sp["hole"] = (fc, rng.uniform(0.065, 0.095), rng.uniform(0.30, 0.45))
+        specs.append(sp)
+    return specs
+
+
+def _ms_gap(sp, f):
+    w = 0.0
+    fs = sp.get("fs")
+    if fs is not None and f > fs:
+        t = (f - fs) / (1.0 - fs)
+        w = sp["wmax"] * (t * t * (3.0 - 2.0 * t)) ** 0.6
+    h = sp.get("hole")
+    if h:
+        d = (f - h[0]) / h[1]
+        if abs(d) < 1.0:
+            w = max(w, h[2] * math.sqrt(1.0 - d * d))
+    return w
+
+
+def _ms_half(m2, shared, veins, specs, L, side, mh, rows):
+    """Right (side=+1) or mirrored left (-1) half of a blade: one structured grid per gore between lateral veins; the
+    gap (slit / fenestra) at a gore's centre is carved out of the grid. Appends to m2 (metres, origin = petiole
+    junction)."""
+    verts, faces, uvs = m2["verts"], m2["faces"], m2["uv"]
+    local = {}
+    nG = len(veins) - 1
+    cols = 2 * mh + 2
+
+    def get(key, x, y):
+        x *= side
+        if abs(x) < 1e-9:
+            key, d = (round(x * 1e7), round(y * 1e7)), shared
+        else:
+            d = local
+        i = d.get(key)
+        if i is None:
+            i = len(verts)
+            verts.append((x * L, y * L))
+            d[key] = i
+        return i
+
+    for g in range(nG):
+        sp = specs[g]
+        v0, v1 = veins[g], veins[g + 1]
+        rec = []
+        for i, f in enumerate(rows):
+            w = _ms_gap(sp, f)
+            c0, c1 = _ms_vp(v0, f), _ms_vp(v1, f)
+            t0, t1 = _ms_vt(v0, f), _ms_vt(v1, f)
+            gw = math.hypot(c1[0] - c0[0], c1[1] - c0[1])
+            dx, dy = t0[0] + t1[0], t0[1] + t1[1]
+            dl = math.hypot(dx, dy) or 1.0
+            dx, dy = dx / dl, dy / dl
+            fs = sp.get("fs")
+            hw = 0.5 - 0.5 * w
+            tipf = 0.0
+            if fs is not None and f > fs:
+                tipf = sp["round"] * ((f - fs) / (1.0 - fs)) ** 2.0
+            row = []
+            for c in range(cols):
+                u = (c / mh) * hw if c <= mh else 1.0 - ((cols - 1 - c) / mh) * hw
+                x = c0[0] * (1 - u) + c1[0] * u
+                y = c0[1] * (1 - u) + c1[1] * u
+                if tipf:
+                    qq = min(1.0, min(u, 1.0 - u) / max(hw, 1e-6))          # 0 at the vein .. 1 at the slit border
+                    sh = tipf * hw * gw * (1.0 - math.sqrt(max(0.0, 1.0 - qq * qq)))
+                    x -= dx * sh
+                    y -= dy * sh
+                elif fs is None and f > 0.5:
+                    q = min(u, 1.0 - u) * 2.0
+                    sh = 0.10 * gw * (1.0 - q * q) * f ** 6
+                    x += dx * sh
+                    y += dy * sh
+                if c == 0:
+                    key = ("v", g, i)
+                elif c == cols - 1:
+                    key = ("v", g + 1, i)
+                elif w == 0.0 and c in (mh, mh + 1):
+                    key = ("m", g, i)
+                else:
+                    key = ("c", g, c, i)
+                row.append((get(key, x, y), u))
+            rec.append((row, gw * L, 0.5 * (v0["A"] + v1["A"]) * L, f))
+        for i in range(len(rows) - 1):
+            ra, fa, rb, fb = rec[i][0], rec[i], rec[i + 1][0], rec[i + 1]
+            for c in list(range(0, mh)) + list(range(mh + 1, 2 * mh + 1)):
+                quad = [(ra[c], fa), (ra[c + 1], fa), (rb[c + 1], fb), (rb[c], fb)]
+                quad = [quad[0], quad[3], quad[2], quad[1]] if side > 0 else quad
+                ids = [q[0][0] for q in quad]
+                keep = [k for k in range(4) if ids[k] != ids[(k + 1) % 4]]
+                if len(keep) < 3:
+                    continue
+                faces.append(tuple(ids[k] for k in keep))
+                uvs.append([(quad[k][0][1], quad[k][1][3], quad[k][1][1], quad[k][1][2]) for k in keep])
+
+
+def _ms_leaf2d(rng, L, mature=True, mh=3, nrows=26):
+    veins_r = _ms_veins(rng)
+    veins_l = _ms_veins(rng)
+    bj = [b + (rng.uniform(-0.008, 0.008) if 0 < k < len(_MS_B) else 0.0) for k, b in enumerate(_MS_B)]
+    for vs in (veins_r, veins_l):
+        for k, v in enumerate(vs[:-1]):
+            v["b"] = bj[k]
+    rows = [i / nrows for i in range(nrows + 1)]
+    m2 = {"verts": [], "faces": [], "uv": []}
+    shared = {}
+    _ms_half(m2, shared, veins_r, _ms_specs(rng, mature), L, 1, mh, rows)
+    _ms_half(m2, shared, veins_l, _ms_specs(rng, mature), L, -1, mh, rows)
+    return m2
+
+
+def _monstera_leaf(bm, rng, O, m0, n_pref, L, seed, age, mature=True, unroll=1.0, kappa=1.4, roll=0.0,
+                   pet=None, mats=(0, 1)):
+    """Blade (+ underside midrib tube continuing the petiole). pet = (points, r_start): petiole centre-line ending
+    at O."""
+    T, Nn = _basis(m0, n_pref, roll)
+    fr = _Frame(O, T, Nn, kappa=kappa, twist=rng.uniform(-0.6, 0.6))
+    kf = rng.uniform(0.05, 0.10)
+    kd = rng.uniform(0.07, 0.17)
+    wamp = rng.uniform(0.006, 0.014)
+    wph = rng.uniform(0, 6.28)
+    yo = unroll * 1.12
+    m2 = _ms_leaf2d(rng, L, mature)
+
+    def place(x, y):
+        xa, sg = abs(x), (1.0 if x >= 0 else -1.0)
+        xn = xa / (0.5 * L)
+        z = L * (kf * xn - kd * xn * xn) + wamp * L * math.sin(9.0 * y / L + 2.5 * xn + wph) * min(1.0, xn * 2.0)
+        z -= 0.05 * L * max(0.0, y / L - 0.55) ** 2 * 2.0
+        xr = xa
+        if unroll < 1.0:
+            S = _smooth(yo - 0.30, yo + 0.12, y / L)
+            if S > 1e-4:
+                p0 = 0.25 + 0.95 * S
+                k = S * 3.0 * math.pi / (0.5 * L)
+                ph1 = p0 + k * xa
+                xr = (math.sin(ph1) - math.sin(p0)) / k
+                z = z * (1 - S) + (math.cos(p0) - math.cos(ph1)) / k
+        return fr.pt(sg * xr, y, z)
+
+    _emit(bm, m2, place, mats[0], seed, age)
+    # petiole -> midrib tube (centre-line pushed below the crease so only a rib shows on top)
+    spine = []
+    rs = []
+    nspine = 16
+    r_blade = 0.0042 * L / 0.4
+    for k in range(1, nspine + 1):
+        yy = L * 0.985 * k / nspine
+        rr = r_blade * (1.0 - 0.85 * k / nspine)
+        spine.append(fr.pt(0.0, yy, -0.5 * rr))
+        rs.append(rr)
+    if pet is not None:
+        pts, r_start = pet
+        n = len(pts)
+        path = list(pts) + spine
+        rad = [r_start + (r_blade * 1.0 - r_start) * (i / (n - 1)) ** 0.8 for i in range(n)] + rs
+    else:
+        path = [fr.pt(0.0, 0.0, -0.5 * r_blade)] + spine
+        rad = [r_blade] + rs
+    path = _smooth_poly(path, 2)
+    geo.bm_tube(bm, path, rad, sides=8, mat=mats[1], cap=("flat", "round"))
+    return fr
+
+
+# name, blade azimuth (deg from +x), blade-base radius, blade-base z, L, blade pitch (deg), droop k, age, unroll, roll
+_MS_LEAVES = [
+    ("A", -62, 0.20, 0.86, 0.43, 8, 1.5, 0.95, 1.0, 0.0),
+    ("B", -18, 0.24, 0.96, 0.41, 16, 1.3, 0.9, 1.0, 0.1),
+    ("C", 24, 0.17, 0.90, 0.40, 10, 1.6, 0.85, 1.0, -0.1),
+    ("D", -98, 0.13, 0.84, 0.36, 4, 2.0, 1.0, 1.0, 0.0),
+    ("E", -42, 0.30, 0.62, 0.38, -8, 1.6, 1.0, 1.0, 0.1),
+    ("F", 62, 0.14, 1.00, 0.40, 12, 1.4, 0.8, 1.0, 0.0),
+    ("G", 98, 0.10, 0.92, 0.35, 12, 1.4, 0.9, 1.0, 0.0),
+    ("H", 2, 0.07, 1.02, 0.33, 34, 1.1, 0.35, 1.0, 0.0),
+    ("I", -82, 0.07, 0.96, 0.30, 26, 1.2, 0.3, 1.0, 0.0),
+    ("Y1", -30, 0.04, 0.86, 0.28, 70, 0.4, 0.05, 0.22, 0.0),
+    ("Y2", 38, 0.07, 0.76, 0.26, 52, 0.7, 0.1, 0.60, 0.0),
+    ("S", -112, 0.10, 0.52, 0.24, -4, 1.8, 0.6, 1.0, 0.0),
+    ("J", 52, 0.15, 0.68, 0.34, 4, 1.7, 0.9, 1.0, 0.0),
+    ("K", 8, 0.25, 0.54, 0.32, -12, 1.5, 0.85, 1.0, 0.0),
+    ("M", -75, 0.22, 0.56, 0.30, -6, 1.7, 0.8, 1.0, 0.0),
+]
+
+
+name = kit.name
+root = kit.root
+K = kit.Kit(name, root, slots)
+rng = random.Random(777)
+m_leaf = kit.materials.cafe_plants.mat_monstera_leaf(K)
+m_stem = kit.materials.cafe_plants.mat_stem(K, "stem", "mons_stem_dark", "mons_stem_light", 0.38, streak=40.0)
+m_root = K.simple_mat("aerial_root", _c(K, "aerial_root"), 0.72)
+m_pot, m_soil = kit.materials.cafe_plants.mat_cream_sage(K), kit.materials.cafe_plants.mat_soil(K)
+bm = geo.Poly()
+geo.bm_lathe(bm, _MONS_POT_PROF, segs=96, mat_ranges=[(0, 0), (_MONS_SOIL_FIRST, 1)])
+K.to_obj("pot", bm, [m_pot, m_soil])
+bm = geo.Poly()
+view = geo.vec((0.45, -0.89, 0.0))
+# main stem: short, thick, slightly leaning; petioles leave it at heights that grow with the leaf level
+stem_pts = geo.catmull([(0.0, 0.0, 0.23), (0.010, -0.006, 0.36), (0.016, -0.010, 0.50), (0.014, -0.012, 0.61)], 8)
+geo.bm_tube(bm, stem_pts, lambda t: 0.0185 - 0.0075 * t, sides=10, mat=1, cap=("flat", "round"))
+
+def stem_at(h):
+    for i in range(len(stem_pts) - 1):
+        a, b = stem_pts[i], stem_pts[i + 1]
+        if a.z <= h <= b.z:
+            return a.lerp(b, (h - a.z) / max(b.z - a.z, 1e-9))
+    return stem_pts[-1]
+
+for (_name, az, rb, zb, L, pitch, kap, age, unroll, rollv) in _MS_LEAVES:
+    phi = math.radians(az)
+    eps = math.radians(pitch)
+    yaw = math.radians(rng.uniform(-10, 10))
+    mdir = geo.vec((math.cos(phi + yaw) * math.cos(eps), math.sin(phi + yaw) * math.cos(eps), math.sin(eps)))
+    O = geo.vec((rb * math.cos(phi), rb * math.sin(phi), zb))
+    n_pref = _UP * 0.75 + view * 0.45
+    h0 = min(0.58, max(0.30, 0.30 + 0.34 * (zb - 0.50) / 0.5))
+    p0 = stem_at(h0) + geo.vec((math.cos(phi), math.sin(phi), 0.0)) * 0.010
+    d_end = (geo.vec((math.cos(phi), math.sin(phi), 0.0)) * 0.55 + _UP * 0.85).normalized()
+    chord = (O - p0).length
+    p1 = p0 + _UP * (0.35 * (O.z - p0.z)) + geo.vec((math.cos(phi), math.sin(phi), 0.0)) * (0.05 * chord)
+    p2 = O - d_end * (0.30 * chord)
+    pet = _bezier(p0, p1, p2, O, 22)
+    _monstera_leaf(bm, rng, O, mdir, n_pref, L, rng.random(), age, mature=(unroll >= 1.0 and age > 0.2),
+                   unroll=unroll, kappa=kap, roll=rollv, pet=(pet, 0.0085 * (0.8 + 0.4 * (L / 0.4))))
+# aerial roots: tan cords growing out of the stem, wiggling down along it into the soil
+sx, sy = 0.007, -0.004
+for k in range(3):
+    a = 0.7 + 2.3 * k + rng.uniform(-0.3, 0.3)
+    z0 = rng.uniform(0.38, 0.50)
+    ex = rng.uniform(0.0, 0.012)
+    ca, sa = math.cos(a), math.sin(a)
+    tx, ty = -sa, ca
+    pts = []
+    for j in range(7):
+        t = j / 6.0
+        rr = 0.016 + (0.026 + ex) * (t ** 0.8)
+        wig = 0.0045 * math.sin(2.6 * math.pi * t + k * 1.7) * (0.3 + t)
+        z = z0 + (_MONS_SOIL_Z - 0.014 - z0) * t
+        pts.append(geo.vec((sx + rr * ca + wig * tx, sy + rr * sa + wig * ty, z)))
+    pts = geo.catmull(pts, 5)
+    geo.bm_tube(bm, pts, lambda t: 0.0040 - 0.0020 * t, sides=6, mat=2, cap=("flat", "round"))
+K.to_obj("plant", bm, [m_leaf, m_stem, m_root])
+col = _pot_collider(K, 0.172, 0.3035, rnd=0.006)
+kit.card(K.card(use={"look": [{"name": "crown", "point": [0.15, -0.04, 0.85]}]}, colliders=[col],
+              origin="floor_center", front="-Y"))

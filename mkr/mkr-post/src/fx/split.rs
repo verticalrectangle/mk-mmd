@@ -1,6 +1,6 @@
-//! split (mkmmd.framefx.split): a broken digital signal, bands torn sideways and the colour planes pulled apart
-//! (shaders/fx_split.wgsl); mkmmd.gpufx.split works each row's shifts out with the CPU path's own code
-//! (mkmmd.framefx.split_shifts).
+//! split (framefx.split): a broken digital signal, bands torn sideways and the colour planes pulled apart
+//! (shaders/fx_split.wgsl); split works each row's shifts out with the CPU path's own code
+//! (framefx.split_shifts).
 
 use std::sync::Arc;
 

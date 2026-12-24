@@ -1,0 +1,135 @@
+"""The cafe table set: bentwood cane chair, terrazzo bistro table, a letter page and a fountain pen.
+
+Reference layout (room frame of sets/cafe.py: window plane x = -0.80, back wall y = 1.05; the seated
+character faces -Y; the table top is at z = 0.74):
+
+    [[prop]]  name = "chair"   card = "library:cafe_chair"   at = [0, 0, 0]
+    [[prop]]  name = "table"   card = "library:cafe_table"   at = [0, -0.48, 0]
+    [[prop]]  name = "page"    card = "library:cafe_page"    at = [-0.06, -0.31, 0.7408]   yaw = 188
+    [[prop]]  name = "pen"     card = "library:cafe_pen"     parent = "page_pen_rest"      # lying beside the page
+
+`[[prop]] slots = {pine = "#123456"}` overrides single slots.
+
+cafe_chair   origin = floor under the seat centre, seat top z = 0.45, the seated character faces -Y (the backrest is
+             at +Y). Card: use.sit [seat], use.feet [floor], colliders: backrest box + seat cylinder (hidden objects).
+cafe_table   origin = floor under the table centre, top (diameter 0.64) at z = 0.74. Card: use.rest [top plane,
+             four rim edges], use.look [top], collider: the top as a cylinder.
+cafe_page    a 160 x 220 mm letter page lying on the table: origin = page centre on the table, local +X = page right as
+             read, +Y = toward the top edge, +Z up, so it sits at `at` z = table top + 0.0008. Page millimetres
+             (x to the right, y down, from the top-left corner as read) map to local metres with page_to_local() and to
+             UVs with page_uv(): u = x_mm / 160, v = 1 - y_mm / 220. The paper material has a mix node named
+             "PaperTone" (feeds Base Color) where ink hooks in. Card: use.surface [page], use.rest [page plane, hold
+             (where the other hand holds the page down)], use.look [first_line], and the empty "<name>_pen_rest"
+             (page-local pose of a pen lying beside the top edge: parent a pen prop to it).
+cafe_pen     a fountain pen: origin = the nib tip, local +Z from the nib toward the cap, local +X = nib top / clip
+             side. Length 0.14 m. Card: use.grip [barrel: type "pen", length, radius profile, tip, nib_offset], capsule
+             collider on the pen's own mesh, use.look [nib, cap]."""
+import math
+
+import numpy as np
+
+PEN_LEN = 0.140
+
+
+def _gold_mat(K, base, rough=0.28):
+    return K.simple_mat(base, K.blend(gold=.85, foam=.15, k=1.25), rough=rough, metal=1.0, spec=0.6)
+
+
+# ================================================================= pen
+def _nib(bm, mat):
+    """Gold nib: a scoop cut from a cone whose apex IS the origin (the tip).  Two skins (0.3 mm) + edge faces."""
+    Ln, r_n, th_max = 0.0185, 0.0036, math.radians(78)
+    nz, nth = 14, 14
+    thick = 0.00032
+    skins = []
+    for k, off in enumerate((0.0, -thick)):
+        grid = []
+        for i in range(nz + 1):
+            s = i / nz
+            z = Ln * s
+            r = r_n * (1 - (1 - s) ** 2.1) + off          # outer skin radius; inner skin is thinner
+            r = max(r, 0.0)
+            th_m = th_max * (0.18 + 0.82 * min(1.0, s * 2.2))
+            row = []
+            for j in range(nth + 1):
+                th = -th_m + 2 * th_m * j / nth
+                row.append(bm.vert((r * math.cos(th), r * math.sin(th), z)))
+            grid.append(row)
+        skins.append(grid)
+    for k, grid in enumerate(skins):
+        for i in range(nz):
+            for j in range(nth):
+                vv = (grid[i][j], grid[i][j + 1], grid[i + 1][j + 1], grid[i + 1][j])
+                if k == 1:
+                    vv = vv[::-1]
+                bm.face(vv, mat, True, uv=[(i / nz, j / nth)] * 4)
+    # side edges + back edge
+    for i in range(nz):
+        for j in (0, nth):
+            vv = (skins[0][i][j], skins[0][i + 1][j], skins[1][i + 1][j], skins[1][i][j])
+            if j == nth:
+                vv = vv[::-1]
+            bm.face(vv, mat)
+    for j in range(nth):
+        vv = (skins[0][nz][j], skins[1][nz][j], skins[1][nz][j + 1], skins[0][nz][j + 1])
+        bm.face(vv, mat)
+
+
+_PEN_BARREL = [          # (r, z) of the grip section, trim rings and barrel (revolved about +Z, the nib at z = 0)
+    (0.0, 0.0155),
+    (0.0042, 0.0155), (0.0046, 0.0165), (0.0047, 0.0180),            # collar behind the nib
+    (0.0050, 0.0181), (0.0050, 0.0195), (0.0047, 0.0196),            # gold front ring
+    (0.0044, 0.0215), (0.0042, 0.030), (0.0046, 0.040), (0.0053, 0.0485),   # grip section flaring to the thread
+    (0.0057, 0.0492), (0.0057, 0.0502),
+    (0.0058, 0.0505), (0.0058, 0.0515), (0.0057, 0.0516),            # gold thread ring
+    (0.0057, 0.0525), (0.00585, 0.060), (0.0059, 0.085), (0.0057, 0.100), (0.0052, 0.1075), (0.0, 0.1075),
+]
+_PEN_CAP = [(0.0, 0.0955), (0.0064, 0.0955), (0.0067, 0.0965), (0.0067, 0.1015), (0.0069, 0.1025), (0.0069, 0.1032),
+            (0.0067, 0.1033), (0.0066, 0.1040), (0.0066, 0.130), (0.0063, 0.1375), (0.0053, 0.1400), (0.0, 0.1400)]
+
+
+def pen_radius_profile():
+    """[[distance from the nib, outer radius], ...] of the pen's outline (the grip solver's `radius`)."""
+    def nib(z):
+        return 0.0036 * (1 - (1 - z / 0.0185) ** 2.1) if z < 0.0185 else 0.0
+
+    def outline(prof, z):
+        r = 0.0
+        for (r0, z0), (r1, z1) in zip(prof, prof[1:]):
+            if z0 <= z <= z1 and z1 > z0:
+                r = max(r, r0 + (r1 - r0) * (z - z0) / (z1 - z0))
+        return r
+    zs = sorted({0.0, 0.0185, 0.0215, 0.030, 0.040, 0.0485, 0.0525, 0.060, 0.085, 0.0955, 0.100, 0.1075, 0.130, 0.1375,
+                 PEN_LEN} | {0.004, 0.008, 0.012, 0.0155})
+    out = []
+    for z in zs:
+        r = max(nib(z), outline(sorted(_PEN_BARREL[1:-1], key=lambda p: p[1]), z), outline(_PEN_CAP[1:-1], z))
+        out.append([round(z, 4), round(r, 5)])
+    return out
+
+
+name = kit.name
+root = kit.root
+K = kit.Kit(name, root, slots)
+pine = K.simple_mat("lacquer", K.slot("pine"), rough=0.22, coat=0.9, spec=0.6, coat_rough=0.08)
+gold = _gold_mat(K, "gold", 0.24)
+bm = geo.Poly()
+_nib(bm, 1)
+# grip section + trim ring + barrel (mat 0 = lacquer, mat 1 = gold)
+geo.bm_lathe(bm, _PEN_BARREL, segs=32, mat=0, mat_ranges=[(0, 1), (3, 1), (6, 0), (11, 1), (14, 0)])
+# posted cap
+geo.bm_lathe(bm, _PEN_CAP, segs=32, mat=0, mat_ranges=[(0, 0), (4, 1), (6, 0), (10, 1)])
+# clip on the cap (+X side): flat strip standing 1 mm off the cap, bead at the lower end
+clip_pts = [geo.vec((0.0074, 0.0, 0.1000)), geo.vec((0.0076, 0.0, 0.1100)), geo.vec((0.0078, 0.0, 0.1230)), geo.vec((0.0074, 0.0, 0.1350))]
+cp = geo.catmull(clip_pts, 6)
+geo.bm_tube(bm, cp, 0.0006, sides=8, mat=1, profile=(0.75, 3.3), up=(1, 0, 0), cap=("round", "flat"))
+geo.bm_uv_sphere(bm, 0.0011, loc=(0.0076, 0.0, 0.1000), seg=12, rings=6, mat=1)
+body = K.to_obj("body", bm, [pine, gold])
+use = {
+    "grip": [{"name": "barrel", "type": "pen", "length": PEN_LEN, "radius": pen_radius_profile(), "tip": 0.0155,
+              "nib_offset": [0.0, 0.0, 0.0], "object": body.name}],
+    "look": [{"name": "nib", "point": [0.0, 0.0, 0.0]}, {"name": "cap", "point": [0.0, 0.0, PEN_LEN]}],
+}
+colliders = [{"type": "capsule", "object": body.name, "a": [0.0, 0.0, 0.0], "b": [0.0, 0.0, PEN_LEN], "R": 0.0075,
+              "tag": name}]
+kit.card(K.card(use=use, colliders=colliders, origin="nib_tip", front="+X"))

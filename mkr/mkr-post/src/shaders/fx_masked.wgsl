@@ -1,4 +1,4 @@
-// The masked remaps' shared work (mkmmd.remap: RemapFx._remapped, fill, pushpull, sticker, shade; the kinds kaleido,
+// The masked remaps' shared work (remap: RemapFx._remapped, fill, pushpull, sticker, shade; the kinds kaleido,
 // tunnel and melt), row by row on pictures of one vec4<f32> per pixel and coverages of one f32 (the figure, the hole,
 // a box's coverage: `fa`, `fb`, `fc`, `fd`), each the numpy / OpenCV expression it stands for in float32 and in its
 // order:

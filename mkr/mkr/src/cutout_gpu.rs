@@ -362,6 +362,8 @@ pub struct Planned {
 /// A job's cut-out laid (`lay_hand`): its frame to read back once its submission is done (`out_hand`), and its pieces as
 /// laid with their cut's boxes (in the figure's box at `at`, the passes' pixels), for `order`.
 pub struct Laid {
+    /// The frame handed over on the GPU instead of read back (output::Writer::hand).
+    pub handed: Option<crate::output::Handed>,
     read: wgpu::Buffer,
     index: wgpu::SubmissionIndex,
     fw: usize,
@@ -372,6 +374,11 @@ pub struct Laid {
 }
 
 impl Laid {
+    /// The submission that draws the frame.
+    pub fn index(&self) -> wgpu::SubmissionIndex {
+        self.index.clone()
+    }
+
     /// The pieces far to near as they were laid (cutout.rs `Laying`), each with its cut's box in the frame's pixels.
     pub fn order(&self) -> Vec<Laying> {
         let s = SCALE as u32;
@@ -823,7 +830,7 @@ impl CutoutKit {
     pub fn finish_hand(&mut self, gpu: &Gpu, fin: &Finish, pal: Palette, slot: usize, index: Option<wgpu::SubmissionIndex>,
                        counts: &mut crate::looks_gpu::LookCounts) -> Result<(u32, u32, Vec<u8>)> {
         let p = self.plan_hand(gpu, fin, pal, slot, index, counts)?;
-        let l = self.lay_hand(gpu, p, counts)?;
+        let l = self.lay_hand(gpu, p, None, counts)?;
         out_hand(gpu, l, counts)
     }
 
@@ -972,8 +979,10 @@ impl CutoutKit {
 
     /// A planned job's figure and pieces laid once its cut's boxes are read back (waited for: `counts`' phase
     /// `finish_boxes`), and its frame boxed down and copied out, submitted: the frame to read with `out_hand`. The rest
-    /// of its seconds go to `finish_gpu`.
-    pub fn lay_hand(&mut self, gpu: &Gpu, p: Planned, counts: &mut crate::looks_gpu::LookCounts) -> Result<Laid> {
+    /// of its seconds go to `finish_gpu`. With a `writer` whose pictures are taken on the GPU the frame is handed to it
+    /// instead (`Laid::handed`).
+    pub fn lay_hand(&mut self, gpu: &Gpu, p: Planned, writer: Option<&crate::output::Writer>,
+                    counts: &mut crate::looks_gpu::LookCounts) -> Result<Laid> {
         let t_wait = std::time::Instant::now();
         let device = &gpu.device;
         let Planned { plan, w, h, bg, rim, shadow, tuck, out8, read, boxes } = p;
@@ -1139,7 +1148,10 @@ impl CutoutKit {
             pass.set_bind_group(0, &bg, &[]);
             dispatch(&mut pass, &pipes.finish, &op([0, 0, fw, fh]));
         }
-        enc.copy_buffer_to_buffer(&out8, 0, &read, 0, (4 * fw * fh) as u64);
+        let handed = writer.and_then(|w| w.hand(device, &mut enc, &out8, fw as u32, fh as u32, crate::output::Layout::Rgbx));
+        if handed.is_none() {
+            enc.copy_buffer_to_buffer(&out8, 0, &read, 0, (4 * fw * fh) as u64);
+        }
         if let Some(t) = self.times.as_mut() {
             t.resolve(&mut enc);
         }
@@ -1149,7 +1161,7 @@ impl CutoutKit {
         }
         counts.time("finish_gpu", t_gpu);
         let at = plan.bbox.map_or([0, 0], |b| [b[0] as u32, b[1] as u32]);
-        Ok(Laid { read, index, fw, fh, pieces: plan.pieces, boxes, at })
+        Ok(Laid { handed, read, index, fw, fh, pieces: plan.pieces, boxes, at })
     }
 }
 

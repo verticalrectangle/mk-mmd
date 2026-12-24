@@ -1,4 +1,4 @@
-// pixels (fx/pixels.rs; mkmmd.gpufx.pixels): the picture redrawn on a grid of canvas pixels, `cell` px a side from the
+// pixels (fx/pixels.rs; pixels): the picture redrawn on a grid of canvas pixels, `cell` px a side from the
 // frame's top-left corner, every cell one flat colour. A cell's colour is the most common colour among its samples
 // (taps x taps of them over its square), never their mean: flat colours stay flat and an edge is a clean stair.
 //

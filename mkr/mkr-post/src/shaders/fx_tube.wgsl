@@ -1,4 +1,4 @@
-// tube (fx/tube.rs; mkmmd.gpufx.tube): a picture on a screen in the scene as a picture tube at close range, and its
+// tube (fx/tube.rs; tube): a picture on a screen in the scene as a picture tube at close range, and its
 // light. On the glass (`screen`, its layer's coverage) a faint dark line under each of P.rows picture rows counted from
 // P.top to P.bottom (fading out where a row is under two px); round the glass a soft glow of its own colours (a golden
 // spiral of taps over P.spread px, weighted by a Gaussian), laid in screen blend where the glass is not; with P.haslit

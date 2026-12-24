@@ -1,6 +1,6 @@
-//! star: a star as a lens draws a bright point (mkmmd.star.star_light; StarFx._star): four rays whose colour planes
+//! star: a star as a lens draws a bright point (star.star_light; StarFx._star): four rays whose colour planes
 //! part, a white-hot core and a glow, worked out over the box round it, light added to the picture, kept to its mask,
-//! burned white past white (mkmmd.lasers.burn) and clipped (shaders/fx_star.wgsl). Python (mkmmd.gpufx.star) works the
+//! burned white past white (lasers.burn) and clipped (shaders/fx_star.wgsl). Python (star) works the
 //! star's numbers out on the frame.
 
 use std::sync::Arc;
@@ -22,7 +22,7 @@ pub struct Star {
     pub area: [u32; 4],
     /// Its centre (px).
     pub c: [f32; 2],
-    /// Each ray's direction (mkmmd.core.star.RAYS order: up, right, down, left; y down) and its colour planes' lengths
+    /// Each ray's direction (star.RAYS order: up, right, down, left; y down) and its colour planes' lengths
     /// (px).
     pub d: [[f32; 2]; 4],
     pub len: [[f32; 3]; 4],
@@ -39,7 +39,7 @@ pub struct Star {
     pub glow: Option<[f32; 3]>,
     /// The light times the strength.
     pub light: f32,
-    /// mkmmd.star's CORE_HOT, HALO and TAPER, mkmmd.lasers' BURN.
+    /// star's CORE_HOT, HALO and TAPER, lasers' BURN.
     pub k: [f32; 4],
     #[serde(default)]
     pub mask: Option<Region>,

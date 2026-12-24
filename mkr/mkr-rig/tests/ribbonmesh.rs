@@ -313,7 +313,7 @@ fn le32(b: &[u8]) -> impl Iterator<Item = u32> + '_ {
     b.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
 }
 
-/// A mesh dump's array (`mkmmd/blender/mesh_dump.py`) as f32.
+/// A mesh dump's array (`mesh_dump`) as f32.
 #[cfg(feature = "anim")]
 fn dump_array(dir: &Path, name: &str) -> Vec<f32> {
     let meta: serde_json::Value = serde_json::from_slice(&common::read(dir.join("mesh.json")).unwrap()).unwrap();

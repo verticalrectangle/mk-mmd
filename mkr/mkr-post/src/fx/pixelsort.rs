@@ -1,8 +1,8 @@
-//! pixelsort (mkmmd.picturefx.sort_key, sort_runs, PictureFx._pixelsort): every run of eligible pixels along a row or
+//! pixelsort (picturefx.sort_key, sort_runs, PictureFx._pixelsort): every run of eligible pixels along a row or
 //! a column sorted by luma, hue or saturation, a line a workgroup (shaders/fx_pixelsort.wgsl), mixed in by the
-//! strength. mkmmd.gpufx.pixelsort works the strength, the key's quantisation and the mask out. The sort is chaotic in
+//! strength. pixelsort works the strength, the key's quantisation and the mask out. The sort is chaotic in
 //! its input (a float's last bits can move a key to the next 16-bit step and pixels along their run): it matches the
-//! CPU's only on the same picture, so it is always the first op of its frame (mkmmd.postgpu.first), never chained
+//! CPU's only on the same picture, so it is always the first op of its frame (postgpu.first), never chained
 //! after other GPU effects.
 
 use std::sync::Arc;

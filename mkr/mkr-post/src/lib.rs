@@ -4,8 +4,8 @@
 //! it is), per frame a record on stdout in the jobs' order: the clip index (u32 LE), the darkest luma of the graded
 //! picture (f32 LE) and the w * h * 3 bytes the encoder takes; with `--stats FD` the bytes alone on stdout (the encoder's
 //! own pipe) and the index and luma on FD.
-//! mkmmd/postgpu.py drives it; every kernel follows the numpy / OpenCV code of mkmmd.post, mkmmd.framefx and
-//! mkmmd.core.screentype.
+//! postgpu drives it; every kernel follows the numpy / OpenCV code of post, framefx and
+//! screentype.
 //!
 //! As a library, on a device a renderer made and keeps (gpu::Gpu::from_device, with gpu::Gpu::limits and
 //! gpu::Gpu::features; the renderer holds the GPU lock): engine::Engine::new(gpu, setup), then per frame
@@ -17,3 +17,4 @@ pub mod fx;
 pub mod gpu;
 pub mod job;
 pub mod pngio;
+pub mod serve;

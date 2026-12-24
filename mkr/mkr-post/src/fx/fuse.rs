@@ -1,11 +1,11 @@
-//! fuse: an ember run along threads, the thread lit behind it (mkmmd.fuse: FuseFx._fuse, fuse_light). Python
-//! (mkmmd.gpufx.fuse) works out the frame's numbers with the FrameFx methods the CPU path draws with: each mask's
-//! segments as mkmmd.fuse.stroke hands them to cv2.line (the cool and the hot line, the white heat down the hot
+//! fuse: an ember run along threads, the thread lit behind it (fuse: FuseFx._fuse, fuse_light). Python
+//! (fuse) works out the frame's numbers with the FrameFx methods the CPU path draws with: each mask's
+//! segments as fuse.stroke hands them to cv2.line (the cool and the hot line, the white heat down the hot
 //! stretch, each ember's sparks), the glow's sigma and gain, each ember's and flare's centre, radii and weights, the
 //! strength and the mask. Here the masks are drawn byte for byte as OpenCV draws them (fx/lines.rs), then
 //! (shaders/fx_fuse.wgsl) worked into paint, cover and heat as numpy does in float32, the glow blurred as
 //! cv2.GaussianBlur blurs it (figure::blur), the embers, their sparks and the flares laid over it, and the light laid on
-//! the picture by the strength and the mask: painted, its white heat burnt (mkmmd.lasers.burn) and screened.
+//! the picture by the strength and the mask: painted, its white heat burnt (lasers.burn) and screened.
 
 use std::sync::Arc;
 

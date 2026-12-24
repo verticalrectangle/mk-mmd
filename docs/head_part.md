@@ -1,17 +1,16 @@
-# The head part (`mkmmd/model/parts/head*.py`) and the PMX importer (`mkmmd/model/pmx_take.py`)
+# The head part (`mkr/mk-model-make/parts/head*.shape`) and the PMX importer
 
 One part, `head`, built by `mk model build` after the body (`needs = ["body"]`) and before hair and outfit. It makes the skin of the head
 (face, eyes, mouth, brows, lashes, ears), the face morphs, and publishes what the hair and the outfit fit to (`Part.info`: closed
 `skin` shell, `hairline`, `hairline_side`, `nape`, `ears`, `cat_ear_anchors`, `eyes`, `brows`, `neck_ring`, `landmarks` incl. `eye.L/R`,
-`head_center`, `skull_top`, `chin`, `mouth`, `lid_margin`, `face_outline` ...). Everything is bpy-free (numpy, PIL) and driven by
-`[head]` in `head.toml`. Two modes:
+`head_center`, `skull_top`, `chin`, `mouth`, `lid_margin`, `face_outline` ...). Everything is driven by `[head]` in `head.toml`. Two modes:
 
 | `[head] source` | The face is | Modules |
 |---|---|---|
-| `"param"` (default) | generated: an implicit skull + grid skin with eye / mouth openings, anime lids that close by sheets and strips (the skin never moves for a blink), 28 morphs, own textures and toon | `head.py`, `head_shape/skin/eye/lid/mouth/brow/ear/decal/morph/tex/info.py` |
-| `"body"` | imported with the body: the body part cuts face + body materials out of a PMX with `pmx_take.take` and publishes the `Take` as `info["take"]`; the head part builds the face meshes from it | `head_body.py`, `head_edit.py`, `head_cap.py`, `head_shell.py` (+ `head_ear.py`, `head_info.py`, `head.published`) |
+| `"param"` (default) | generated: an implicit skull + grid skin with eye / mouth openings, anime lids that close by sheets and strips (the skin never moves for a blink), 28 morphs, own textures and toon | `head`, `info` |
+| `"body"` | imported with the body: the body part cuts face + body materials out of a PMX with `pmx_take.take` and publishes the `Take` as `info["take"]`; the head part builds the face meshes from it | `head_body`, `head_edit`, `head_cap`, `head_shell` (+ `head_ear`, `head_info`, `head.published`) |
 
-## The importer: `mkmmd.model.pmx_take`
+## The importer: `pmx_take`
 
 `take(path, materials, *, unit=0.08, scale=1.0, head=None, skip_morphs=(), bodies=False, keep_bones=(), drop_bones=()) -> Take`
 reads a PMX (`pmx_io`) and returns, in mk model space (metres, Z up, -Y forward, +X her left; faces CCW outward; uv v UP):
@@ -35,7 +34,7 @@ painted shape about a centre) and `almond` (soft vertical lens in alpha). Rules 
 Nothing about a particular model is in the repo: the PMX path, the kept materials, the scale and the colour edits are in the project's
 `body.toml` / `head.toml`. The built model and its edited textures stay local.
 
-## `source = "param"`: the generated face (`head.py`, `head_shape.py`)
+## `source = "param"`: the generated face (`head`, `head_shape`)
 
 The head is an implicit shape sampled by rays from the skull centre (`head_skin.Grid`). `head_shape.HeadShape` is the skull loft
 (`ANCHORS`: widths at named heights, the face plane's midline depths, the back of the skull; `[proportions.head]` and `[head.shape]`
@@ -154,7 +153,7 @@ The eyes sit on the planes, their outer corners further back than the inner ones
   `OUT_LIFT` further off it, and `clear_points` raises a target whose faces would still cut into the skin (they span several mm,
   and the skin round the eye's outer corner curves away).
 
-## `source = "body"` (`head_body.py`)
+## `source = "body"` (`head_body`)
 
 `[head.take]`: `materials` (the face materials; one mesh each, the skin one is named `face`), `skin`, `head_bone`, `brow_bone` /
 `brow_material`, `eyes {left, right, iris}`, `cap {rings, fade, pole_gap}`, `patch`, `shell_deg`, `[[head.take.recolor]]` rules,
@@ -214,7 +213,7 @@ A semantic name for rig.json comes from `core.bonemap.MORPHS` (`sleepy`: ねむ�
 (`source = "param"`, `head.mixed_morphs`) takes `[[head.morphs]]` too: `mix` of its own morphs (any of its 28, にやり２ when asked),
 `move` naming its meshes (`face`, `eyes`, `lines`, `lids`, `mouth`, `blush`).
 
-### Edits (`[head.edit]`, `head_edit.py`)
+### Edits (`[head.edit]`, `head_edit`)
 
 Small smooth deformations that keep the morphs working; each sub-table has `enabled`, and `[head.edit] enabled = false` turns all off.
 Landmarks are found on the mesh (the skin's holes, the iris weights); positions are rotated / moved together with the morph offsets.
@@ -231,9 +230,4 @@ Landmarks are found on the mesh (the skin's holes, the iris weights); positions 
 | `move` | `<material> = [dx, dy, dz]`: whole materials moved rigidly at rest (the highlights lowered under heavier lids); their morph offsets stay, so every morph still moves them as it did |
 | `blush` | `rest` (0), `morph` (照れ), `material` (`<morph>常`), `feather` (0 m), `middle` (1.0): a decal that the morph pushes out through the skin cannot show a share by moving a share of the way, so a copy of its painted faces sits where the morph takes them, in a copy of its material `rest` as opaque, without its additive sphere; in the morph the copy sinks back to where the original rested, so the morph still ends as it did. Faces painted transparent all over are left out. `feather`: the copy's alpha fades to 0 over that many metres (along its surface) toward its edges and toward where it meets the skin (no hard lower edge); `middle`: the strength over the middle third of its width (the nose), easing back to full over the next sixth; with either set the copy gets its own texture (`<texture>_rest.png`, `head_body.decal_weights`) |
 
-## Tests
 
-`tests/test_model_pmx_take.py` (importer, recolour) runs on a tiny synthetic PMX (pruning, head blend, morph / material / group
-carry-over, bodies, `part_materials`), `tests/test_model_head_body.py` (cap, radial shape, the builder on a synthetic take, edits on it),
-`tests/test_model_head_edit.py` (each edit and the texture ops: the gradient map and the rule order, `mix_morphs`, `bake_rest`,
-`compensated_sides`, `fade_copy`), `tests/test_model_head.py` (the generated mode). None of them needs a real model.

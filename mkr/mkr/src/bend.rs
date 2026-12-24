@@ -1,7 +1,7 @@
 //! Normals that bend with a deforming mesh as Blender's do. Blender gives every corner of a mesh the normal of its fan
 //! (the corners round a vertex joined across its smooth edges) and rebuilds it as the mesh deforms; the bake carries,
 //! for every mesh that bends (skinned or shape-keyed), what that rebuild needs (bake_lit's MESH `bend`: the docstring of
-//! mkmmd/blender/build/bake_lit.py), and mkmmd/core/bend.py's `normals` is the reference this module follows:
+//! bake_lit), and bend's `normals` is the reference this module follows:
 //!
 //! - per face n_f = the unit sum of its triangles' cross products;
 //! - per fan lnor = the unit sum over its corners of n_f times the face's angle at the corner, ra = the mean angle

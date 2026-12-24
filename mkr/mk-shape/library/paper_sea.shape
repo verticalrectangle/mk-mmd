@@ -1,0 +1,637 @@
+"""    [[prop]]
+    name = "sea"
+    card = "library:paper_sea"
+    at = [-60.0, 0.0, 0.0]
+    slots = { rows = 7, level = [[20.33, -1.4], [21.0, 0.0], [21.5, 0.0], [21.9, -1.2]], step = 12, step_from = 20.3333 }
+
+Rows of card waves stand across the sea (along X) from `front` to `back` (y, metres), `rows` of them, the front one
+`low` and the back one `high` (metres to the crests), each a long strip `width` wide plus what its slide needs, with a
+scalloped top whose swells lean and hook over like breaking waves, `period` metres crest to crest ([front row's, back
+row's]) and a strip of foam paper glued along its crest. Each row slides to and fro along X on its own crank (`slide` of
+its period either way, once in `crank` seconds, [shortest, longest]), the neighbours against each other; `lanes` ([[y0,
+y1], ...]) are kept clear of rows (a board floats in one). `level` (keys [[t, z], ...]: eased between, held outside)
+cranks the rows up or down, row k `stagger` x k s after the front row: a tide rising out of the stage, or the rows
+sinking out of sight under the floor for a camera straight above; `water` (keys; default the level's) moves the floor.
+Under the rows lies the water's floor (`floor_size` [w, d]) and behind them hangs the back cloth (`backdrop = {y, z,
+size}`), each one flat colour (`floor` and `cloth`: the key blue #0099CD by default, so a frame effect's `key` can burn
+footage through them; give them flat tones in the vector look, not the set's paper). Motion is held on the set's grid:
+`step` poses a second from `step_from` (0: every frame). `seed` draws the rows.
+
+Objects `<name>_row<k>` (front to back; each its card and its foam strip, materials `<name>_<role>`),
+`<name>_floor`, `<name>_cloth`. Flat card: everything is tagged `mk_form_exempt`."""
+import math
+
+import numpy as np
+
+DEFAULTS = {"width": 14.0, "rows": 7, "front": -1.6, "back": 3.4, "low": 0.16, "high": 0.62, "period": [0.42, 0.95],
+            "slide": 0.32, "crank": [2.4, 3.6], "step": 12.0, "step_from": 0.0, "level": [], "water": None,
+            "stagger": 0.05,
+            "backdrop": {"y": 9.0, "size": [40.0, 18.0], "z": -2.0}, "floor_size": [40.0, 30.0], "seed": 1,
+            "lanes": []}
+paper_sea_ROLES = {"wave_light": "foam", "wave_dark": "pine", "wave_back": "pine:text:0.3", "crest": "surface",
+         "edge": "overlay", "cloth": "#0099CD", "floor": "#0099CD"}
+paper_sea_MATS = ("wave_light", "wave_dark", "wave_back", "crest", "edge", "cloth", "floor")
+MI = {k: paper_sea_i for paper_sea_i, k in enumerate(paper_sea_MATS)}
+CARD = 0.006                    # a row's card
+BURY = 0.9                      # a row reaches this far under the floor (a raised row never shows its foot)
+FOAM = (0.045, 0.003)           # the foam band: its depth under the crest line, how far in front of the row it is glued
+STEP = 0.02                     # the drawn top edge's point spacing
+
+
+def _num(v, what, lo=-math.inf, hi=math.inf):
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)) or not lo <= v <= hi:
+        raise ValueError(f"paper_sea: {what} = {v!r}: a number from {lo:g} to {hi:g}")
+    return float(v)
+
+
+def _keys(v, what):
+    if not isinstance(v, (list, tuple)) or not all(isinstance(k, (list, tuple)) and len(k) == 2 for k in v):
+        raise ValueError(f"paper_sea: {what} = {v!r}: keys [[t, value], ...] in clip seconds")
+    ks = [(_num(t, what), _num(x, what)) for t, x in v]
+    if any(b[0] <= a[0] for a, b in itertools.pairwise(ks)):
+        raise ValueError(f"paper_sea: {what}: the keys' times rise")
+    return ks
+
+
+def options(slots):
+    """The prop's options from its `slots`, checked (docs/design.md: `paper_sea`)."""
+    s = dict(slots or {})
+    O = {}
+    O["width"] = _num(s.get("width", DEFAULTS["width"]), "width", 1.0, 200.0)
+    O["rows"] = int(_num(s.get("rows", DEFAULTS["rows"]), "rows", 2, 16))
+    O["front"] = _num(s.get("front", DEFAULTS["front"]), "front")
+    O["back"] = _num(s.get("back", DEFAULTS["back"]), "back")
+    if O["back"] <= O["front"]:
+        raise ValueError("paper_sea: back is behind front (a larger y)")
+    O["low"] = _num(s.get("low", DEFAULTS["low"]), "low", 0.02, 5.0)
+    O["high"] = _num(s.get("high", DEFAULTS["high"]), "high", O["low"], 10.0)
+    p = s.get("period", DEFAULTS["period"])
+    if not isinstance(p, (list, tuple)) or len(p) != 2:
+        raise ValueError(f"paper_sea: period = {p!r}: [front row's, back row's] metres from crest to crest")
+    O["period"] = [_num(p[0], "period", 0.05, 20.0), _num(p[1], "period", 0.05, 20.0)]
+    O["slide"] = _num(s.get("slide", DEFAULTS["slide"]), "slide", 0.0, 2.0)
+    c = s.get("crank", DEFAULTS["crank"])
+    if not isinstance(c, (list, tuple)) or len(c) != 2:
+        raise ValueError(f"paper_sea: crank = {c!r}: [shortest, longest] seconds a row takes to and fro")
+    O["crank"] = [_num(c[0], "crank", 0.2, 60.0), _num(c[1], "crank", 0.2, 60.0)]
+    O["step"] = _num(s.get("step", DEFAULTS["step"]), "step", 0.0, 240.0)
+    O["step_from"] = _num(s.get("step_from", DEFAULTS["step_from"]), "step_from")
+    O["level"] = _keys(s.get("level", DEFAULTS["level"]), "level")
+    w = s.get("water", DEFAULTS["water"])
+    O["water"] = O["level"] if w is None else _keys(w, "water")
+    O["stagger"] = _num(s.get("stagger", DEFAULTS["stagger"]), "stagger", 0.0, 2.0)
+    cl = dict(DEFAULTS["backdrop"], **dict(s.get("backdrop", {}) or {}))
+    O["cloth"] = {"y": _num(cl["y"], "backdrop.y"), "z": _num(cl["z"], "backdrop.z"),
+                  "size": [_num(cl["size"][0], "backdrop.size", 0.1), _num(cl["size"][1], "backdrop.size", 0.1)]}
+    fl = s.get("floor_size", DEFAULTS["floor_size"])
+    O["floor"] = {"size": [_num(fl[0], "floor_size", 0.1), _num(fl[1], "floor_size", 0.1)]}
+    O["seed"] = int(_num(s.get("seed", DEFAULTS["seed"]), "seed"))
+    lanes = s.get("lanes", DEFAULTS["lanes"])
+    if not isinstance(lanes, (list, tuple)) or not all(isinstance(v, (list, tuple)) and len(v) == 2 for v in lanes):
+        raise ValueError(f"paper_sea: lanes = {lanes!r}: [[y0, y1], ...] where no row may stand")
+    O["lanes"] = [(_num(a, "lanes"), _num(b, "lanes")) for a, b in lanes]
+    return O
+
+
+# ===================================================================================================================
+# the rows
+# ===================================================================================================================
+def crest_line(x, period, body, crest, skew, hook):
+    """The top edge of a row at x: rounded swells `crest` high over a band `body` high, a cusp every `period` (exactly
+    periodic: a row slid by a period looks the same), each leaning toward +x by `skew` and its top hooked over by `hook`
+    (a share of the crest: the swell's front falls steeper than its back rises, as a breaking wave's)."""
+    v = np.mod(np.asarray(x, float) / period, 1.0)
+    v = v + skew * np.sin(2.0 * math.pi * v) / (2.0 * math.pi)
+    s = np.sin(math.pi * np.clip(v, 0.0, 1.0))
+    lift = hook * np.clip(np.sin(2.0 * math.pi * (v - 0.25)), 0.0, None) ** 3
+    return body + crest * (s ** 0.65 + lift)
+
+
+def rows(O):
+    """[{name, y, height, period, amp, crank, phase, dir, role, outline (n, 2) of (x, z), foam (m, 2)}], front to back.
+    A row is as long as the sea's `width` plus a period and a slide either side, so its ends never come in."""
+    rng = np.random.default_rng(O["seed"])
+    n = O["rows"]
+    ys = np.linspace(O["front"], O["back"], n)
+    for a, b in O["lanes"]:                                         # a lane keeps clear of rows: push them out of it
+        lo, hi = min(a, b), max(a, b)
+        mid = 0.5 * (lo + hi)
+        ys = np.where((ys > lo) & (ys < hi), np.where(ys < mid, lo, hi), ys)
+    out = []
+    for k, y in enumerate(ys):
+        u = k / max(n - 1, 1)
+        height = O["low"] + (O["high"] - O["low"]) * u ** 1.3
+        period = O["period"][0] + (O["period"][1] - O["period"][0]) * u
+        crest = 0.42 * height
+        body = height - crest
+        skew = float(rng.uniform(0.15, 0.35))
+        hook = float(rng.uniform(0.12, 0.22))
+        amp = O["slide"] * period
+        half = period * (math.ceil((0.5 * O["width"] + amp) / period) + 1)
+        xs = np.arange(half, -half - 1e-9, -STEP)
+        top = np.column_stack([xs, crest_line(xs, period, body, crest, skew, hook)])
+        outline = np.vstack([[[-half, -BURY], [half, -BURY]], top])
+        foam_top = top[::-1]
+        foam = np.vstack([foam_top, np.column_stack([foam_top[::-1, 0], foam_top[::-1, 1] - FOAM[0]])])
+        role = "wave_back" if k >= n - 2 else ("wave_dark" if k % 2 else "wave_light")
+        out.append({"name": f"row{k + 1}", "y": float(y), "height": float(height), "period": float(period),
+                    "amp": float(amp), "crank": float(rng.uniform(*O["crank"])),
+                    "phase": float(rng.uniform(0.0, 2.0 * math.pi)), "dir": 1.0 if k % 2 == 0 else -1.0,
+                    "role": role, "outline": _ccw(outline), "foam": _ccw(foam), "half": float(half)})
+    return out
+
+
+def _ccw(P):
+    x, y = P[:, 0], P[:, 1]
+    area = 0.5 * float(np.sum(x * np.roll(y, -1) - np.roll(x, -1) * y))
+    return P if area > 0.0 else P[::-1].copy()
+
+
+# ===================================================================================================================
+# the motion
+# ===================================================================================================================
+def eased(ks, t, default=0.0):
+    """The value of keys [(t, v), ...] at times t: smoothstep between neighbours, held outside."""
+    t = np.asarray(t, float)
+    if not ks:
+        return np.full(t.shape, default)
+    T = np.array([k[0] for k in ks])
+    V = np.array([k[1] for k in ks])
+    i = np.clip(np.searchsorted(T, t, side="right") - 1, 0, len(T) - 1)
+    j = np.minimum(i + 1, len(T) - 1)
+    span = np.where(j > i, T[j] - T[i], 1.0)
+    u = np.clip((t - T[i]) / span, 0.0, 1.0)
+    u = u * u * (3.0 - 2.0 * u)
+    return np.where(t <= T[0], V[0], np.where(t >= T[-1], V[-1], V[i] + (V[j] - V[i]) * u))
+
+
+def motion(O, R, times):
+    """{row name: (x (n,), z (n,))} and "floor": z (n,), at clip seconds `times`: each row slides `amp` either way on its
+    crank, the neighbours against each other; the level's keys lift the rows, row k `stagger` x k s behind the front
+    row (a tide comes in from the front), and the water's keys (by default the level's) the floor."""
+    t = np.asarray(times, float)
+    out = {}
+    for k, r in enumerate(R):
+        x = r["dir"] * r["amp"] * np.sin(2.0 * math.pi * t / r["crank"] + r["phase"])
+        z = eased(O["level"], t - O["stagger"] * k)
+        out[r["name"]] = (x, z)
+    out["floor"] = eased(O["water"], t)
+    return out
+
+
+def moving(O):
+    return O["slide"] > 0.0 or bool(O["level"]) or bool(O["water"])
+
+
+def objects(name, O):
+    ob = {"cloth": f"{name}_cloth", "floor": f"{name}_floor"}
+    for k in range(O["rows"]):
+        ob[f"row{k + 1}"] = f"{name}_row{k + 1}"
+    return ob
+
+
+def card(name, O, roles, R):
+    """The card: use.surface `floor` (the water at level 0) and `cloth`; use.rest `water` (a plane at the water's level
+    0); `sea` with each row's y and height, the level keys and the objects."""
+    r5 = lambda v: round(float(v), 5)
+    fw, fd = O["floor"]["size"]
+    cw, ch = O["cloth"]["size"]
+    ob = objects(name, O)
+    use = {"rest": [{"name": "water", "type": "plane", "center": [0.0, 0.0, 0.0], "size": [r5(fw), r5(fd)]}],
+           "surface": [{"name": "cloth", "center": [0.0, r5(O["cloth"]["y"]), r5(O["cloth"]["z"] + 0.5 * ch)],
+                        "normal": [0.0, -1.0, 0.0], "up": [0.0, 0.0, 1.0], "size": [r5(cw), r5(ch)]}],
+           "look": [{"name": "water", "point": [0.0, 0.0, 0.0]}]}
+    half = max(r["half"] for r in R)
+    lo = [-max(half, 0.5 * fw), min(O["front"], -0.5 * fd), -BURY]
+    hi = [max(half, 0.5 * fw), max(O["cloth"]["y"], 0.5 * fd), O["cloth"]["z"] + ch]
+    return {"size": [r5(h - l) for l, h in zip(lo, hi)], "origin": "keep", "front": "-Y", "blocks": False,
+            "bounds": {"min": [r5(v) for v in lo], "max": [r5(v) for v in hi]}, "layers": [], "colliders": [],
+            "slots": dict(roles), "use": use,
+            "sea": {"rows": [{"name": r["name"], "y": r5(r["y"]), "height": r5(r["height"]), "role": r["role"]}
+                             for r in R],
+                    "level": [list(k) for k in O["level"]], "water": [list(k) for k in O["water"]],
+                    "step": O["step"], "step_from": O["step_from"],
+                    "objects": ob}}
+
+
+# colour roles: (default colour, what it is). Materials are named <set name>_<role>.
+ROLES = {
+    "sky": ("surface", "the sky sheet"),
+    "pencil": ("text:surface:0.55", "pencil guide lines on the sky and the floor"),
+    "sun": ("gold:surface:0.3", "the sun's face"),
+    "sun_rays": ("gold", "the sun's rays, turning on the split pin"),
+    "ink": ("text", "the sun's eyes and smile"),
+    "cheek": ("rose", "the sun's cheeks"),
+    "cloud": ("#ffffff", "the clouds"),
+    "cloud_shade": ("hl_med", "the clouds' bellies"),
+    "star": ("gold", "stars 1, 3 and 5"),
+    "star2": ("rose", "stars 2 and 4"),
+    "moon": ("gold", "the crescent moon (the rabbit is cut out of it)"),
+    "hill_back": ("foam", "the back row of hills"),
+    "hill_front": ("pine", "the front row of hills"),
+    "grass": ("pine", "the front strip of grass and the flowers' stems"),
+    "grass_back": ("foam", "the strip of grass behind it"),
+    "flower": ("love", "flowers"),
+    "flower2": ("gold", "flowers"),
+    "flower3": ("iris", "flowers"),
+    "flower_eye": ("surface", "the flowers' middles"),
+    "floor": ("overlay", "the stage floor's paper"),
+    "cardboard": ("gold:overlay:0.62", "corrugated card: the floor's edges, the stands, the battens"),
+    "cardboard_dark": ("gold:text:0.55", "inside the corrugated card, between the flutes"),
+    "proscenium": ("rose", "the proscenium and the stage's base"),
+    "trim": ("iris", "the trim round the opening, the base's band, the valance's second row of scallops"),
+    "valance": ("love", "the scalloped valance"),
+    "curtain": ("love", "the curtains"),
+    "gilt": ("gold", "the tassels, tie-backs, finials and the crest's medallion"),
+    "thread": ("text", "the threads"),
+    "tape": ("overlay:gold:0.3", "masking tape"),
+    "brad": ("gold", "the brass split pins"),
+}
+# the pond's roles (paper_theatre_pond), used only by a theatre with any of its keys
+POND_ROLES = {
+    "water": ("pine", "the pond: the floor's paper"),
+    "wave1": ("foam:surface:0.2", "the front row of waves"),
+    "wave2": ("pine:foam:0.45", "the second row"),
+    "wave3": ("foam", "the first row behind the pads"),
+    "wave4": ("pine:foam:0.3", "the next"),
+    "wave5": ("foam:surface:0.35", "the back row"),
+    "pad": ("foam", "the lily pads"),
+    "pad_vein": ("pine", "the pads' cut veins"),
+    "lily": ("rose", "the water lilies' outer petals"),
+    "lily2": ("surface:rose:0.25", "their inner petals"),
+    "lily_heart": ("gold", "their hearts"),
+    "reed": ("pine", "the reeds in the front wings"),
+    "reed2": ("foam:pine:0.35", "the reeds in the back wings and on the water"),
+    "cattail": ("gold:text:0.5", "the cattails' heads"),
+    "tab": ("gold", "the pull tab"),
+    "knob": ("love", "the crank's knob"),
+    "croissant": ("gold:surface:0.12", "the croissant moon's light lobes"),
+    "croissant2": ("gold:love:0.3", "its baked lobes"),
+    "croissant_hi": ("surface:gold:0.35", "its sheen"),
+    "night": ("text", "the night backdrop's plum paper"),
+    "night2": ("iris", "the milky way torn across it"),
+    "starlight": ("gold:surface:0.55", "the card lit behind the pinholes"),
+    "chalk": ("surface:iris:0.12", "the constellations pencilled on the night"),
+    "ripple1": ("foam:surface:0.3", "the ripples' light wedges"),
+    "ripple2": ("foam", "their light middle wedges"),
+    "ripple3": ("pine:text:0.3", "their dark wedges"),
+    "ripple4": ("pine:foam:0.45", "their dark middle wedges"),
+}
+# the café's roles (paper_theatre_cafe), used only by a theatre with `cafe`; in a café the paper sky (the backdrop, the
+# border over the room) is pale teal paper unless `colors.sky` says otherwise
+CAFE_SKY = "foam:surface:0.5"
+CAFE_ROLES = {
+    "wall": ("gold:surface:0.72", "the café wall's paper"),
+    "wall_low": ("rose:surface:0.4", "the dado under the window"),
+    "window": ("pine:surface:0.3", "the window's frame and sill, the dado's rail"),
+    "crack": ("subtle:surface:0.3", "the gap of an old rip in the sky"),
+    "torn": ("surface", "torn paper: the white fibres along an old rip and round the hole"),
+    "clear": ("surface:foam:0.18", "the pale clear sky on the card above the hole"),
+    "clear_glow": ("surface:foam:0.12", "its light"),
+    "skyline": ("iris:surface:0.5", "the skyline's blocks"),
+    "skyline2": ("rose:surface:0.55", "its other blocks"),
+    "tower": ("love:surface:0.35", "the lattice tower"),
+    "spire": ("iris:surface:0.3", "the stepped spire"),
+    "shade": ("love:surface:0.12", "the first lamp's paper shade"),
+    "shade2": ("pine:surface:0.15", "the second lamp's"),
+    "bulb": ("gold:surface:0.45", "the lamps' bulbs"),
+    "bunting": ("love", "bunting flags"),
+    "bunting2": ("gold", "bunting flags"),
+    "bunting3": ("foam", "bunting flags"),
+    "bunting4": ("iris", "bunting flags"),
+    "pot": ("gold:love:0.55", "the plant's pot"),
+    "leaf": ("pine", "the plant's leaves"),
+    "leaf2": ("foam", "its lighter leaves"),
+    "board": ("pine:text:0.4", "the chalkboard"),
+    "board_chalk": ("surface:iris:0.1", "the doodle chalked on it"),
+    "cup": ("love:surface:0.2", "cups on the shelf"),
+    "cup2": ("gold:surface:0.25", "cups on the shelf"),
+    "cup3": ("foam:surface:0.2", "cups on the shelf"),
+    "flap": (CAFE_SKY, "the flaps of the burst hole: the sky's paper, a piece of its own in a cut-out (give it with "
+                       "`colors.sky`)"),
+}
+# the farm's roles (paper_theatre_farm), used only by a theatre with `farm`: every piece its own paper, apart enough
+# from the others that a colour key takes one and leaves the rest (FARM_TONES give five of the plain theatre's and the
+# pond's roles the farm's own defaults: the night, the stars, the moon, the sun's ink, the sun's tab)
+FARM_ROLES = {
+    "lawn": ("foam", "the lawn: the floor's paper"),
+    "blade": ("foam:surface:0.04", "the rows of grass in front of where she lies (near the lawn: a key takes both)"),
+    "blade2": ("foam:pine:0.05", "the rows of grass behind her, the tufts lying on the lawn"),
+    "daisy": ("surface", "the daisies lying on the lawn"),
+    "daisy_eye": ("gold", "their middles"),
+    "hill1": ("foam:surface:0.36", "the front flat of hills"),
+    "hill2": ("foam:surface:0.48", "the middle flat of hills"),
+    "hill3": ("foam:surface:0.6", "the back flat of hills"),
+    "field": ("foam:surface:0.26", "the patchwork of fields glued on the hills"),
+    "barn": ("love", "the barn's boards"),
+    "roof": ("love:text:0.5", "the barn's roof and the silo's dome"),
+    "barn_trim": ("overlay", "the barn's trims and braced doors, the silo's hoops"),
+    "window": ("subtle", "the barn window's dark paper"),
+    "window_lit": ("gold:love:0.3", "the barn window's lit paper"),
+    "silo": ("rose:surface:0.6", "the silo"),
+    "pump": ("love:muted:0.6", "the wind pump's lattice tower and its vane"),
+    "wheel": ("love:surface:0.45", "the wind pump's wheel"),
+    "canopy": ("pine:foam:0.25", "the lone tree's crown"),
+    "trunk": ("gold:text:0.45", "the lone tree's trunk"),
+    "fence": ("hl_low", "the rail fence"),
+    "slider": ("pine", "the slider's slot and ticks"),
+    "slider_knob": ("surface", "the slider's knob"),
+}
+# the café stage's and house's roles (paper_theatre_stage), used only by a café with `stage`: each family of pieces its
+# own papers (the stage's wall, the sky, the house, the crowd, the street wall), a family's papers within a key's reach of
+# each other and apart from the others'; STAGE_TONES give six of the theatre's and the café's roles the stage's own
+# defaults (a night sky of plum paper, a honey wall, kraft card, white bulbs)
+STAGE_ROLES = {
+    "tracery": ("text", "the rose window's tracery: black card in the look's ink, a cross its mullion"),
+    "pane": ("foam:text:0.4", "the rose window's tissue panes, dark at night: the oculus and every other petal"),
+    "pane2": ("gold:text:0.5", "its other panes: the other petals and the roundels"),
+    "rip_tape": ("overlay:gold:0.3", "the tape across the old rip over the stage (an object and a material of its own)"),
+    "house_floor": ("muted:gold:0.4", "the house's floor: tan card"),
+    "house": ("muted:gold:0.55", "the house's tables and the cane of their chairs"),
+    "house2": ("muted:gold:0.47", "the tables' pedestals, the chairs' bent card"),
+    "stick": ("muted:gold:0.65", "the lolly sticks the crowd is held up on"),
+    "crowd": ("foam:gold:0.5", "the plain patrons' sage paper: bodies, some hair"),
+    "crowd2": ("foam:gold:0.3", "their other paper: hair, some bodies"),
+    "crowd_face": ("foam:gold:0.68", "their faces and hands"),
+    "crowd_ink": ("pine:gold:0.25", "their eyes and mouths"),
+    "crowd_pop": ("iris", "their cheeks, bows and hats"),
+    "card_edge": ("surface", "the cut edge of the cards that show a picture"),
+    "street": ("iris:surface:0.3", "the room's street wall and side walls: lavender paper"),
+    "street_low": ("iris:surface:0.15", "their dado"),
+    "street_trim": ("iris:text:0.2", "the window's frame and mullions, the door, the rail"),
+    "street_night": ("text:love:0.5", "the night outside the street window and the door's porthole"),
+}
+# the office's roles (paper_theatre_office), used only by a theatre with `office`: the room, the flip chart, the desk and
+# what is on it, the wall chart, the party (a few of the theatre's and the café's names, the colours its own)
+OFFICE_ROLES = {
+    "wall": ("gold:surface:0.78", "the back wall's paper: pale butter"),
+    "wall_low": ("pine:surface:0.62", "the dado"),
+    "rail": ("surface", "the dado's rail, the window's frame, mullion and sill"),
+    "pane": ("foam:surface:0.45", "the window's opening: one flat card of one colour (a key burns footage into it)"),
+    "flag": ("love", "bunting flags"),
+    "flag2": ("surface", "bunting flags"),
+    "flag3": ("pine", "bunting flags"),
+    "frame": ("gold:text:0.45", "the picture's frame"),
+    "pic": ("rose:surface:0.6", "the card in the frame when no picture is given"),
+    "easel": ("gold:text:0.4", "the flip chart's easel and board"),
+    "sheet": ("surface", "the flip chart's sheets"),
+    "clip": ("subtle", "the pad's binding"),
+    "red": ("love", "red pen: the check marks, the hanamaru, the chart's line"),
+    "grid": ("foam:surface:0.68", "the wall chart's squares"),
+    "chart": ("surface", "the wall chart's paper"),
+    "desk": ("gold:text:0.5", "the desk's front and sides"),
+    "desk_top": ("gold:surface:0.35", "the desk's top"),
+    "paper": ("surface", "the papers on the desk"),
+    "tray": ("pine:surface:0.3", "the out-tray"),
+    "inkpad": ("pine", "the stamp pad's tin"),
+    "inkpad_ink": ("love:text:0.35", "its inked pad"),
+    "pencil_cup": ("iris", "the pencil cup"),
+    "pencil": ("gold", "yellow pencils"),
+    "ferrule": ("overlay:subtle:0.4", "the pencils' ferrules"),
+    "eraser": ("rose", "the pencils' erasers"),
+    "apple": ("love", "the apple"),
+    "stem": ("gold:text:0.6", "its stem"),
+    "leaf": ("pine", "its leaf"),
+    "book": ("text:subtle:0.25", "the composition book's cover"),
+    "book_mottle": ("overlay", "the blots of its marbled cover"),
+    "book_label": ("surface", "its label and the cover's light blots"),
+    "book_spine": ("text", "the tape down its spine"),
+    "phone": ("love", "the toy telephone"),
+    "phone2": ("surface", "its dial and prongs"),
+    "balloon": ("love", "balloons, streamers, the party's flags"),
+    "balloon2": ("gold", "balloons, streamers, the party's flags"),
+    "balloon3": ("foam", "balloons, streamers, the party's flags"),
+    "balloon4": ("iris", "balloons, streamers, the party's flags"),
+    "balloon5": ("rose", "balloons, the party's flags"),
+    "sheen": ("surface", "the balloons' sheen"),
+    "cake": ("surface", "the cake's icing"),
+    "cake2": ("rose:surface:0.45", "its pink tiers"),
+    "cake3": ("gold:surface:0.55", "its middle tier"),
+    "candle": ("foam", "the candle"),
+    "flame": ("gold", "its flame"),
+}
+# the coffee house's roles (paper_theatre_coffee), used only by a café with `coffee`: wood in gold and rose papers, rust
+# love toward text, brick rose on overlay, iron text, plants pine; COFFEE_TONES give ten of the café's and the theatre's
+# roles the coffee house's own defaults
+COFFEE_ROLES = {
+    "mortar": ("overlay", "the brick wall's card: the mortar between the bricks"),
+    "brick": ("rose", "the bricks"),
+    "brick2": ("rose:love:0.3", "a darker brick here and there, the soldier course over the window"),
+    "brick3": ("rose:overlay:0.35", "a paler brick here and there"),
+    "plank": ("gold:surface:0.3", "floor boards, the shelf, the sill, the chairs' cane"),
+    "plank2": ("rose:gold:0.45", "floor boards, the tables' tops"),
+    "plank3": ("gold:text:0.3", "floor boards, the chalkboard's frame, the tables' edges, the chairs' bentwood"),
+    "iron": ("text", "iron: the window's frame and bars, the beam's flanges, brackets, table legs, sockets"),
+    "rust": ("love:gold:0.45", "rust's orange-brown body: the column, the tables' legs and rings, flecks on the window's "
+                               "iron, the beam's face, the rivets"),
+    "glass": ("foam:surface:0.45", "the window's opening: one flat card of one colour, the object `<name>_pane` (a key "
+                                   "burns a street into it)"),
+    "glow": ("gold:surface:0.72", "the paper light behind each bulb: its outer disc"),
+    "glow2": ("gold:surface:0.45", "its inner disc"),
+    "doll": ("pine:surface:0.5", "the audience's sweaters"),
+    "doll2": ("subtle:surface:0.6", "the audience's other sweaters"),
+    "doll_hair": ("text:iris:0.2", "the audience's hair"),
+    "doll_face": ("surface:gold:0.12", "the audience's faces and fists"),
+    "doll_ink": ("text", "the audience's eyes (a dot) and legs"),
+    "light": ("foam", "penlights' tubes"),
+    "light2": ("gold", "penlights' tubes"),
+    "light3": ("iris", "one penlight's tube"),
+    "halo": ("foam:surface:0.5", "the rim of paper glow round a `light` tube"),
+    "halo2": ("gold:surface:0.5", "round a `light2` tube"),
+    "halo3": ("iris:surface:0.5", "round a `light3` tube"),
+    "haze": ("surface", "the softer rim round every penlight's glow"),
+    "stain": ("gold:text:0.45", "the ring a cup has left on her table"),
+    "rust_dark": ("love:text:0.3", "rust's darker flecks on the column and the tables' legs and rings"),
+}
+MATS = (tuple(ROLES) + tuple(POND_ROLES) + tuple(CAFE_ROLES) + tuple(FARM_ROLES) + tuple(STAGE_ROLES) +
+        tuple(OFFICE_ROLES) + tuple(COFFEE_ROLES))   # index -> role
+
+
+# ===================================================================================================================
+# outlines (closed polygons (n, 2) of (x, z))
+# ===================================================================================================================
+def normals(P):
+    """Outward unit normals at the vertices of the counter-clockwise closed polygon P."""
+    a = np.roll(P, -1, 0) - P
+    b = P - np.roll(P, 1, 0)
+    t = a / np.maximum(np.linalg.norm(a, axis=1), 1e-12)[:, None] + b / np.maximum(np.linalg.norm(b, axis=1), 1e-12)[:, None]
+    t = t / np.maximum(np.linalg.norm(t, axis=1), 1e-12)[:, None]
+    return np.stack([t[:, 1], -t[:, 0]], 1)
+
+
+def resample(P, step):
+    """Points every `step` metres along the closed polygon P (from its first point)."""
+    P = np.asarray(P, float)
+    Q = np.vstack([P, P[:1]])
+    s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(Q, axis=0), axis=1))])
+    n = max(int(round(s[-1] / step)), 8)
+    q = np.linspace(0.0, s[-1], n + 1)[:-1]
+    return np.stack([np.interp(q, s, Q[:, 0]), np.interp(q, s, Q[:, 1])], 1)
+
+
+def subdivide(P, step):
+    """The closed polygon P with every edge cut into pieces no longer than `step` (its vertices kept)."""
+    P = np.asarray(P, float)
+    E = np.roll(P, -1, 0) - P
+    k = np.maximum(np.ceil(np.linalg.norm(E, axis=1) / step).astype(int), 1)
+    return np.concatenate([P[i] + E[i] * (np.arange(k[i])[:, None] / k[i]) for i in range(len(P))])
+
+
+def scissor(P, seed, step, snip=0.08, turn=7.0, wobble=0.0016, least=0.004, sag=0.00025):
+    """The smooth closed outline P as scissors cut it: straight snips at most `snip` long (varying) that turn at most `turn`
+    degrees of the curve (none shorter than `least`), their joints up to `wobble` off the line (less on short snips), cut
+    into pieces no longer than `step`; the points inside a snip sag in by `sag` (no three ring points in a line: the face's
+    Delaunay fill keeps every edge of a slightly concave run)."""
+    P = geo.ccw(resample(P, 0.003))
+    e = np.roll(P, -1, 0) - P
+    ang = np.arctan2(e[:, 1], e[:, 0])
+    bend = np.degrees(np.abs((np.diff(np.concatenate([ang, ang[:1]])) + math.pi) % (2.0 * math.pi) - math.pi))
+    seg = np.linalg.norm(e, axis=1)
+    rng = np.random.default_rng(seed)
+    keep, s, b = [0], 0.0, 0.0
+    lim = snip * rng.uniform(0.6, 1.3)
+    for i in range(1, len(P)):
+        s += seg[i - 1]
+        b += bend[i - 1]
+        if s >= least and (s >= lim or b >= turn):
+            keep.append(i)
+            s, b = 0.0, 0.0
+            lim = snip * rng.uniform(0.6, 1.3)
+    if len(keep) > 3 and np.linalg.norm(P[keep[-1]] - P[0]) < least:
+        keep.pop()
+    Q = P[keep]
+    ln = np.linalg.norm(np.roll(Q, -1, 0) - Q, axis=1)
+    short = np.minimum(ln, np.roll(ln, 1))
+    Q = Q + normals(Q) * (rng.uniform(-wobble, wobble, len(Q)) * np.clip(short / 0.02, 0.0, 1.0))[:, None]
+    k = np.maximum(np.ceil(np.linalg.norm(np.roll(Q, -1, 0) - Q, axis=1) / step).astype(int), 1)
+    out = subdivide(Q, step)
+    inner = np.ones(len(out), bool)
+    inner[np.concatenate([[0], np.cumsum(k)[:-1]])] = False             # the snips' joints stay where they are
+    out[inner] -= sag * normals(out)[inner]
+    return out
+
+
+MAT = {r: i for i, r in enumerate(MATS)}           # role -> material index
+
+
+def cut(P, seed, spec, hole=False):
+    """The outline P as scissors cut it, `spec` (snip, wobble, step) (None: as drawn, counter-clockwise). The points
+    inside a snip sag a hair into the paper (a hole's: away from the hole), so the face's fill keeps every edge."""
+    if spec is None:
+        return geo.ccw(np.asarray(P, float))
+    snip, wobble, step = spec
+    return scissor(P, seed, step, snip=snip, wobble=wobble, least=min(0.004, 0.25 * snip),
+                       sag=(-1.0 if hole else 1.0) * min(0.00025, 0.04 * step))
+
+
+def band(path, normal, width, thick, role, lift=0.0, closed=False):
+    """A closed thin band along `path` lying on a surface whose normal is `normal` (one or one per point): `width`
+    across, `thick` off the surface, `lift` clear of it (a pencil line, a strip of card glued on its edge). Closed, so it
+    never leaves an open edge to a renderer's shadow volumes."""
+    P = np.asarray(path, float)
+    n = len(P)
+    N = np.broadcast_to(np.asarray(normal, float), (n, 3)).copy()
+    N /= np.linalg.norm(N, axis=1, keepdims=True)
+    T = (np.roll(P, -1, 0) - np.roll(P, 1, 0)) if closed else np.gradient(P, axis=0)
+    A = np.cross(N, T)
+    A /= np.maximum(np.linalg.norm(A, axis=1, keepdims=True), 1e-12)
+    c = P + N * lift
+    ring = np.stack([c - 0.5 * width * A, c + 0.5 * width * A, c + 0.5 * width * A + thick * N,
+                     c - 0.5 * width * A + thick * N], 1)                                   # (n, 4, 3) a section a point
+    if closed:
+        m = geo.skin(np.concatenate([ring, ring[:1]]), caps=(False, False), closed=True, mat=MAT[role]).weld()
+    else:
+        m = geo.skin(ring, caps=(True, True), closed=True, mat=MAT[role])
+    return m if m.volume() > 0 else m.flip()
+
+
+SNIP = (0.12, 0.002, 0.02)              # the theatre's scissors, a little coarser along a row many metres long
+SPACING = 0.12                          # the faces' fill
+FOAM_T = 0.0015                         # the foam paper's thickness
+
+
+def _flat(y):
+    return lambda x, z: np.full(np.shape(x), float(y))
+
+
+def row(r, seed):
+    """One row in its own frame (its middle at x = 0, its card's middle at y = 0): the card and its foam strip."""
+    h = 0.5 * CARD
+    card = geo.slab(cut(r["outline"], seed, SNIP), _flat(-h), _flat(h), r=0.35 * CARD, n=2, wall=1,
+                    spacing=SPACING, mat=MI[r["role"]], mat_wall=MI["edge"], mat_back=MI[r["role"]])
+    top = r["foam"]
+    n = len(top) // 2
+    crest = top[:n] if top[0, 0] < top[n - 1, 0] else top[n:][::-1]
+    crest = crest[np.argsort(crest[:, 0])]
+    path = np.column_stack([crest[:, 0], np.full(len(crest), -h), crest[:, 1] - 0.5 * FOAM[0]])
+    foam = band(path, (0.0, -1.0, 0.0), FOAM[0], FOAM_T, "pencil", lift=FOAM[1] - FOAM_T)
+    foam.Qm[:] = MI["crest"]
+    foam.Tm[:] = MI["crest"]
+    return geo.merge([card, foam])
+
+
+def sheet(w, h, mat, up=False):
+    """A plain sheet w x h about the origin: in the x-z plane facing -Y, or (`up`) in the x-y plane facing +Z."""
+    a, b = 0.5 * w, 0.5 * h
+    if up:
+        V = np.array([[-a, -b, 0.0], [a, -b, 0.0], [a, b, 0.0], [-a, b, 0.0]])
+    else:
+        V = np.array([[-a, 0.0, -b], [a, 0.0, -b], [a, 0.0, b], [-a, 0.0, b]])
+    m = geo.Mesh(V=V, Q=np.array([[0, 1, 2, 3]]), mat=mat)
+    n = m.face_vectors()[0][0]
+    want = np.array([0.0, 0.0, 1.0]) if up else np.array([0.0, -1.0, 0.0])
+    return m if float(n @ want) > 0 else m.flip()
+
+
+FLAT = "flat card: a paper sea (rows of card waves, a floor and a back cloth)"
+
+
+def paper_sea(name, root, slots=None):
+    slots = dict(slots or {})
+    O = options(slots)
+    roles = kit.roles(slots, paper_sea_ROLES, "paper_sea")
+    col = {k: kit.rgb(v, slots, f"paper_sea: {k}") for k, v in roles.items()}
+    clock = kit.clock
+    f0, fps = clock.frame0, clock.fps
+    if O["step"] > fps:
+        raise ValueError(f"paper_sea: step = {O['step']:g} poses a second is more than the scene's {fps:g} frames")
+    mats = {}
+    for key in paper_sea_MATS:
+        c = col[key]
+        if key in ("cloth", "floor"):
+            mats[key] = kit.materials.paper_sea.plain(f"{name}_{key}", c)
+        else:
+            mats[key] = kit.materials.parent_cutout_mats.paper(f"{name}_{key}", c, tuple(min(1.0, 1.1 * v + 0.03) for v in c))
+
+    def mat_of(i):
+        return mats[paper_sea_MATS[i]]
+
+    R = rows(O)
+    ob = objects(name, O)
+    objs = {}
+    for k, r in enumerate(R):
+        o = kit.mesh_object(ob[r["name"]], row(r, kit.seed_of("paper_sea", O["seed"], k)), root, mat_of,
+                           loc=(0.0, r["y"], 0.0))
+        kit.exempt(o, FLAT)
+        objs[r["name"]] = o
+    fw, fd = O["floor"]["size"]
+    floor = kit.mesh_object(ob["floor"], sheet(fw, fd, MI["floor"], up=True), root, mat_of)
+    kit.exempt(floor, FLAT)
+    cw, ch = O["cloth"]["size"]
+    cloth = kit.mesh_object(ob["cloth"], sheet(cw, ch, MI["cloth"]), root, mat_of,
+                           loc=(0.0, O["cloth"]["y"], O["cloth"]["z"] + 0.5 * ch))
+    kit.exempt(cloth, FLAT)
+    if moving(O):
+        keys, times, interp = kit.key_times(clock.start, clock.end, f0, fps, O["step"], O["step_from"])
+        m = motion(O, R, np.asarray(times))
+        for r in R:
+            x, z = m[r["name"]]
+            kit.set_fcurve(objs[r["name"]], "location", 0, keys, x, interp=interp)
+            if O["level"]:
+                kit.set_fcurve(objs[r["name"]], "location", 2, keys, z, interp=interp)
+        if O["water"]:
+            kit.set_fcurve(floor, "location", 2, keys, m["floor"], interp=interp)
+    return card(name, O, roles, R)
+
+
+kit.card(paper_sea(kit.name, kit.root, slots))

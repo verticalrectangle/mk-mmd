@@ -19,10 +19,17 @@ use crate::scene::{self, Constraint, Generic, Scene};
 use crate::values::quote;
 
 /// A scalar input: an animated slot, or the value the scene stores.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug)]
 pub(super) struct Src {
     slot: u32,
     value: f64,
+}
+
+/// The same on every frame: an animated one's stored value is not read.
+impl PartialEq for Src {
+    fn eq(&self, o: &Src) -> bool {
+        self.slot == o.slot && (self.slot != Src::STORED || self.value.to_bits() == o.value.to_bits())
+    }
 }
 
 impl Src {
@@ -48,14 +55,14 @@ impl Src {
 pub(super) type Inf = Src;
 
 /// What a constraint reads: an object's world matrix, or a pose bone's matrix moved by `head_tail`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Target {
     Object(usize),
     /// `arm` indexes `Evaluator::arms` (`Layout::armatures`).
     Bone { arm: usize, bone: usize, head_tail: f64 },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum ConKind {
     CopyTransforms(CopyTransforms),
     CopyRotation(CopyRotation, EulerOrder),
@@ -76,7 +83,7 @@ pub(super) enum ConKind {
 
 /// A Follow Path constraint: its settings, its animated ones, and its curve's path (built once: its points are not
 /// animated) and time.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct FollowCurve {
     pub con: follow_path::FollowPath,
     pub offset_factor: Src,
@@ -95,7 +102,7 @@ impl ConKind {
 }
 
 /// A constraint of a stack, ready to run.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Con {
     pub kind: ConKind,
     pub influence: Inf,
@@ -104,14 +111,14 @@ pub(super) struct Con {
     pub target: Option<Target>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum ObjParent {
     Object(usize),
     /// The armature object, its index in `arms`, the bone.
     Bone { object: usize, arm: usize, bone: usize },
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct ObjectNode {
     /// Evaluated (else its saved `matrix_world` holds: not in the scene, or a parent kind not implemented).
     pub live: bool,
@@ -131,14 +138,14 @@ pub(super) struct ObjectNode {
     pub hide: Option<Src>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum RotSrc {
     Quaternion([Src; 4]),
     Euler([Src; 3], EulerOrder),
     AxisAngle([Src; 4]),
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct BoneNode {
     pub parent: Option<usize>,
     pub rest: BoneRest,
@@ -154,7 +161,7 @@ pub(super) struct BoneNode {
 }
 
 /// An IK constraint (the first active one of a bone's stack).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct IkCon {
     pub label: String,
     /// The owner bone.
@@ -173,7 +180,7 @@ pub(super) struct IkCon {
     pub influence: Inf,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Arm {
     /// Index into `Scene::objects`.
     pub object: usize,
@@ -975,12 +982,15 @@ pub(super) fn extend(
         for (a, changed) in arms_of {
             let (a, d) = (*a, cx.datas[*a]);
             let ob = &scene.objects[armatures[a]];
-            // Its bones' slots are the old ones when none of the new slots is its.
-            let reuse = anim.slots()[from_slot..].iter().all(|s| scene.anim[s.owner].owner != object_owner(&ob.name));
+            // The bones with a new slot are built again as well.
+            let owner = object_owner(&ob.name);
+            let grown: std::collections::HashSet<String> =
+                anim.slots()[from_slot..].iter().filter(|s| scene.anim[s.owner].owner == owner).filter_map(|s| bone_of_path(&s.path)).collect();
+            let bones = &ob.pose.as_ref().unwrap().bones;
+            let changed: Vec<bool> = bones.iter().zip(changed).map(|(pb, &c)| c || grown.contains(&pb.name)).collect();
             let was = new[a].clone();
-            new[a] = arm_node(&mut cx, scene, a, armatures[a], d, reuse.then_some((&was, changed.as_slice())))?;
-            let bones = ob.pose.as_ref().unwrap().bones.iter().enumerate();
-            rebuilt_bones.insert(&ob.name, bones.filter(|(b, _)| !reuse || changed[*b]).map(|(_, pb)| pb.name.as_str()).collect());
+            new[a] = arm_node(&mut cx, scene, a, armatures[a], d, Some((&was, changed.as_slice())))?;
+            rebuilt_bones.insert(&ob.name, bones.iter().zip(&changed).filter(|(_, c)| **c).map(|(pb, _)| pb.name.as_str()).collect());
         }
     }
     let n = old.len();

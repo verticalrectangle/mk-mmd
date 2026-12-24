@@ -1,16 +1,16 @@
-//! Clips mkr-post decodes itself, as mkmmd.footage's true read decodes them (Clip.frame(i, true=True)): ffmpeg hands
+//! Clips mkr-post decodes itself, as footage's true read decodes them (Clip.frame(i, true=True)): ffmpeg hands
 //! over each frame's own planes (`-f rawvideo` in the clip's own pixel format, nothing converted) and the GPU turns them
-//! into RGB by the clip's own matrix and range (`Source::luts`; shaders/fx_sky.wgsl `yuv`: mkmmd.footage.yuv_rgb).
+//! into RGB by the clip's own matrix and range (`Source::luts`; shaders/fx_sky.wgsl `yuv`: footage.yuv_rgb).
 //!
 //! Frame i of a clip is the frame on screen i / fps into it by the frames' own timestamps (`Table`: the clip's packets'
-//! timestamps, asked of ffprobe once; mkmmd.footage's true read picks the same), whatever was read before: a run of
+//! timestamps, asked of ffprobe once; footage's true read picks the same), whatever was read before: a run of
 //! ffmpeg that starts at a frame keeps the clip's timestamps (`-copyts`), seeks a few frames before it and drops what
 //! comes before it by its timestamp (`select`), so its first frame is that one and every frame after it the next by
 //! timestamp. (ffmpeg's own cut after a seek is a frame early now and then: counting on from it put a frame of a clip
 //! one frame late for as long as that run read on.)
 //!
 //! A run decodes AHEAD frames past the furthest asked of it on a thread of its own, on the card's decoder
-//! (`-hwaccel vaapi`) where mkmmd.gpufx.sky asks for it (an H.264 clip: the card gives the very planes the software
+//! (`-hwaccel vaapi`) where sky asks for it (an H.264 clip: the card gives the very planes the software
 //! decoder does). Runs are started before they are needed (`want`: mkr-post's jobs read far ahead of the ones on the
 //! GPU name the frames they will ask), read on in order, and a new one started only on a jump back or more than SKIP
 //! frames ahead, as the true read does; RUNS a clip at once (a looping sky: the one at its end and the one at its
@@ -20,12 +20,12 @@ use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::io::Read;
 use std::process::{Child, ChildStdout, Command, Stdio};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 
-/// Frames read on rather than starting ffmpeg again at the frame (mkmmd.footage.SKIP: a start decodes on from the key
+/// Frames read on rather than starting ffmpeg again at the frame (footage.SKIP: a start decodes on from the key
 /// frame before).
 pub const SKIP: u32 = 120;
 /// Frames a run keeps behind the furthest asked of it (the jobs read ahead of the one on the GPU, not always in order,
@@ -41,12 +41,12 @@ const IDLE: u64 = 3000;
 /// Frames before the first one wanted that a run's ffmpeg seeks to (its own cut is a frame off now and then; the
 /// `select` by timestamp makes the cut).
 const MARGIN: f64 = 4.0;
-/// ffmpeg's decoding threads (mkmmd.footage.DECODE_THREADS).
+/// ffmpeg's decoding threads (footage.DECODE_THREADS).
 const THREADS: &str = "4";
 /// What is kept of ffmpeg's last words (its errors, for the message when its frames end early).
 const WORDS: usize = 2000;
 
-/// A clip as the true read takes it (mkmmd.gpufx.sky.source; mkmmd.footage.true_format): its file, the planes' pixel
+/// A clip as the true read takes it (sky.source; footage.true_format): its file, the planes' pixel
 /// format (ffmpeg's name), size (w, h), bits a sample and the chroma's subsampling (x, y), its range (`full`) and
 /// matrix (Kr, Kb), the video's start time (s), the frame rate and frame count OpenCV gives it (the frames' slots and
 /// how many), and the render node of the card that decodes it (None: ffmpeg's software decoder).
@@ -65,6 +65,9 @@ pub struct Source {
     pub count: u32,
     #[serde(default)]
     pub vaapi: Option<String>,
+    /// Its colours worked out as OpenCV's reader does (swscale's whole numbers, up to four levels off), not exactly.
+    #[serde(default)]
+    pub loose: bool,
 }
 
 /// A clip is its file read one way (the runs that serve it).
@@ -85,6 +88,24 @@ impl Hash for Source {
 }
 
 impl Source {
+    /// The whole numbers swscale turns the planes into RGB by (`ff_yuv2rgb_c_init_tables`: the luma's offset and factor, red's
+    /// of V, blue's of U, green's of U and of V), where the source is read loosely and swscale takes its quick way.
+    pub fn quick(&self) -> Option<[i32; 6]> {
+        if !self.loose || self.depth != 8 || self.sub[0] != 2 || self.sub[1] > 2 || self.size[1] % 2 == 1 {
+            return None;
+        }
+        let [rv, bu, gu, gv]: [i64; 4] = match (self.kb * 1e4).round() as i64 {
+            722 => [117489, 138438, 13975, 34925],
+            593 => [110013, 140363, 12277, 42626],
+            870 => [117579, 136230, 16907, 35559],
+            1100 => [104448, 132798, 24759, 53109],
+            _ => [104597, 132201, 25675, 53279],
+        };
+        let (y, at, k) = if self.full { (1 << 16, 0, 224) } else { ((255 << 16) / 219, 16 << 16, 255) };
+        let k = |c: i64| c * k / 255;
+        Some([at * 8, y << 13, k(rv) << 13, k(bu) << 13, -k(gu) << 13, -k(gv) << 13].map(|v: i64| ((v + (1 << 15)) >> 16).clamp(-32768, 32767) as i32))
+    }
+
     /// The chroma planes' size (w, h): the frame's over the subsampling, rounded up.
     pub fn chroma(&self) -> (u32, u32) {
         (self.size[0].div_ceil(self.sub[0].max(1)), self.size[1].div_ceil(self.sub[1].max(1)))
@@ -101,7 +122,7 @@ impl Source {
         self.sample_bytes() * (self.size[0] as usize * self.size[1] as usize + 2 * cw as usize * ch as usize)
     }
 
-    /// mkmmd.footage.true_format's `luts`, one after the other, 1 << depth codes each: y, r_v, g_u, g_v, b_u, each
+    /// footage.true_format's `luts`, one after the other, 1 << depth codes each: y, r_v, g_u, g_v, b_u, each
     /// code's share of R, G and B (0..255) worked out in float64 as numpy does and rounded to float32 (R = y[Y] +
     /// r_v[Cr], G = y[Y] + (g_u[Cb] + g_v[Cr]), B = y[Y] + b_u[Cb]).
     pub fn luts(&self) -> Vec<f32> {
@@ -124,7 +145,7 @@ impl Source {
 }
 
 /// A clip's frames' timestamps (s from the video's start), in the order they are shown: its packets', as ffprobe
-/// reads them without decoding (mkmmd.footage.Clip._true_table).
+/// reads them without decoding (footage.Clip._true_table).
 pub struct Table {
     pts: Vec<f64>,
 }
@@ -175,6 +196,9 @@ impl Table {
     }
 }
 
+/// A frame's planes; None: the run has let go of it, or never comes to it.
+type Got = Option<Arc<Vec<u8>>>;
+
 /// What a run has read and where it stands.
 struct State {
     /// The frame its pipe gives next.
@@ -183,10 +207,29 @@ struct State {
     frames: VecDeque<(u32, Arc<Vec<u8>>)>,
     /// The furthest frame asked of it (where it starts, before it is asked any).
     asked: u32,
+    /// The frames readers stand waiting for, one entry a reader: none of them is let go of, however far ahead others ask.
+    waited: Vec<u32>,
     /// Why its frames ended early (ffmpeg's last words), once they have.
     ended: Option<String>,
     /// Let go of: its thread stops, ffmpeg is ended.
     stop: bool,
+}
+
+impl State {
+    fn at(j: u32) -> State {
+        State { next: j, frames: VecDeque::new(), asked: j, waited: Vec::new(), ended: None, stop: false }
+    }
+
+    /// The next frame read, kept; those no reader needs any more are let go of (their bytes into `spare` where no job
+    /// holds them): more than KEPT behind the furthest asked and before every frame waited for.
+    fn take(&mut self, buf: Vec<u8>, spare: &mut Vec<Vec<u8>>) {
+        self.frames.push_back((self.next, Arc::new(buf)));
+        self.next += 1;
+        let from = self.waited.iter().copied().fold(self.asked.saturating_sub(KEPT), u32::min);
+        while self.frames.front().is_some_and(|(k, _)| *k < from) {
+            spare.extend(self.frames.pop_front().and_then(|(_, f)| Arc::try_unwrap(f).ok()));
+        }
+    }
 }
 
 /// One ffmpeg decoding a clip on from frame `first`, drained by a thread of its own into `state`.
@@ -243,7 +286,7 @@ impl Run {
         }
         let run = Arc::new(Run {
             first: j,
-            state: Mutex::new(State { next: j, frames: VecDeque::new(), asked: j, ended: None, stop: false }),
+            state: Mutex::new(State::at(j)),
             moved: Condvar::new(),
             child: Mutex::new(Some(child)),
         });
@@ -276,14 +319,7 @@ impl Run {
                 self.moved.notify_all();
                 break;
             }
-            let j = st.next;
-            st.frames.push_back((j, Arc::new(buf)));
-            st.next += 1;
-            while st.frames.front().is_some_and(|(k, _)| k.saturating_add(KEPT) < st.asked) {
-                if let Some(old) = st.frames.pop_front().and_then(|(_, f)| Arc::try_unwrap(f).ok()) {
-                    spare.push(old);
-                }
-            }
+            st.take(buf, &mut spare);
             self.moved.notify_all();
         }
         drop(out);
@@ -313,15 +349,25 @@ impl Run {
     }
 
     /// Frame `j` once read; None when the run let go of it (or never reads it).
-    fn get(&self, j: u32, src: &Source) -> Result<Option<Arc<Vec<u8>>>> {
+    fn get(&self, j: u32, src: &Source) -> Result<Got> {
         let mut st = self.state.lock().unwrap();
         if j > st.asked {
             st.asked = j;
             self.moved.notify_all();
         }
+        st.waited.push(j);
+        let (got, mut st) = self.wait(st, j, src);
+        let mine = st.waited.iter().position(|w| *w == j).expect("noted above");
+        st.waited.swap_remove(mine);
+        got
+    }
+
+    /// Waits for frame `j`, noted as waited for: what [`Run::get`] gives, and the state still held.
+    fn wait<'a>(&self, mut st: MutexGuard<'a, State>, j: u32, src: &Source) -> (Result<Got>, MutexGuard<'a, State>) {
         loop {
             if let Some((_, f)) = st.frames.iter().find(|(k, _)| *k == j) {
-                return Ok(Some(f.clone()));
+                let f = f.clone();
+                return (Ok(Some(f)), st);
             }
             if st.stop || j < st.next || j < self.first {
                 if std::env::var_os("MKR_POST_PROFILE").is_some() {
@@ -329,11 +375,12 @@ impl Run {
                     eprintln!("profile clip let go of frame {j}: run from {} at {} asked {} holding {held:?} stopped {}",
                               self.first, st.next, st.asked, st.stop);
                 }
-                return Ok(None);
+                return (Ok(None), st);
             }
             if let Some(why) = &st.ended {
-                bail!("{}: frame {j} of {} could not be read (ffmpeg's frames end before it: {why})", src.path,
+                let e = anyhow!("{}: frame {j} of {} could not be read (ffmpeg's frames end before it: {why})", src.path,
                       src.count);
+                return (Err(e), st);
             }
             st = self.moved.wait(st).unwrap();
         }
@@ -470,12 +517,12 @@ pub fn want(src: &Source, i: u32) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Source, Table};
+    use super::{KEPT, Source, State, Table};
 
     fn source(depth: u32, full: bool) -> Source {
         Source {
             path: "c.mp4".into(), pix: "yuv420p".into(), size: [5, 3], depth, sub: [2, 2], full, kr: 0.2126, kb: 0.0722,
-            start: 0.0, fps: 30.0, count: 10, vaapi: None,
+            start: 0.0, fps: 30.0, count: 10, vaapi: None, loose: false,
         }
     }
 
@@ -502,5 +549,24 @@ mod tests {
         assert_eq!(got, vec![0, 1, 2, 3, 3, 4, 5, 5]);    // the skipped slot holds the frame before; past the end, the last
         assert_eq!(t.cut(0), None);
         assert!((t.cut(4).unwrap() - 4.0 / 30.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_frame_waited_for_is_kept_until_it_is_read() {
+        let mut st = State::at(0);
+        let mut spare = Vec::new();
+        // two readers on 5 and 9 while a third asks far ahead
+        (st.asked, st.waited) = (40, vec![9, 5, 40]);
+        for _ in 0..20 {
+            st.take(vec![0], &mut spare);
+        }
+        let held = |st: &State| st.frames.iter().map(|f| f.0).collect::<Vec<_>>();
+        assert_eq!(held(&st), (5..20).collect::<Vec<_>>());
+        // both have read: what lies behind goes with the next frame
+        st.waited = vec![40];
+        for _ in 20..=40 {
+            st.take(vec![0], &mut spare);
+        }
+        assert_eq!(held(&st), (40 - KEPT..=40).collect::<Vec<_>>());
     }
 }

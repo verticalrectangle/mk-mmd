@@ -1,0 +1,369 @@
+"""    [[prop]]
+    name = "disk"
+    card = "library:floppy_disk"
+    slots = { shutter = [[20.3, 20.6]], step = 12, step_from = 18.25 }
+
+    [[prop]]
+    name = "diskbox"
+    card = "library:disk_box"
+    slots = { lid = [[15.0, 0.0], [15.08, 1.0]], rise = [[15.5, 0.0], [15.6, 0.05]], gone = 15.7, step = 12 }
+
+The disk: origin its middle, flat, label up (+Z), the shutter's edge toward +Y. The box: origin the middle of its
+underside, front toward -Y. Options and anchors: docs/design.md, the library table."""
+import math
+
+import numpy as np
+
+SIZE = (0.090, 0.094, 0.0033)                   # width (x), length (y, the shutter's edge at +y), thickness
+R_CORNER = 0.003
+CHAMFER = 0.005                                 # the cut corner at (+x, +y)
+SHUTTER = (0.004, 0.050, 0.033)                 # its middle x, its width, its length in from the leading edge
+SHUTTER_OPEN = 0.0165                           # how far it slides (toward -x) to open
+WINDOW = (0.0095, 0.022)                        # its window's width and length (the slot the head reads through)
+WINDOW_Y = SIZE[1] / 2 - 0.0105                 # the window's middle, y
+MEDIA_X = SHUTTER[0] - SHUTTER_OPEN             # the media's opening under it, x: the window lies over it when open
+LABEL = (0.0, -0.0205, 0.068, 0.049)            # the label's middle x, y, width, length on the top face
+HUB = (0.0, -0.002, 0.0125)                     # the metal hub underneath: x, y, radius
+CORNER_HOLES = ((-0.0385, -0.0405), (0.0385, -0.0405))   # write-protect and density windows (x, y), 4 mm squares
+PEN = 0.0009                                    # the doodle's pen width
+
+
+def floppy_disk_doodle():
+    """The doodle's strokes: [(points (n, 2) in the label's plane, metres from the label's middle, closed)]: a round
+    head, two curling horns, eyes (one cocked brow), a wide grin with teeth, two stubby arms waving."""
+    cx, cy = -0.012, -0.002                    # the monster sits left of the label's middle
+    out = []
+    a = np.linspace(0.0, 2.0 * math.pi, 40, endpoint=False)
+    r = 0.0105 * (1.0 + 0.04 * np.sin(3.0 * a + 0.7))                     # a hand-drawn head, a little lumpy
+    out.append((np.stack([cx + 1.08 * r * np.cos(a), cy + 0.92 * r * np.sin(a)], 1), True))
+    for s in (-1.0, 1.0):                                                   # horns: out, up, the tips curling in
+        t = np.linspace(0.0, 1.0, 9)
+        hx = cx + s * (0.0055 + 0.0055 * t - 0.002 * t ** 3)
+        hy = cy + 0.0085 + 0.0085 * np.sin(0.5 * math.pi * t)
+        out.append((np.stack([hx, hy], 1), False))
+        out.append((np.array([[hx[-1], hy[-1]], [cx + s * 0.0040, cy + 0.0093]]), False))   # its inner edge back
+    for s in (-1.0, 1.0):                                                   # eyes: small closed loops
+        e = np.linspace(0.0, 2.0 * math.pi, 10, endpoint=False)
+        out.append((np.stack([cx + s * 0.0038 + 0.0011 * np.cos(e), cy + 0.0022 + 0.0014 * np.sin(e)], 1), True))
+    out.append((np.array([[cx - 0.0062, cy + 0.0052], [cx - 0.0022, cy + 0.0044]]), False))    # a cocked brow
+    g = np.linspace(-1.0, 1.0, 15)                                                            # the grin
+    out.append((np.stack([cx + 0.0068 * g, cy - 0.0030 - 0.0042 * (1.0 - g ** 2) + 0.0010 * g], 1), False))
+    out.append((np.array([[cx - 0.0068, cy - 0.0040], [cx + 0.0068, cy - 0.0020]]), False))    # its top lip
+    for u in (-0.4, 0.0, 0.4):                                                                # three teeth
+        x = cx + 0.0068 * u
+        y0 = cy - 0.0030 + 0.0010 * u
+        out.append((np.array([[x, y0], [x + 0.0004, y0 - 0.0022]]), False))
+    for s in (-1.0, 1.0):                                                   # stubby arms, waving
+        out.append((np.array([[cx + s * 0.0108, cy - 0.0030], [cx + s * 0.0150, cy + 0.0010],
+                              [cx + s * 0.0162, cy + 0.0045]]), False))
+    return out
+
+
+ROLES = {"body": "iris", "label": "surface", "metal": "muted:overlay:0.35", "ink": "text", "hub": "overlay:text:0.35",
+         "media": "text:gold:0.3"}
+MATS = tuple(ROLES)
+floppy_disk_MI = {k: i for i, k in enumerate(MATS)}
+# ------------------------------------------------------------------------------------------- the box of disks
+BOX = (0.33, 0.20, 0.118)                       # a shoebox: length (x), width (y), height
+BOX_WALL = 0.003
+LID = (0.338, 0.208, 0.036)                     # the lid over it: length, width, its skirt's depth
+LID_UP = (0.0, 0.07, 0.16, -32.0)               # the lid lifted (lid = 1): moved x, y (back), z, tipped about x (deg)
+COLUMNS = (-0.105, 0.0, 0.105)                  # the disks stand in three columns across the box (x), each a row
+ROW_SPAN = 0.16                                 # front to back (y), labels toward the front (-y), the shutter's edge on
+ROW_LEAN = 10.0                                 # the floor, each leaning back this many degrees, as a row does
+BOX_DEFAULTS = {"count": 24, "pick": 9, "lid": [], "rise": [], "gone": False, "step": 12.0, "step_from": 0.0}
+BOX_ROLES = {"box": "gold:base:0.62", "cover": "gold:base:0.55", "inside": "gold:text:0.25",
+             "disks": ["pine:base:0.25", "muted", "foam:base:0.2", "rose:base:0.2", "subtle", "gold:base:0.3"],
+             "label": "surface", "metal": "muted:overlay:0.35", "ink": "text", "hub": "overlay:text:0.35",
+             "media": "text:gold:0.3", "body": "iris"}
+BOX_MATS = ("box", "cover", "inside", "label", "metal", "ink", "hub", "media", "body") + \
+    tuple(f"disks{i}" for i in range(len(BOX_ROLES["disks"])))
+BOX_MI = {k: i for i, k in enumerate(BOX_MATS)}
+
+
+def snap(O, t):
+    if O["step"] <= 0.0:
+        return float(t)
+    return O["step_from"] + math.floor((float(t) - O["step_from"]) * O["step"] + 2e-3) / O["step"]
+
+
+def outline(n_corner=6):
+    """The shell's outline (CCW, (n, 2)): a rounded rectangle with the (+x, +y) corner cut."""
+    w, h = SIZE[0] / 2, SIZE[1] / 2
+    r, c = R_CORNER, CHAMFER
+    pts = []
+
+    def arc(cx, cy, a0, a1):
+        for a in np.linspace(a0, a1, n_corner):
+            pts.append((cx + r * math.cos(a), cy + r * math.sin(a)))
+    arc(-w + r, -h + r, math.pi, 1.5 * math.pi)
+    arc(w - r, -h + r, 1.5 * math.pi, 2.0 * math.pi)
+    pts += [(w, h - c), (w - c, h)]
+    arc(-w + r, h - r, 0.5 * math.pi, math.pi)
+    return np.array(pts)
+
+
+# ------------------------------------------------------------------------------------------------- the box of disks
+def _box_num(v, what, lo=-math.inf, hi=math.inf):
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not lo <= v <= hi:
+        raise ValueError(f"disk_box: {what} = {v!r}: a number from {lo:g} to {hi:g}")
+    return float(v)
+
+
+def _keys(v, what, lo, hi):
+    if not isinstance(v, (list, tuple)) or any(not isinstance(k, (list, tuple)) or len(k) != 2 for k in v):
+        raise ValueError(f"disk_box: {what} = {v!r}: [[t, value], ...] clip seconds rising")
+    out = [(_box_num(t, what), _box_num(x, what, lo, hi)) for t, x in v]
+    if any(b[0] <= a[0] for a, b in zip(out, out[1:])):
+        raise ValueError(f"disk_box: {what} = {v!r}: the seconds rising")
+    return out
+
+
+def box_options(slots):
+    s = dict(slots or {})
+    known = set(BOX_DEFAULTS) | set(BOX_ROLES)
+    bad = sorted(set(s) - known - set(kit.PALETTES["rose-pine-dawn"]))
+    if bad:
+        raise ValueError(f"disk_box: unknown {bad}; known {sorted(known)}")
+    g = lambda k: s.get(k, BOX_DEFAULTS[k])
+    n = int(_box_num(g("count"), "count", 1, 36))
+    if float(g("count")) != n:
+        raise ValueError(f"disk_box: count = {g('count')!r}: a whole number 1 .. 36")
+    pick = g("pick")
+    if pick is not False:
+        pick = int(_box_num(pick, "pick", 0, n - 1))
+        if float(g("pick")) != pick:
+            raise ValueError(f"disk_box: pick = {g('pick')!r}: a whole number 0 .. {n - 1} or false")
+    gone = g("gone")
+    if gone is not False:
+        gone = _box_num(gone, "gone")
+    disks = s.get("disks", BOX_ROLES["disks"])
+    if not isinstance(disks, (list, tuple)) or not disks:
+        raise ValueError(f"disk_box: disks = {disks!r}: a list of colours")
+    return {"count": n, "pick": pick, "lid": _keys(g("lid"), "lid", 0.0, 1.0),
+            "rise": _keys(g("rise"), "rise", 0.0, 0.3), "gone": gone,
+            "step": _box_num(g("step"), "step", 0.0, 240.0), "step_from": _box_num(g("step_from"), "step_from")}
+
+
+def _held(O, keys, times):
+    """`keys` [[t, v], ...] read at each time's step start (linear between keys, held before the first and after the
+    last): the value ON the step that holds a key's second is that key's."""
+    t = np.asarray(times, float)
+    if not keys:
+        return np.zeros(len(t))
+    ts = np.array([snap(O, k[0]) for k in keys])
+    vs = np.array([k[1] for k in keys])
+    return np.interp(t, ts, vs)
+
+
+def lid_up(O, times):
+    return _held(O, O["lid"], times)
+
+
+def risen(O, times):
+    return _held(O, O["rise"], times)
+
+
+def taken(O, times):
+    t = np.asarray(times, float)
+    if O["gone"] is False:
+        return np.zeros(len(t))
+    return (t >= snap(O, O["gone"]) - 1e-6).astype(float)
+
+
+STAND = np.array([[-1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, -1.0, 0.0]])   # a disk standing: label -y, lead down
+
+
+def disk_at(i, count):
+    """(R, t): disk i's frame (floppy_disk's: label +z, lead +y) standing in the box: column i // per (per = the count
+    over the three columns, rounded up) from -x, row i % per from the front; its label toward the front (-y), its
+    leading edge on the floor, leaning back (its top toward +y) by ROW_LEAN."""
+    per = -(-count // len(COLUMNS))
+    c, r = divmod(i, per)
+    a = math.radians(ROW_LEAN)
+    Rx = np.array([[1.0, 0.0, 0.0], [0.0, math.cos(a), math.sin(a)], [0.0, -math.sin(a), math.cos(a)]])
+    R = Rx @ STAND
+    h = SIZE[1] / 2
+    pitch = ROW_SPAN / max(per, 1)
+    y = -ROW_SPAN / 2 + 0.006 + (r + 0.5) * pitch
+    return R, np.array([COLUMNS[c], y + h * math.sin(a), BOX_WALL + h * math.cos(a) + 0.0003])
+
+
+def box_anchors(O):
+    out = {"lid": ([0.0, 0.0, BOX[2] + 0.002], [0.0, 0.0, 1.0]),
+           "side_l": ([-BOX[0] / 2 - 0.004, 0.0, BOX[2] * 0.55], [-1.0, 0.0, 0.0]),
+           "side_r": ([BOX[0] / 2 + 0.004, 0.0, BOX[2] * 0.55], [1.0, 0.0, 0.0]),
+           "front": ([0.0, -BOX[1] / 2 - 0.004, BOX[2] * 0.55], [0.0, -1.0, 0.0])}
+    if O["pick"] is not False:
+        R, t = disk_at(O["pick"], O["count"])
+        out["pick"] = (R @ np.array([0.0, -SIZE[1] / 2, 0.0]) + t, R @ np.array([0.0, -1.0, 0.0]))
+        out["pick_label"] = (R @ np.array([LABEL[0], LABEL[1], SIZE[2] / 2]) + t, R @ np.array([0.0, 0.0, 1.0]))
+    return {k: ([round(float(x), 5) for x in p], [round(float(x), 5) for x in d]) for k, (p, d) in out.items()}
+
+
+def box_objects(name):
+    return {"box": f"{name}_box", "lid": f"{name}_lid", "disks": f"{name}_disks", "pick": f"{name}_pick"}
+
+
+def box_card(name, O, roles):
+    lo, hi = [-LID[0] / 2, -LID[1] / 2, 0.0], [LID[0] / 2, LID[1] / 2, BOX[2] + 0.002]
+    A = box_anchors(O)
+    return {"size": [round(b - a, 5) for a, b in zip(lo, hi)], "origin": "keep", "front": "-Y", "blocks": False,
+            "bounds": {"min": lo, "max": hi}, "layers": [], "colliders": [],
+            "slots": {k: v for k, v in roles.items() if k != "disks"},
+            "use": {"anchor": [{"name": k, "point": p, "dir": d} for k, (p, d) in A.items()],
+                    "look": [{"name": k, "point": A[k][0]} for k in ("lid", "pick") if k in A],
+                    "rest": [{"name": "top", "type": "plane", "center": [0.0, 0.0, BOX[2] + 0.002],
+                              "size": [LID[0], LID[1]]}]},
+            "diskbox": {"objects": box_objects(name), "pick": O["pick"], "gone": O["gone"]}}
+
+
+def _plate(outline, thick, z, mat, r=0.0001):
+    """A thin plate of `outline` from z to z + thick (its rim rolled by r)."""
+    return geo.rounded_panel(outline, thick, r_edge=r, r_back=min(r, 0.5 * thick), n=1, mat=mat).moved((0.0, 0.0, z))
+
+
+def _flip(m):
+    """The mesh turned over onto the disk's underside (about Y: x and z change sign)."""
+    return m.rot(ry=180.0)
+
+
+def body(mi):
+    """The shell (its cut corner, rolled rims), the media under the shutter's window, the hub underneath, the two
+    corner windows on both faces."""
+    w, L, th = SIZE
+    out = [geo.rounded_panel(outline(), th, r_edge=0.0006, r_back=0.0006, n=2, mat=mi["body"]).moved((0, 0, -th / 2))]
+    win = geo.rrect(WINDOW[0], WINDOW[1], 0.0015, 3)
+    for side in (1.0, -1.0):
+        m = _plate(win + [MEDIA_X * side, WINDOW_Y], 0.00006, th / 2 - 0.00002, mi["media"])
+        out.append(m if side > 0 else _flip(m))
+        for x, y in CORNER_HOLES:
+            m = _plate(geo.rrect(0.004, 0.004, 0.0006, 2) + [x * side, y], 0.00006, th / 2 - 0.00002, mi["hub"])
+            out.append(m if side > 0 else _flip(m))
+    hx, hy, hr = HUB
+    hub = geo.rounded_panel(geo.ellipse(hr, hr, 32), 0.0004, r_edge=0.0002, n=2, mat=mi["hub"])
+    out.append(_flip(hub.moved((-hx, hy, th / 2 - 0.0001))))
+    return geo.merge(out)
+
+
+def shutter(mi):
+    """The metal shutter at rest (shut): two plates over the faces with the head's window through each, joined over
+    the leading edge. It slides toward -x by F.SHUTTER_OPEN to open."""
+    w, L, th = SIZE
+    sx, sw, sl = SHUTTER
+    outer = geo.rrect(sw, sl, 0.001, 3) + [sx, L / 2 - sl / 2]
+    inner = geo.rrect(WINDOW[0], WINDOW[1], 0.0015, 3) + [sx, WINDOW_Y]
+    plate = geo.rounded_frame(outer, inner, 0.0003, r_out=0.0001, r_in=0.0001, n=1, mat=mi["metal"])
+    edge = geo.rounded_box((sw, 0.0004, th + 0.0006), (sx, L / 2 + 0.0002, 0.0), r=0.00015, mat=mi["metal"])
+    top = plate.moved((0.0, 0.0, th / 2))
+    bottom = plate.rot(ry=180.0).moved((2.0 * sx, 0.0, -th / 2))
+    return geo.merge([top, bottom, edge])
+
+
+def label(mi, doodle=True):
+    """The label on the top face's trailing half, and the doodle drawn on it in pen."""
+    w, L, th = SIZE
+    lx, ly, lw, ll = LABEL
+    out = [_plate(geo.rrect(lw, ll, 0.002, 3) + [lx, ly], 0.00012, th / 2 - 0.00002, mi["label"], r=0.00005)]
+    if doodle:
+        z = th / 2 + 0.0001 + 0.00002
+        for pts, closed in floppy_disk_doodle():
+            P = np.column_stack([pts[:, 0] + lx, pts[:, 1] + ly, np.full(len(pts), z)])
+            out.append(geo.ribbon(P, PEN, (0.0, 0.0, 1.0), thick=0.00004, mat=mi["ink"], closed=closed))
+    return geo.merge(out)
+
+
+def whole(mi, doodle=True, open_by=0.0):
+    """The disk in one mesh (the row in the box, the drive's), its shutter slid `open_by` (0 .. 1)."""
+    return geo.merge([body(mi), shutter(mi).moved((-SHUTTER_OPEN * open_by, 0.0, 0.0)), label(mi, doodle)])
+
+
+def bowed(P, top=0.0, side=0.0):
+    """A closed outline (x, z) whose top edge is crowned up by `top` at its middle and whose sides bow out by `side`
+    (sheet metal and moulded plastic are never dead flat), its corners where they were."""
+    P = np.array(P, float)
+    lo, hi = P.min(0), P.max(0)
+    c, half = 0.5 * (lo + hi), 0.5 * (hi - lo)
+    u, v = (P[:, 0] - c[0]) / half[0], (P[:, 1] - c[1]) / half[1]
+    P[:, 1] += top * np.clip(v, 0.0, 1.0) * (1.0 - u * u)
+    P[:, 0] += side * u * (1.0 - v * v)
+    return P
+
+
+def materials(name, roles, slots, what):
+    out = []
+    for k in roles:
+        col = kit.rgb(roles[k], slots, f"{what}: {k}")
+        out.append(kit.materials.parent_cutout_mats.paper(f"{name}_{k}", col, tuple(min(1.0, 1.1 * v + 0.03) for v in col)))
+    return out
+
+
+def _clock(O):
+    clock = kit.clock
+    f0, fps = clock.frame0, clock.fps
+    keys, times, interp = kit.key_times(clock.start, clock.end, f0, fps, O["step"], O["step_from"])
+    return keys, np.asarray(times), interp
+
+
+def disk_box(name, root, slots=None):
+    slots = dict(slots or {})
+    O = box_options(slots)
+    plain = {k: v for k, v in BOX_ROLES.items() if k != "disks"}
+    roles = kit.roles(slots, plain, "disk_box")
+    row = list(slots.get("disks", BOX_ROLES["disks"]))
+    allr = dict(roles)
+    for i in range(len(BOX_ROLES["disks"])):
+        allr[f"disks{i}"] = row[i % len(row)]
+    mats = materials(name, {k: allr[k] for k in BOX_MATS}, slots, "disk_box")
+    MI = BOX_MI
+
+    def obj(nm, mesh, loc=(0.0, 0.0, 0.0)):
+        o = kit.mesh_object(f"{name}_{nm}", mesh, root, lambda i: mats[i], loc=tuple(float(v) for v in loc))
+        o.rotation_mode = "XYZ"
+        return o
+
+    L, W, H = BOX
+    bow = lambda P, b: bowed(bowed(P[:, ::-1], 0.0, b)[:, ::-1], 0.0, b)   # card bows out on all four sides
+    wall = geo.rounded_frame(bow(geo.rrect(L, W, 0.004, 3), 0.003), bow(geo.rrect(L - 2 * BOX_WALL, W - 2 * BOX_WALL,
+                                                                          0.002, 3), 0.003), H,
+                           r_out=0.0015, r_in=0.001, n=2, floor=H - BOX_WALL, mat=MI["box"])
+    floor = geo.rounded_panel(geo.rrect(L - 2 * BOX_WALL - 0.001, W - 2 * BOX_WALL - 0.001, 0.002, 3), 0.0006,
+                            r_edge=0.0002, n=1, mat=MI["inside"]).moved((0.0, 0.0, BOX_WALL))
+    obj("box", geo.merge([wall, floor]))
+    ll, lw, lh = LID
+    lid = geo.rounded_frame(bow(geo.rrect(ll, lw, 0.005, 3), 0.003), bow(geo.rrect(ll - 0.004, lw - 0.004, 0.003, 3), 0.003),
+                          lh, r_out=0.002, r_in=0.001, n=2, floor=lh - 0.002, mat=MI["cover"]).rot(rx=180.0)  # a tray over
+    top = H + 0.002
+    o = obj("lid", lid.moved((0.0, 0.0, lh)), loc=(0.0, 0.0, top - lh))
+    keys, times, interp = _clock(O)
+    if O["lid"]:
+        v = lid_up(O, times)
+        dx, dy, dz, tip = LID_UP
+        for i, dv in enumerate((dx, dy, dz)):
+            if dv:
+                kit.set_fcurve(o, "location", i, keys, [0.0, 0.0, top - lh][i] + dv * v, interp=interp)
+        kit.set_fcurve(o, "rotation_euler", 0, keys, np.radians(tip) * v, interp=interp)
+    mi_row = {"label": MI["label"], "metal": MI["metal"], "ink": MI["ink"], "hub": MI["hub"],
+              "media": MI["media"]}
+    disks = []
+    for i in range(O["count"]):
+        if i == O["pick"]:
+            continue
+        mi = dict(mi_row, body=MI[f"disks{i % len(BOX_ROLES['disks'])}"])
+        R, t = disk_at(i, O["count"])
+        disks.append(whole(mi, doodle=False).apply(R, t))
+    if disks:
+        obj("disks", geo.merge(disks))
+    if O["pick"] is not False:                       # the named disk: materials of its own (`<name>_pick_<role>`), so
+        R, t = disk_at(O["pick"], O["count"])       # a look or a plate can take it alone
+        own = materials(f"{name}_pick", {k: allr[k] for k in MATS}, slots, "disk_box")
+        o = kit.mesh_object(f"{name}_pick", whole(floppy_disk_MI, doodle=True).apply(R, np.zeros(3)), root,
+                           lambda i: own[i], loc=tuple(float(v) for v in t))
+        if O["rise"]:
+            kit.set_fcurve(o, "location", 2, keys, t[2] + risen(O, times), interp=interp)
+        if O["gone"] is not False:
+            kit.set_fcurve(o, "hide_render", 0, keys, taken(O, times), interp="CONSTANT")
+    return box_card(name, O, roles)
+
+
+kit.card(disk_box(kit.name, kit.root, slots))

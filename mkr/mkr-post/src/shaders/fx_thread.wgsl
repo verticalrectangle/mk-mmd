@@ -1,4 +1,4 @@
-// thread (fx/thread.rs; mkmmd.thread.coverage, _lay) over its box (P.bw x P.bh at (P.x0, P.y0) of the P.w x P.h
+// thread (fx/thread.rs; thread.coverage, _lay) over its box (P.bw x P.bh at (P.x0, P.y0) of the P.w x P.h
 // picture), from its polyline's mask at twice the size as fx_lines.wgsl drew it (a byte a u32):
 //   shrink: cv2.resize(big / 255, INTER_AREA) by 2 as OpenCV 5 adds it up: ((r00 + r01) + (r10 + r11)) / 4 over the
 //           columns its SIMD loop takes (four at a time), (((r00 + r01) + r10) + r11) / 4 past them; clipped to 0..1;

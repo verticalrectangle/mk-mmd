@@ -33,7 +33,7 @@ fn a_clip_frame_is_the_one_its_timestamp_puts_there_from_any_start() {
     assert!(ff.wait().unwrap().success());
     let src = Source {
         path: path.to_string_lossy().into(), pix: "yuv420p".into(), size: [w, h], depth: 8, sub: [2, 2], full: false,
-        kr: 0.2126, kb: 0.0722, start: 0.0, fps: 30.0, count: n, vaapi: None,
+        kr: 0.2126, kb: 0.0722, start: 0.0, fps: 30.0, count: n, vaapi: None, loose: false,
     };
     let shown = |i: u32| if i < 40 { i } else { i - 1 };   // slot 40 shows frame 39 still; after it each a frame later
     for i in [60, 41, 44, 40, 39, 3, 88, 42, 0, 75, 76, 41, 89, 1, 2] {

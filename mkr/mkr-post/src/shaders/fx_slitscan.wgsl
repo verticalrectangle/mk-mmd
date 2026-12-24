@@ -1,4 +1,4 @@
-// mkmmd.framefx.slitscan: one band of columns (`across`) or rows of the picture, [i0, i1), replaced in place by the
+// framefx.slitscan: one band of columns (`across`) or rows of the picture, [i0, i1), replaced in place by the
 // same pixels of an older frame of the cut (packed 8-bit, v / 255 as numpy reads it). The dispatch covers the band.
 
 struct Params {

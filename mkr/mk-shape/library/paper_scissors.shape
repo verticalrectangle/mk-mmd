@@ -1,0 +1,756 @@
+"""Drivers on the root's `open` turn the two pieces: nothing runs at render time.
+
+    [[prop]]
+    name = "scissors"
+    card = "library:paper_scissors"
+    attach = "<cast>:wrist.R"                    # in a hand: it steps with her [[stepped]] window
+    slots = { open = 0.0, loop_b = "iris" }
+
+    [[key]]
+    target = "scissors"
+    prop = "open"
+    keys = [[0.0, 0.0], [0.4, 1.0]]
+
+Frame: the origin on the split pin, the blades along +Z (tips at 0.055), the loops along -Z (down to -0.075), the card
+in the X-Z plane (faces toward -Y and +Y). Root property for [[key]]: open (0 shut: the blades over each other, the tips
+together; 1: a V of 60 degrees; clamped to 0 .. 1 by the drivers).
+
+Objects `<name>_blade_a` (the front piece: its blade, its handle and thumb loop, turning +30 x open about +Y through the
+pin) and `<name>_blade_b` (the back piece with the finger loop, -30 x open), `<name>_pin` (the brass split pin, the back
+piece's child), and empties under the root: `<name>_pivot` (on the pin), `<name>_tip` (midway between the blades' tips,
+sliding down the V's middle line as they open), `<name>_cut` (on the V's middle line 18 mm out, where a thread is cut:
+the blades close over it at open 0.27) and `<name>_hold` (midway between the loops' middles). The two pieces are flat
+card (exempt from the form guard); the pin is measured."""
+import math
+
+import numpy as np
+
+# colour roles: (default colour, what it is). Materials are named <set name>_<role>.
+paper_theatre_ROLES = {
+    "sky": ("surface", "the sky sheet"),
+    "pencil": ("text:surface:0.55", "pencil guide lines on the sky and the floor"),
+    "sun": ("gold:surface:0.3", "the sun's face"),
+    "sun_rays": ("gold", "the sun's rays, turning on the split pin"),
+    "ink": ("text", "the sun's eyes and smile"),
+    "cheek": ("rose", "the sun's cheeks"),
+    "cloud": ("#ffffff", "the clouds"),
+    "cloud_shade": ("hl_med", "the clouds' bellies"),
+    "star": ("gold", "stars 1, 3 and 5"),
+    "star2": ("rose", "stars 2 and 4"),
+    "moon": ("gold", "the crescent moon (the rabbit is cut out of it)"),
+    "hill_back": ("foam", "the back row of hills"),
+    "hill_front": ("pine", "the front row of hills"),
+    "grass": ("pine", "the front strip of grass and the flowers' stems"),
+    "grass_back": ("foam", "the strip of grass behind it"),
+    "flower": ("love", "flowers"),
+    "flower2": ("gold", "flowers"),
+    "flower3": ("iris", "flowers"),
+    "flower_eye": ("surface", "the flowers' middles"),
+    "floor": ("overlay", "the stage floor's paper"),
+    "cardboard": ("gold:overlay:0.62", "corrugated card: the floor's edges, the stands, the battens"),
+    "cardboard_dark": ("gold:text:0.55", "inside the corrugated card, between the flutes"),
+    "proscenium": ("rose", "the proscenium and the stage's base"),
+    "trim": ("iris", "the trim round the opening, the base's band, the valance's second row of scallops"),
+    "valance": ("love", "the scalloped valance"),
+    "curtain": ("love", "the curtains"),
+    "gilt": ("gold", "the tassels, tie-backs, finials and the crest's medallion"),
+    "thread": ("text", "the threads"),
+    "tape": ("overlay:gold:0.3", "masking tape"),
+    "brad": ("gold", "the brass split pins"),
+}
+# the pond's roles (paper_theatre_pond), used only by a theatre with any of its keys
+POND_ROLES = {
+    "water": ("pine", "the pond: the floor's paper"),
+    "wave1": ("foam:surface:0.2", "the front row of waves"),
+    "wave2": ("pine:foam:0.45", "the second row"),
+    "wave3": ("foam", "the first row behind the pads"),
+    "wave4": ("pine:foam:0.3", "the next"),
+    "wave5": ("foam:surface:0.35", "the back row"),
+    "pad": ("foam", "the lily pads"),
+    "pad_vein": ("pine", "the pads' cut veins"),
+    "lily": ("rose", "the water lilies' outer petals"),
+    "lily2": ("surface:rose:0.25", "their inner petals"),
+    "lily_heart": ("gold", "their hearts"),
+    "reed": ("pine", "the reeds in the front wings"),
+    "reed2": ("foam:pine:0.35", "the reeds in the back wings and on the water"),
+    "cattail": ("gold:text:0.5", "the cattails' heads"),
+    "tab": ("gold", "the pull tab"),
+    "knob": ("love", "the crank's knob"),
+    "croissant": ("gold:surface:0.12", "the croissant moon's light lobes"),
+    "croissant2": ("gold:love:0.3", "its baked lobes"),
+    "croissant_hi": ("surface:gold:0.35", "its sheen"),
+    "night": ("text", "the night backdrop's plum paper"),
+    "night2": ("iris", "the milky way torn across it"),
+    "starlight": ("gold:surface:0.55", "the card lit behind the pinholes"),
+    "chalk": ("surface:iris:0.12", "the constellations pencilled on the night"),
+    "ripple1": ("foam:surface:0.3", "the ripples' light wedges"),
+    "ripple2": ("foam", "their light middle wedges"),
+    "ripple3": ("pine:text:0.3", "their dark wedges"),
+    "ripple4": ("pine:foam:0.45", "their dark middle wedges"),
+}
+# the café's roles (paper_theatre_cafe), used only by a theatre with `cafe`; in a café the paper sky (the backdrop, the
+# border over the room) is pale teal paper unless `colors.sky` says otherwise
+CAFE_SKY = "foam:surface:0.5"
+CAFE_ROLES = {
+    "wall": ("gold:surface:0.72", "the café wall's paper"),
+    "wall_low": ("rose:surface:0.4", "the dado under the window"),
+    "window": ("pine:surface:0.3", "the window's frame and sill, the dado's rail"),
+    "crack": ("subtle:surface:0.3", "the gap of an old rip in the sky"),
+    "torn": ("surface", "torn paper: the white fibres along an old rip and round the hole"),
+    "clear": ("surface:foam:0.18", "the pale clear sky on the card above the hole"),
+    "clear_glow": ("surface:foam:0.12", "its light"),
+    "skyline": ("iris:surface:0.5", "the skyline's blocks"),
+    "skyline2": ("rose:surface:0.55", "its other blocks"),
+    "tower": ("love:surface:0.35", "the lattice tower"),
+    "spire": ("iris:surface:0.3", "the stepped spire"),
+    "shade": ("love:surface:0.12", "the first lamp's paper shade"),
+    "shade2": ("pine:surface:0.15", "the second lamp's"),
+    "bulb": ("gold:surface:0.45", "the lamps' bulbs"),
+    "bunting": ("love", "bunting flags"),
+    "bunting2": ("gold", "bunting flags"),
+    "bunting3": ("foam", "bunting flags"),
+    "bunting4": ("iris", "bunting flags"),
+    "pot": ("gold:love:0.55", "the plant's pot"),
+    "leaf": ("pine", "the plant's leaves"),
+    "leaf2": ("foam", "its lighter leaves"),
+    "board": ("pine:text:0.4", "the chalkboard"),
+    "board_chalk": ("surface:iris:0.1", "the doodle chalked on it"),
+    "cup": ("love:surface:0.2", "cups on the shelf"),
+    "cup2": ("gold:surface:0.25", "cups on the shelf"),
+    "cup3": ("foam:surface:0.2", "cups on the shelf"),
+    "flap": (CAFE_SKY, "the flaps of the burst hole: the sky's paper, a piece of its own in a cut-out (give it with "
+                       "`colors.sky`)"),
+}
+# the farm's roles (paper_theatre_farm), used only by a theatre with `farm`: every piece its own paper, apart enough
+# from the others that a colour key takes one and leaves the rest (FARM_TONES give five of the plain theatre's and the
+# pond's roles the farm's own defaults: the night, the stars, the moon, the sun's ink, the sun's tab)
+FARM_ROLES = {
+    "lawn": ("foam", "the lawn: the floor's paper"),
+    "blade": ("foam:surface:0.04", "the rows of grass in front of where she lies (near the lawn: a key takes both)"),
+    "blade2": ("foam:pine:0.05", "the rows of grass behind her, the tufts lying on the lawn"),
+    "daisy": ("surface", "the daisies lying on the lawn"),
+    "daisy_eye": ("gold", "their middles"),
+    "hill1": ("foam:surface:0.36", "the front flat of hills"),
+    "hill2": ("foam:surface:0.48", "the middle flat of hills"),
+    "hill3": ("foam:surface:0.6", "the back flat of hills"),
+    "field": ("foam:surface:0.26", "the patchwork of fields glued on the hills"),
+    "barn": ("love", "the barn's boards"),
+    "roof": ("love:text:0.5", "the barn's roof and the silo's dome"),
+    "barn_trim": ("overlay", "the barn's trims and braced doors, the silo's hoops"),
+    "window": ("subtle", "the barn window's dark paper"),
+    "window_lit": ("gold:love:0.3", "the barn window's lit paper"),
+    "silo": ("rose:surface:0.6", "the silo"),
+    "pump": ("love:muted:0.6", "the wind pump's lattice tower and its vane"),
+    "wheel": ("love:surface:0.45", "the wind pump's wheel"),
+    "canopy": ("pine:foam:0.25", "the lone tree's crown"),
+    "trunk": ("gold:text:0.45", "the lone tree's trunk"),
+    "fence": ("hl_low", "the rail fence"),
+    "slider": ("pine", "the slider's slot and ticks"),
+    "slider_knob": ("surface", "the slider's knob"),
+}
+# the café stage's and house's roles (paper_theatre_stage), used only by a café with `stage`: each family of pieces its
+# own papers (the stage's wall, the sky, the house, the crowd, the street wall), a family's papers within a key's reach of
+# each other and apart from the others'; STAGE_TONES give six of the theatre's and the café's roles the stage's own
+# defaults (a night sky of plum paper, a honey wall, kraft card, white bulbs)
+STAGE_ROLES = {
+    "tracery": ("text", "the rose window's tracery: black card in the look's ink, a cross its mullion"),
+    "pane": ("foam:text:0.4", "the rose window's tissue panes, dark at night: the oculus and every other petal"),
+    "pane2": ("gold:text:0.5", "its other panes: the other petals and the roundels"),
+    "rip_tape": ("overlay:gold:0.3", "the tape across the old rip over the stage (an object and a material of its own)"),
+    "house_floor": ("muted:gold:0.4", "the house's floor: tan card"),
+    "house": ("muted:gold:0.55", "the house's tables and the cane of their chairs"),
+    "house2": ("muted:gold:0.47", "the tables' pedestals, the chairs' bent card"),
+    "stick": ("muted:gold:0.65", "the lolly sticks the crowd is held up on"),
+    "crowd": ("foam:gold:0.5", "the plain patrons' sage paper: bodies, some hair"),
+    "crowd2": ("foam:gold:0.3", "their other paper: hair, some bodies"),
+    "crowd_face": ("foam:gold:0.68", "their faces and hands"),
+    "crowd_ink": ("pine:gold:0.25", "their eyes and mouths"),
+    "crowd_pop": ("iris", "their cheeks, bows and hats"),
+    "card_edge": ("surface", "the cut edge of the cards that show a picture"),
+    "street": ("iris:surface:0.3", "the room's street wall and side walls: lavender paper"),
+    "street_low": ("iris:surface:0.15", "their dado"),
+    "street_trim": ("iris:text:0.2", "the window's frame and mullions, the door, the rail"),
+    "street_night": ("text:love:0.5", "the night outside the street window and the door's porthole"),
+}
+# the office's roles (paper_theatre_office), used only by a theatre with `office`: the room, the flip chart, the desk and
+# what is on it, the wall chart, the party (a few of the theatre's and the café's names, the colours its own)
+OFFICE_ROLES = {
+    "wall": ("gold:surface:0.78", "the back wall's paper: pale butter"),
+    "wall_low": ("pine:surface:0.62", "the dado"),
+    "rail": ("surface", "the dado's rail, the window's frame, mullion and sill"),
+    "pane": ("foam:surface:0.45", "the window's opening: one flat card of one colour (a key burns footage into it)"),
+    "flag": ("love", "bunting flags"),
+    "flag2": ("surface", "bunting flags"),
+    "flag3": ("pine", "bunting flags"),
+    "frame": ("gold:text:0.45", "the picture's frame"),
+    "pic": ("rose:surface:0.6", "the card in the frame when no picture is given"),
+    "easel": ("gold:text:0.4", "the flip chart's easel and board"),
+    "sheet": ("surface", "the flip chart's sheets"),
+    "clip": ("subtle", "the pad's binding"),
+    "red": ("love", "red pen: the check marks, the hanamaru, the chart's line"),
+    "grid": ("foam:surface:0.68", "the wall chart's squares"),
+    "chart": ("surface", "the wall chart's paper"),
+    "desk": ("gold:text:0.5", "the desk's front and sides"),
+    "desk_top": ("gold:surface:0.35", "the desk's top"),
+    "paper": ("surface", "the papers on the desk"),
+    "tray": ("pine:surface:0.3", "the out-tray"),
+    "inkpad": ("pine", "the stamp pad's tin"),
+    "inkpad_ink": ("love:text:0.35", "its inked pad"),
+    "pencil_cup": ("iris", "the pencil cup"),
+    "pencil": ("gold", "yellow pencils"),
+    "ferrule": ("overlay:subtle:0.4", "the pencils' ferrules"),
+    "eraser": ("rose", "the pencils' erasers"),
+    "apple": ("love", "the apple"),
+    "stem": ("gold:text:0.6", "its stem"),
+    "leaf": ("pine", "its leaf"),
+    "book": ("text:subtle:0.25", "the composition book's cover"),
+    "book_mottle": ("overlay", "the blots of its marbled cover"),
+    "book_label": ("surface", "its label and the cover's light blots"),
+    "book_spine": ("text", "the tape down its spine"),
+    "phone": ("love", "the toy telephone"),
+    "phone2": ("surface", "its dial and prongs"),
+    "balloon": ("love", "balloons, streamers, the party's flags"),
+    "balloon2": ("gold", "balloons, streamers, the party's flags"),
+    "balloon3": ("foam", "balloons, streamers, the party's flags"),
+    "balloon4": ("iris", "balloons, streamers, the party's flags"),
+    "balloon5": ("rose", "balloons, the party's flags"),
+    "sheen": ("surface", "the balloons' sheen"),
+    "cake": ("surface", "the cake's icing"),
+    "cake2": ("rose:surface:0.45", "its pink tiers"),
+    "cake3": ("gold:surface:0.55", "its middle tier"),
+    "candle": ("foam", "the candle"),
+    "flame": ("gold", "its flame"),
+}
+# the coffee house's roles (paper_theatre_coffee), used only by a café with `coffee`: wood in gold and rose papers, rust
+# love toward text, brick rose on overlay, iron text, plants pine; COFFEE_TONES give ten of the café's and the theatre's
+# roles the coffee house's own defaults
+COFFEE_ROLES = {
+    "mortar": ("overlay", "the brick wall's card: the mortar between the bricks"),
+    "brick": ("rose", "the bricks"),
+    "brick2": ("rose:love:0.3", "a darker brick here and there, the soldier course over the window"),
+    "brick3": ("rose:overlay:0.35", "a paler brick here and there"),
+    "plank": ("gold:surface:0.3", "floor boards, the shelf, the sill, the chairs' cane"),
+    "plank2": ("rose:gold:0.45", "floor boards, the tables' tops"),
+    "plank3": ("gold:text:0.3", "floor boards, the chalkboard's frame, the tables' edges, the chairs' bentwood"),
+    "iron": ("text", "iron: the window's frame and bars, the beam's flanges, brackets, table legs, sockets"),
+    "rust": ("love:gold:0.45", "rust's orange-brown body: the column, the tables' legs and rings, flecks on the window's "
+                               "iron, the beam's face, the rivets"),
+    "glass": ("foam:surface:0.45", "the window's opening: one flat card of one colour, the object `<name>_pane` (a key "
+                                   "burns a street into it)"),
+    "glow": ("gold:surface:0.72", "the paper light behind each bulb: its outer disc"),
+    "glow2": ("gold:surface:0.45", "its inner disc"),
+    "doll": ("pine:surface:0.5", "the audience's sweaters"),
+    "doll2": ("subtle:surface:0.6", "the audience's other sweaters"),
+    "doll_hair": ("text:iris:0.2", "the audience's hair"),
+    "doll_face": ("surface:gold:0.12", "the audience's faces and fists"),
+    "doll_ink": ("text", "the audience's eyes (a dot) and legs"),
+    "light": ("foam", "penlights' tubes"),
+    "light2": ("gold", "penlights' tubes"),
+    "light3": ("iris", "one penlight's tube"),
+    "halo": ("foam:surface:0.5", "the rim of paper glow round a `light` tube"),
+    "halo2": ("gold:surface:0.5", "round a `light2` tube"),
+    "halo3": ("iris:surface:0.5", "round a `light3` tube"),
+    "haze": ("surface", "the softer rim round every penlight's glow"),
+    "stain": ("gold:text:0.45", "the ring a cup has left on her table"),
+    "rust_dark": ("love:text:0.3", "rust's darker flecks on the column and the tables' legs and rings"),
+}
+paper_theatre_MATS = (tuple(paper_theatre_ROLES) + tuple(POND_ROLES) + tuple(CAFE_ROLES) + tuple(FARM_ROLES) + tuple(STAGE_ROLES) +
+        tuple(OFFICE_ROLES) + tuple(COFFEE_ROLES))   # index -> role
+
+
+# ===================================================================================================================
+# 2D drawing: shapes as fields (positive inside), outlines by marching squares
+# ===================================================================================================================
+def polygon_area(P):
+    P = np.asarray(P, float)
+    return 0.5 * float(np.sum(P[:, 0] * np.roll(P[:, 1], -1) - np.roll(P[:, 0], -1) * P[:, 1]))
+
+
+def ccw(P):
+    P = np.asarray(P, float)
+    return P if polygon_area(P) > 0 else P[::-1].copy()
+
+
+def paper_theatre_resample(P, step):
+    """Points every `step` along the closed polygon P (from its first point)."""
+    P = np.asarray(P, float)
+    Q = np.vstack([P, P[:1]])
+    s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(Q, axis=0), axis=1))])
+    n = max(int(round(s[-1] / step)), 8)
+    q = np.linspace(0.0, s[-1], n + 1)[:-1]
+    return np.stack([np.interp(q, s, Q[:, 0]), np.interp(q, s, Q[:, 1])], 1)
+
+
+def inside(Q, P):
+    """Even-odd: are the points Q (q, 2) inside the closed polygon P."""
+    return geo.inside(Q, P)
+
+
+def edge_distance(Q, P):
+    """Distance from the points Q (q, 2) to the edges of the closed polygon P."""
+    return geo.distance(Q, P, least=1e-18)
+
+
+def disc(cx, cz, r):
+    return lambda X, Z: r - np.hypot(X - cx, Z - cz)
+
+
+def oval(cx, cz, a, b, deg=0.0):
+    """An ellipse, semi-axes a and b along its own x and z, turned `deg` counter-clockwise."""
+    t = math.radians(deg)
+    c, s = math.cos(t), math.sin(t)
+
+    def f(X, Z):
+        dx, dz = X - cx, Z - cz
+        return (1.0 - np.hypot((c * dx + s * dz) / a, (-s * dx + c * dz) / b)) * min(a, b)
+    return f
+
+
+def shape(P):
+    """The closed polygon P as a field (signed distance, positive inside)."""
+    P = np.asarray(P, float)
+
+    def f(X, Z):
+        Q = np.stack([X.ravel(), Z.ravel()], 1)
+        d = edge_distance(Q, P)
+        return np.where(inside(Q, P), d, -d).reshape(X.shape)
+    return f
+
+
+def outline(field, lo, hi, px):
+    """The outline of {field > 0} inside the box lo..hi (x, z): the biggest loop marching squares finds on a grid of `px`,
+    counter-clockwise."""
+    xs = np.arange(lo[0] - 3 * px, hi[0] + 3 * px, px)
+    zs = np.arange(lo[1] - 3 * px, hi[1] + 3 * px, px)
+    X, Z = np.meshgrid(xs, zs)
+    loops = geo.contours(field(X, Z), xs, zs)
+    if not loops:
+        raise ValueError("paper_theatre: a drawing came out empty")
+    return ccw(max(loops, key=lambda L: abs(polygon_area(L))))
+
+
+def drawn(field, lo, hi, px, step=0.005):
+    return paper_theatre_resample(outline(field, lo, hi, px), step)
+
+
+LENGTH = 0.13                   # tip to the bottom of the finger loop
+TIP = 0.055                     # the blades' tips from the pin
+TURN = 30.0                     # degrees each piece turns at open 1 (the blades a V of 60)
+EDGE = 0.0025                   # a blade's cutting edge runs this far across the pin; its tip's round has this radius
+BACK = 0.0072                   # the blade's back at its root, out from the pin's line (shut, the blades 2 BACK across)
+ROOT_Z = 0.006                  # where the back leaves the disc round the pin
+BACK_P = 1.6                    # how the back tapers to the tip (1 straight; more keeps it wide longer)
+DISC = 0.0080                   # the blade card's disc round the pin
+BOSS = ((0.0, 0.0015), (0.0090, 0.0120))     # the handle's round end over the pin: middle, half width and height
+SHANK = 0.0052                  # the handle's half width between the boss and the loop
+BLEND = 0.002                   # the handle's parts flow into each other over this
+LOOPS = {"a": ((-0.018, -0.0574), (0.0095, 0.0085), 0.0052),     # middle, the hole's half width and height, its rim
+         "b": ((0.021, -0.0605), (0.0130, 0.0090), 0.0055)}
+CARD = {"blade": 0.0010, "handle": 0.0008, "gap": 0.0003}      # card thicknesses; the play between the two blades
+CUT = 0.018                     # the cut point: on the V's middle line this far from the pin
+PENCIL = (0.0018, 0.0155, 0.046, 0.001)      # a blade's pencil line: in from its cutting edge, from z, to z, its width
+PIN = {"head": 0.0058, "dome": 0.0020, "shank": 0.0010, "leg": (0.0070, 0.0024, 0.00035)}   # leg: length, width, thick
+PX = 0.00015                    # the drawing grid
+STEP = 0.0008                   # the drawn outlines' point spacing
+MATS = ("blade_a", "blade_b", "loop_a", "loop_b", "pencil_a", "pencil_b", "brad")    # material index -> material
+MI = {k: paper_scissors_i for paper_scissors_i, k in enumerate(MATS)}
+# material -> colour role: a material for each blade's pencil line, so a flat look can draw it in its blade's group
+ROLE_OF = {k: "pencil" if k.startswith("pencil") else k for k in MATS}
+ROLES = {"blade_a": "subtle:surface:0.45", "blade_b": "subtle:surface:0.25", "loop_a": "love", "loop_b": "gold",
+         "pencil": "text:surface:0.2", "brad": "gold"}
+DEFAULTS = {"open": 0.0}
+
+
+# ===================================================================================================================
+# options
+# ===================================================================================================================
+def options(slots):
+    """The prop's options from its `slots`, checked: {open} (its unkeyed value, 0 shut .. 1 open)."""
+    v = (slots or {}).get("open", DEFAULTS["open"])
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)) or not 0.0 <= v <= 1.0:
+        raise ValueError(f"paper_scissors: open is a number from 0 (shut) to 1 (open) (got {v!r})")
+    return {"open": float(v)}
+
+
+# ===================================================================================================================
+# the pieces as drawn (x across, z along, in the piece's own frame: the prop's frame when shut)
+# ===================================================================================================================
+def _smax(f, g, k):
+    """The union of two fields with a round fillet about k wide where they meet."""
+    def h(X, Z):
+        a, b = f(X, Z), g(X, Z)
+        return np.maximum(a, b) + np.maximum(k - np.abs(a - b), 0.0) ** 2 / (4.0 * k)
+    return h
+
+
+def _tube(path, r):
+    """A field r - (the distance to the open polyline `path`)."""
+    def f(X, Z):
+        Q = np.stack([X.ravel(), Z.ravel()], 1)
+        return (r - geo.distance(Q, path, least=1e-18, closed=False)).reshape(X.shape)
+    return f
+
+
+def blade_polygon():
+    """Piece a's blade (x, z), counter-clockwise: its straight cutting edge at x = -EDGE, the round tip on the pin's
+    line with its top at TIP, the back tapering from BACK at ROOT_Z into the tip; on down into the disc round the pin."""
+    u = np.linspace(0.0, 1.0, 25)
+    back = np.stack([EDGE + (BACK - EDGE) * (1.0 - u ** BACK_P), ROOT_Z + u * (TIP - EDGE - ROOT_Z)], 1)
+    a = np.linspace(0.0, math.pi, 13)
+    tip = np.stack([EDGE * np.cos(a), TIP - EDGE + EDGE * np.sin(a)], 1)
+    low = -0.5 * DISC
+    return np.concatenate([[[BACK, low]], back, tip[1:], [[-EDGE, low]]])
+
+
+def _mirror(P):
+    Q = np.asarray(P, float) * [-1.0, 1.0]
+    return Q[::-1].copy()
+
+
+@cached
+def _outlines():
+    blade = drawn(_smax(shape(blade_polygon()), disc(0.0, 0.0, DISC), BLEND),
+                     (-DISC - 0.001, -DISC - 0.001), (DISC + 0.001, TIP + 0.001), PX, STEP)
+    out = {"blade_a": blade, "blade_b": _mirror(blade)}
+    (bx, bz), (ba, bb) = BOSS
+    for side, ((cx, cz), (hx, hz), rim) in LOOPS.items():
+        t = np.linspace(0.0, 1.0, 16)[:, None]
+        p0, p1, p2 = np.array([0.0, -0.002]), np.array([0.35 * cx, 0.5 * cz]), np.array([cx, cz])
+        path = (1.0 - t) ** 2 * p0 + 2.0 * (1.0 - t) * t * p1 + t ** 2 * p2           # the shank: a gentle curve
+        field = _smax(_smax(oval(bx, bz, ba, bb), _tube(path, SHANK), BLEND), oval(cx, cz, hx + rim, hz + rim),
+                      BLEND)
+        lo = (min(cx - hx - rim, -ba) - 0.002, cz - hz - rim - 0.002)
+        hi = (max(cx + hx + rim, ba) + 0.002, bz + bb + 0.002)
+        out[f"handle_{side}"] = drawn(field, lo, hi, PX, STEP)
+        out[f"hole_{side}"] = drawn(oval(cx, cz, hx, hz), (cx - hx - 0.001, cz - hz - 0.001),
+                                       (cx + hx + 0.001, cz + hz + 0.001), PX, STEP)
+    for v in out.values():
+        v.setflags(write=False)
+    return out
+
+
+def outlines():
+    """The pieces as drawn, each (m, 2) of (x, z) counter-clockwise in its piece's frame: `blade_a`, `blade_b` (the grey
+    cards: blade and the disc round the pin), `handle_a`, `handle_b` (the coloured cards: the boss over the pin, the
+    shank, the loop) and `hole_a`, `hole_b` (the loops' holes)."""
+    return {k: v.copy() for k, v in _outlines().items()}
+
+
+def layers():
+    """y of each card's front and back face, front to back: {"handle_a", "blade_a", "blade_b", "handle_b": (front,
+    back)}; the blades' cards face each other across the gap at y = 0."""
+    g, b, h = 0.5 * CARD["gap"], CARD["blade"], CARD["handle"]
+    return {"handle_a": (-g - b - h, -g - b), "blade_a": (-g - b, -g), "blade_b": (g, g + b),
+            "handle_b": (g + b, g + b + h)}
+
+
+# ===================================================================================================================
+# the turn
+# ===================================================================================================================
+def angles(open_):
+    """(piece a, piece b): their turns about +Y in radians at `open` (clamped to 0 .. 1, as the drivers clamp it)."""
+    t = np.clip(np.asarray(open_, float), 0.0, 1.0) * math.radians(TURN)
+    return t, -t
+
+
+def turned(P, angle):
+    """Points (n, 2) of (x, z) in a piece's frame, the piece turned by `angle` (radians) about +Y: the prop's frame."""
+    P = np.asarray(P, float)
+    c, s = math.cos(float(angle)), math.sin(float(angle))
+    return np.stack([c * P[:, 0] + s * P[:, 1], -s * P[:, 0] + c * P[:, 1]], 1)
+
+
+def tip(open_):
+    """The point midway between the two blades' tips at `open` (n, 3) (what `<name>_tip` rides): on the V's middle line,
+    TIP x cos(the turn) from the pin."""
+    a, _b = angles(np.atleast_1d(open_))
+    return np.stack([np.zeros_like(a), np.zeros_like(a), TIP * np.cos(a)], 1)
+
+
+def paper_scissors_hold(open_=0.0):
+    """The point midway between the two loops' middles at `open` (n, 3) (what `<name>_hold` rides): where the thumb and
+    the fingers go. The loops swing apart and up toward the pin as the scissors open."""
+    a, _b = angles(np.atleast_1d(open_))
+    (ax, az), (bx, bz) = LOOPS["a"][0], LOOPS["b"][0]
+    x = 0.5 * ((ax + bx) * np.cos(a) + (az - bz) * np.sin(a))
+    z = 0.5 * ((bx - ax) * np.sin(a) + (az + bz) * np.cos(a))
+    return np.stack([x, np.zeros_like(a), z], 1)
+
+
+def cut_shut():
+    """The `open` below which the blades cover the cut point: their cutting edges meet over it as they close."""
+    return math.degrees(math.asin(EDGE / CUT)) / TURN
+
+
+def expressions():
+    """The drivers' expressions (Blender simple expressions of the root's `open`): `blade_a` and `blade_b` their
+    rotation_euler[1], `tip` the tip empty's location[2], `hold_x` and `hold_z` the hold empty's location[0] and [2]."""
+    t = f"clamp(open, 0.0, 1.0) * {math.radians(TURN):.10f}"
+    (ax, az), (bx, bz) = LOOPS["a"][0], LOOPS["b"][0]
+    return {"blade_a": t, "blade_b": f"-{t}", "tip": f"{TIP:g} * cos({t})",
+            "hold_x": f"{0.5 * (ax + bx):.6f} * cos({t}) + {0.5 * (az - bz):.6f} * sin({t})",
+            "hold_z": f"{0.5 * (bx - ax):.6f} * sin({t}) + {0.5 * (az + bz):.6f} * cos({t})"}
+
+
+# ===================================================================================================================
+# the card
+# ===================================================================================================================
+def objects(name):
+    return {"blade_a": f"{name}_blade_a", "blade_b": f"{name}_blade_b", "pin": f"{name}_pin",
+            "pivot": f"{name}_pivot", "tip": f"{name}_tip", "cut": f"{name}_cut", "hold": f"{name}_hold"}
+
+
+def bounds():
+    """{min, max}: everything the scissors cover at any opening in the prop's frame (the cut's wobble and the pin in)."""
+    O = _outlines()
+    pts = []
+    for o in np.linspace(0.0, 1.0, 13):
+        ta, tb = angles(o)
+        for side, t in (("a", ta), ("b", tb)):
+            pts += [turned(O[f"blade_{side}"], t), turned(O[f"handle_{side}"], t)]
+    P = np.concatenate(pts)
+    lay = layers()
+    m = 0.0006
+    lo = [P[:, 0].min() - m, lay["handle_a"][0] - PIN["dome"], P[:, 1].min() - m]
+    hi = [P[:, 0].max() + m, lay["handle_b"][1] + PIN["leg"][2], P[:, 1].max() + m]
+    return {"min": [round(float(v), 5) for v in lo], "max": [round(float(v), 5) for v in hi]}
+
+
+def card(name, O, roles):
+    """The card: `length`, `bounds` (every opening), use.grip `hold` (riding `<name>_hold`; with the fields of a pinch
+    of both handles across the gap between the loops, its near edge the loops' bottom), use.look `pivot`, `tip` and
+    `cut` (each riding its empty) and `scissors` (the numbers and the objects)."""
+    ob = objects(name)
+    b = bounds()
+    hx, _hy, hz = paper_scissors_hold(0.0)[0]
+    lay = layers()
+    (ax, _az), (ha, _), ra = LOOPS["a"]
+    (bx, _bz), (hb, _), rb = LOOPS["b"]
+    r5 = lambda v: round(float(v), 5)
+    grip = {"name": "hold", "point": [r5(hx), 0.0, r5(hz)], "object": ob["hold"], "dir": [0.0, 0.0, 1.0],
+            "palm": [0.0, -1.0, 0.0], "type": "pinch", "center": [r5(hx), 0.0, r5(hz)], "axis": [1.0, 0.0, 0.0],
+            "normal": [0.0, 0.0, -1.0], "width": r5(lay["handle_b"][1] - lay["handle_a"][0]),
+            "span": r5(2.0 * (hz - (TIP - LENGTH))), "length": r5(bx + hb + rb - (ax - ha - ra))}
+    return {"size": [r5(h - lo) for lo, h in zip(b["min"], b["max"])], "origin": "keep", "front": "-Y",
+            "blocks": False, "bounds": b, "layers": [], "colliders": [], "slots": dict(roles), "length": LENGTH,
+            "use": {"grip": [grip],
+                    "look": [{"name": "pivot", "point": [0.0, 0.0, 0.0], "object": ob["pivot"]},
+                             {"name": "tip", "point": [0.0, 0.0, TIP], "object": ob["tip"]},
+                             {"name": "cut", "point": [0.0, 0.0, CUT], "object": ob["cut"]}]},
+            "scissors": {"length": LENGTH, "tip": TIP, "turn": TURN, "cut": CUT, "cut_shut": r5(cut_shut()),
+                         "open": O["open"], "objects": ob}}
+
+
+# ===================================================================================================================
+# outlines (closed polygons (n, 2) of (x, z))
+# ===================================================================================================================
+def normals(P):
+    """Outward unit normals at the vertices of the counter-clockwise closed polygon P."""
+    a = np.roll(P, -1, 0) - P
+    b = P - np.roll(P, 1, 0)
+    t = a / np.maximum(np.linalg.norm(a, axis=1), 1e-12)[:, None] + b / np.maximum(np.linalg.norm(b, axis=1), 1e-12)[:, None]
+    t = t / np.maximum(np.linalg.norm(t, axis=1), 1e-12)[:, None]
+    return np.stack([t[:, 1], -t[:, 0]], 1)
+
+
+def resample(P, step):
+    """Points every `step` metres along the closed polygon P (from its first point)."""
+    P = np.asarray(P, float)
+    Q = np.vstack([P, P[:1]])
+    s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(Q, axis=0), axis=1))])
+    n = max(int(round(s[-1] / step)), 8)
+    q = np.linspace(0.0, s[-1], n + 1)[:-1]
+    return np.stack([np.interp(q, s, Q[:, 0]), np.interp(q, s, Q[:, 1])], 1)
+
+
+def subdivide(P, step):
+    """The closed polygon P with every edge cut into pieces no longer than `step` (its vertices kept)."""
+    P = np.asarray(P, float)
+    E = np.roll(P, -1, 0) - P
+    k = np.maximum(np.ceil(np.linalg.norm(E, axis=1) / step).astype(int), 1)
+    return np.concatenate([P[i] + E[i] * (np.arange(k[i])[:, None] / k[i]) for i in range(len(P))])
+
+
+def scissor(P, seed, step, snip=0.08, turn=7.0, wobble=0.0016, least=0.004, sag=0.00025):
+    """The smooth closed outline P as scissors cut it: straight snips at most `snip` long (varying) that turn at most `turn`
+    degrees of the curve (none shorter than `least`), their joints up to `wobble` off the line (less on short snips), cut
+    into pieces no longer than `step`; the points inside a snip sag in by `sag` (no three ring points in a line: the face's
+    Delaunay fill keeps every edge of a slightly concave run)."""
+    P = geo.ccw(resample(P, 0.003))
+    e = np.roll(P, -1, 0) - P
+    ang = np.arctan2(e[:, 1], e[:, 0])
+    bend = np.degrees(np.abs((np.diff(np.concatenate([ang, ang[:1]])) + math.pi) % (2.0 * math.pi) - math.pi))
+    seg = np.linalg.norm(e, axis=1)
+    rng = np.random.default_rng(seed)
+    keep, s, b = [0], 0.0, 0.0
+    lim = snip * rng.uniform(0.6, 1.3)
+    for i in range(1, len(P)):
+        s += seg[i - 1]
+        b += bend[i - 1]
+        if s >= least and (s >= lim or b >= turn):
+            keep.append(i)
+            s, b = 0.0, 0.0
+            lim = snip * rng.uniform(0.6, 1.3)
+    if len(keep) > 3 and np.linalg.norm(P[keep[-1]] - P[0]) < least:
+        keep.pop()
+    Q = P[keep]
+    ln = np.linalg.norm(np.roll(Q, -1, 0) - Q, axis=1)
+    short = np.minimum(ln, np.roll(ln, 1))
+    Q = Q + normals(Q) * (rng.uniform(-wobble, wobble, len(Q)) * np.clip(short / 0.02, 0.0, 1.0))[:, None]
+    k = np.maximum(np.ceil(np.linalg.norm(np.roll(Q, -1, 0) - Q, axis=1) / step).astype(int), 1)
+    out = subdivide(Q, step)
+    inner = np.ones(len(out), bool)
+    inner[np.concatenate([[0], np.cumsum(k)[:-1]])] = False             # the snips' joints stay where they are
+    out[inner] -= sag * normals(out)[inner]
+    return out
+
+
+MAT = {r: i for i, r in enumerate(paper_theatre_MATS)}           # role -> material index
+
+
+def cut(P, seed, spec, hole=False):
+    """The outline P as scissors cut it, `spec` (snip, wobble, step) (None: as drawn, counter-clockwise). The points
+    inside a snip sag a hair into the paper (a hole's: away from the hole), so the face's fill keeps every edge."""
+    if spec is None:
+        return geo.ccw(np.asarray(P, float))
+    snip, wobble, step = spec
+    return scissor(P, seed, step, snip=snip, wobble=wobble, least=min(0.004, 0.25 * snip),
+                       sag=(-1.0 if hole else 1.0) * min(0.00025, 0.04 * step))
+
+
+def band(path, normal, width, thick, role, lift=0.0, closed=False):
+    """A closed thin band along `path` lying on a surface whose normal is `normal` (one or one per point): `width`
+    across, `thick` off the surface, `lift` clear of it (a pencil line, a strip of card glued on its edge). Closed, so it
+    never leaves an open edge to a renderer's shadow volumes."""
+    P = np.asarray(path, float)
+    n = len(P)
+    N = np.broadcast_to(np.asarray(normal, float), (n, 3)).copy()
+    N /= np.linalg.norm(N, axis=1, keepdims=True)
+    T = (np.roll(P, -1, 0) - np.roll(P, 1, 0)) if closed else np.gradient(P, axis=0)
+    A = np.cross(N, T)
+    A /= np.maximum(np.linalg.norm(A, axis=1, keepdims=True), 1e-12)
+    c = P + N * lift
+    ring = np.stack([c - 0.5 * width * A, c + 0.5 * width * A, c + 0.5 * width * A + thick * N,
+                     c - 0.5 * width * A + thick * N], 1)                                   # (n, 4, 3) a section a point
+    if closed:
+        m = geo.skin(np.concatenate([ring, ring[:1]]), caps=(False, False), closed=True, mat=MAT[role]).weld()
+    else:
+        m = geo.skin(ring, caps=(True, True), closed=True, mat=MAT[role])
+    return m if m.volume() > 0 else m.flip()
+
+
+SNIP = (0.010, 0.00025, 0.0015)          # the scissors on card this small: snip (m), wobble, ring step
+SNIP_HOLE = (0.005, 0.0002, 0.0012)      # round a finger hole
+SPACING = 0.0025                         # the faces' fill
+PENCIL_T = (0.00003, 0.0001)             # a pencil line's lift off its face and its thickness
+
+
+def _flat(y):
+    return lambda x, z: np.full(np.shape(x), float(y))
+
+
+def plate(outline, holes, faces, mat, seed):
+    """A card plate (closed) in the X-Z plane between y = faces[0] (its front) and faces[1] (its back): the outline and
+    its holes cut by scissors, the edges rolled 0.35 of the card's thickness."""
+    y0, y1 = faces
+    ring = cut(outline, seed, SNIP)
+    hs = [cut(h, seed + 1 + k, SNIP_HOLE, hole=True) for k, h in enumerate(holes)]
+    r = 0.35 * (y1 - y0)
+    if hs:
+        return geo.holed_slab(ring, hs, _flat(y0), _flat(y1), r, SPACING, mat)
+    return geo.slab(ring, _flat(y0), _flat(y1), r=r, n=2, wall=1, spacing=SPACING, mat=mat)
+
+
+def pencil(side, faces):
+    """The pencil lines along a blade's cutting edge, one on each of its faces."""
+    inset, z0, z1, w = PENCIL
+    x = (1.0 if side == "a" else -1.0) * (inset - EDGE)
+    z = np.linspace(z0, z1, 24)
+    lift, thick = PENCIL_T
+    out = []
+    for y, n in ((faces[0], -1.0), (faces[1], 1.0)):
+        m = band(np.stack([np.full_like(z, x), np.full_like(z, y), z], 1), (0.0, n, 0.0), w, thick, "pencil", lift)
+        m.Qm[:] = MI[f"pencil_{side}"]
+        m.Tm[:] = MI[f"pencil_{side}"]
+        out.append(m)
+    return out
+
+
+def piece(side):
+    """Piece `a` or `b` in its own frame (the prop's frame shut): blade card, handle card, pencil lines."""
+    O, lay = outlines(), layers()
+    seed = kit.seed_of("paper_scissors", side)
+    blade = plate(O[f"blade_{side}"], [], lay[f"blade_{side}"], MI[f"blade_{side}"], seed)
+    handle = plate(O[f"handle_{side}"], [O[f"hole_{side}"]], lay[f"handle_{side}"], MI[f"loop_{side}"], seed + 10)
+    return geo.merge([blade, handle] + pencil(side, lay[f"blade_{side}"]))
+
+
+def pin():
+    """The split pin in the back piece's frame: its head domed out of the front piece's handle (toward -Y) over the pin,
+    the shank through to the back piece's handle and the two legs folded flat on it along +-Z."""
+    R, H, rs = PIN["head"], PIN["dome"], PIN["shank"]
+    L, w, t = PIN["leg"]
+    lay = layers()
+    y_head, y_back = lay["handle_a"][0], lay["handle_b"][1]
+    depth = y_back - y_head
+    dome = [(R * math.cos(a), 0.0004 + (H - 0.0004) * math.sin(a)) for a in np.radians(np.linspace(0.0, 90.0, 9))]
+    prof = [(0.0, -depth), (rs, -depth), (rs, -0.00012), (R - 0.0006, -0.00012), (R - 0.00012, 0.00008)] + dome
+    head = geo.lathe(np.array(prof), seg=32, mat=MI["brad"]).rot(rx=90.0)          # its axis +z -> -y (to the front)
+    legs = [geo.rounded_panel(geo.rrect(w, L, 0.4 * w, 3), t, r_edge=0.00012, r_back=0.0001, mat=MI["brad"])
+            .rot(rx=-90.0).moved((0.0, depth - 0.0001, s * (0.5 * L + rs))) for s in (1.0, -1.0)]
+    return geo.merge([head] + legs).moved((0.0, y_head, 0.0))
+
+
+def parts():
+    """{"blade_a", "blade_b": each piece in its own frame; "pin": in the back piece's frame}."""
+    return {"blade_a": piece("a"), "blade_b": piece("b"), "pin": pin()}
+
+
+FLAT = "flat card: a child's paper scissors (its two pieces of card and their pencil lines)"
+
+
+def _driver(owner, path, index, expr, root):
+    """A driver on `owner[path]` that reads the root's properties by their names."""
+    kit.drive(owner, path, expr, index, root)
+
+
+def _empty(name, parent, loc):
+    o = kit.empty(name, parent, "PLAIN_AXES", size=0.01, loc=loc)
+    return o
+
+
+def paper_scissors(name, root, slots=None):
+    slots = dict(slots or {})
+    O = options(slots)
+    roles = kit.roles(slots, ROLES, "paper_scissors")
+    col = {k: kit.rgb(v, slots, f"paper_scissors: {k}") for k, v in roles.items()}
+    mats = kit.materials.paper_scissors.materials(name, col)
+
+    def mat_of(i):
+        return mats[MATS[i]]
+
+    kit.clear_drivers(root)
+    root["open"] = O["open"]
+    kit.describe(root, "open", min=0.0,
+                                         max=1.0)
+    ob = objects(name)
+    ex = expressions()
+    M = parts()
+    pieces = {}
+    for side in ("a", "b"):
+        o = kit.mesh_object(ob[f"blade_{side}"], M[f"blade_{side}"], root, mat_of)
+        o.rotation_mode = "XYZ"
+        kit.exempt(o, FLAT)
+        _driver(o, "rotation_euler", 1, ex[f"blade_{side}"], root)
+        pieces[side] = o
+    kit.mesh_object(ob["pin"], M["pin"], pieces["b"], mat_of)
+    _empty(ob["pivot"], root, (0.0, 0.0, 0.0))
+    _driver(_empty(ob["tip"], root, tuple(tip(O["open"])[0])), "location", 2, ex["tip"], root)
+    _empty(ob["cut"], root, (0.0, 0.0, CUT))
+    hold = _empty(ob["hold"], root, tuple(paper_scissors_hold(O["open"])[0]))
+    _driver(hold, "location", 0, ex["hold_x"], root)
+    _driver(hold, "location", 2, ex["hold_z"], root)
+    return card(name, O, roles)
+
+
+kit.card(paper_scissors(kit.name, kit.root, slots))

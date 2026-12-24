@@ -1,4 +1,4 @@
-// columns (fx/columns.rs; mkmmd.cutfx.CutFx.melt_op): the melt, a game's screen wipe. A picture (`top`: this finished
+// columns (fx/columns.rs; cutfx.CutFx.melt_op): the melt, a game's screen wipe. A picture (`top`: this finished
 // frame, or the kept still of the frame before a cut) slid down in columns P.width px wide, each by its own whole number
 // of px (`offsets`); above each column's top the other (`back`) shows, as it is. The fourth component stays the frame's.
 

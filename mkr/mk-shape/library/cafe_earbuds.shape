@@ -1,0 +1,100 @@
+"""Table-top props of the rainy cafe: an iPod classic, a ceramic bud vase with a silver-dollar eucalyptus sprig, and a
+pair of white wired earbuds whose cord runs from the table's near edge into the iPod's headphone socket.
+
+    cafe_ipod      the iPod lying screen up. Origin = centre of the bottom face (the contact point on the table top),
+                   +X right, +Y the top edge (headphone socket side), +Z out of the screen. ONE mesh with 5 materials
+                   (acrylic, chrome, screen, click wheel, recessed slots) and the vertex colour layer `ipcol` that the
+                   screen and wheel materials read (the now-playing screen and the wheel marks are painted decals).
+    cafe_vase      the ceramic bud vase. Origin = centre of the foot on the table top, +Z up. Its child `sprig` is the
+                   eucalyptus (one mesh, 2 materials, vertex colour layer `ipleaf`), origin = centre of the vase mouth.
+    cafe_earbuds   the earbuds, built in the WORLD-ALIGNED cafe frame: place the root at the origin with yaw 0.
+
+Colours are blends of the palette slots (Kit.blend), fitted on Rose Pine Dawn; meshes, UV layers, vertex colours and the
+procedural materials reproduce the reference props."""
+import math
+
+import numpy as np
+
+TABLE_Z = 0.74          # table-top height of the cafe layout the default positions below belong to
+# =============================================================================================================== iPod
+IPOD_L, IPOD_W, IPOD_T = 0.1035, 0.0618, 0.0105          # length (local Y), width (local X), thickness (local Z)
+IPOD_JACK_X, IPOD_HOLD_X = -0.0165, 0.0125               # local x of the headphone socket / hold switch (top edge)
+_ZC = -0.00015                                           # z (about the body centre) of the chrome wall's middle
+IPOD_PLUG = (IPOD_JACK_X, IPOD_L / 2, IPOD_T / 2 + _ZC)  # centre of the headphone socket opening, prop frame
+# where the iPod lies in the reference layout (the earbuds' default route ends at its socket)
+IPOD_LAYOUT_AT = (0.1950231, -0.6100154, TABLE_Z)
+IPOD_LAYOUT_YAW = 0.3265814      # rad: the top edge aims at the seated figure's chest
+CORD_R = 0.0016
+# default anchors in the world-aligned cafe frame. Body anchors: the points of the seated figure the cord hangs from
+# (ears, jaw, throat, chest, belly) with the semantic bone each one belongs to; the cord then crosses the table's near
+# edge and lies on the table top into the iPod's socket (see _table_route).
+_BODY_ANCHORS = {
+    "earL": ((0.04954, -0.13868, 1.01082), "head"), "earR": ((-0.07113, -0.03310, 1.07307), "head"),
+    "jawL": ((-0.01364, -0.13661, 0.95669), "head"), "jawR": ((-0.09783, -0.06295, 1.00012), "head"),
+    "split": ((-0.01772, -0.11651, 0.89339), "neck"),
+    "chest": ((0.03507, -0.15392, 0.74756), "upper_body2"),
+    "belly": ((0.07439, -0.11579, 0.67146), "upper_body"),
+}
+_CORDS = (("earL", "jawL", "split"), ("earR", "jawR", "split"),
+          ("split", "chest", "belly", "edge", "lie1", "lie2", "plugin", "plug"))
+# control points of the jaw, chest and belly anchors hang about 1 cm below their anchor, tilted as those body parts were
+_SAG = {"jawL": (-0.002227, 0.002936, -0.009296), "jawR": (-0.002227, 0.002936, -0.009296),
+        "chest": (0.000095, 0.002813, -0.009596), "belly": (0.000011, 0.001736, -0.009848)}
+_BUD_ROT = (0.07437, 0.37036, -0.7188)                       # orientation of the seated head (Euler XYZ, rad)
+
+
+def _table_route():
+    """Waypoints of the cord from the table's near edge to the iPod socket in the reference layout (cafe frame)."""
+    s, c = math.sin(IPOD_LAYOUT_YAW), math.cos(IPOD_LAYOUT_YAW)
+    ax, ay, az = IPOD_LAYOUT_AT
+    px, py, pz = IPOD_PLUG
+    plug = geo.vec((ax + c * px - s * py, ay + s * px + c * py, az + pz))
+    out = geo.vec((-s, c, 0.0))                                # out of the socket = the iPod's top-edge direction
+    z = TABLE_Z + 0.0016
+    return {
+        "edge": geo.vec((0.150, -0.185, TABLE_Z + 0.004)),
+        "lie1": geo.vec((0.175, -0.300, z)),
+        "lie2": geo.vec((plug.x + out.x * 0.07, plug.y + out.y * 0.07, z)),
+        "plugin": plug + out * 0.012,
+        "plug": plug,
+    }, out
+
+
+name = kit.name
+root = kit.root
+K = kit.Kit(name, root, slots)
+mat = kit.materials.cafe_ipod.earbud_material(K)
+
+def tag(o):
+    o["earbud"] = 1
+    o.visible_shadow = True
+    return o
+
+route, out = _table_route()
+pos = {n: geo.vec(p) for n, (p, _bone) in _BODY_ANCHORS.items()}
+pos.update(route)
+anchors = {n: tag(K.empty(n, loc=p, size=0.01)) for n, p in pos.items()}
+lines, hooks = [], []
+for chain in _CORDS:
+    lines.append(np.array([pos[n] + geo.vec(_SAG.get(n, (0.0, 0.0, 0.0))) for n in chain]))
+    hooks += [anchors[n] for n in chain]
+cord = tag(kit.curve(K.oname("cord"), lines, mat, root, order=3, bevel_depth=CORD_R, bevel_resolution=2, resolution_u=12))
+for i, e in enumerate(hooks):
+    kit.hook(cord, f"hook{i}", e, [i])
+ends = np.concatenate(lines)                              # its box: that of its control points, each a metre in radius
+kit.by_box(cord, ends.min(0) - 1.0, ends.max(0) + 1.0)
+for n in ("earL", "earR"):
+    bm = geo.Poly()
+    geo.bm_uv_sphere(bm, 1.0, seg=14, rings=10)
+    tag(K.to_obj(f"{n}_mesh", bm, [mat], rot=_BUD_ROT, scale=(0.0085, 0.0075, 0.0085), parent=anchors[n]))
+# the jack: a short white sleeve on the plug end
+bm = geo.cone(12, 0.0028, 0.0028, 0.016)
+bm.smooth()
+yaw = math.atan2(out.x, -out.y)
+tag(K.to_obj("jack", bm, [mat], rot=(math.pi / 2, 0.0, yaw), parent=anchors["plugin"]))
+use = {
+    "anchor": [{"name": n, "point": [round(v, 5) for v in pos[n]], "object": anchors[n].name,
+                **({"bone": _BODY_ANCHORS[n][1]} if n in _BODY_ANCHORS else {})} for n in anchors],
+    "look": [{"name": n, "point": [round(v, 5) for v in pos[n]]} for n in ("earL", "earR", "plug")],
+}
+kit.card(K.card(use=use, origin="world", front="-Y"))

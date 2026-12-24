@@ -1,6 +1,6 @@
 #![cfg(feature = "clip")]
-//! `clip` against the Python it ports (`mkmmd.core.clip`, `mkmmd.core.fisheye`, and `Clip`, `Reach`, `Depth` of
-//! `mkmmd/blender/build/clip.py` and `mkmmd/blender/depth.py` re-implemented over arrays): the cases
+//! `clip` against the Python it ports (`clip`, `fisheye`, and `Clip`, `Reach`, `Depth` of
+//! `clip` and `depth` re-implemented over arrays): the cases
 //! `tests/clip_cases.py` wrote. Every search result is the Python's to the bit; a fisheye's reach within an ulp
 //! (Python's own `math.hypot`); the walk's depths within 1e-12 relative (the camera's inverse, LAPACK's there).
 
@@ -200,7 +200,18 @@ fn chunks() {
         let (mut idx, mut out) = (Vec::new(), Vec::new());
         search::chunks(&centres, size, &mut idx, &mut out);
         let got: Vec<Vec<u32>> = out.iter().map(|&(s, e)| idx[s as usize..e as usize].to_vec()).collect();
-        assert_eq!(got, want, "{} centres in chunks of {size}", centres.len());
+        // which of two equally far triangles goes with which half is free: the chunks are as many, as full and as tight
+        assert!(got.iter().map(Vec::len).eq(want.iter().map(Vec::len)), "{} centres in chunks of {size}", centres.len());
+        let mut all: Vec<u32> = got.iter().flatten().copied().collect();
+        all.sort_unstable();
+        assert!(all.into_iter().eq(0..centres.len() as u32), "every triangle in one chunk");
+        let spread = |v: &[Vec<u32>]| -> f64 {
+            v.iter().map(|c| (0..3).map(|a| {
+                let at = || c.iter().map(|&i| centres[i as usize][a]);
+                at().fold(f64::NEG_INFINITY, f64::max) - at().fold(f64::INFINITY, f64::min)
+            }).sum::<f64>()).sum()
+        };
+        assert!(spread(&got) <= 1.05 * spread(&want) + 1e-9, "{} centres in chunks of {size}: {} against {}", centres.len(), spread(&got), spread(&want));
     }
 }
 
@@ -281,7 +292,19 @@ fn least_depth() {
             let v = view_of(&c["view"]);
             let mut objs = Objects::of(&c["objects"]);
             let items = objs.items.clone();
-            let (d, at) = search::least_depth_of(&items, &mut objs, &v, &mut sc).unwrap();
+            let (d, tri, at) = search::least_depth_of(&items, &mut objs, &v, &mut sc, None).unwrap();
+            // begun from its own answer, or from a triangle that is not it, it is the same
+            for seed in [tri, tri.map(|(i, _)| (i, 0))] {
+                assert!(same(search::least_depth_of(&items, &mut objs, &v, &mut sc, seed).unwrap().0, d));
+            }
+            // of two as near as each other it names the first, whichever was tried before
+            let mut two = Objects::of(&c["objects"]);
+            two.items.extend(items.iter().cloned());
+            two.meshes.extend(Objects::of(&c["objects"]).meshes);
+            let doubled = two.items.clone();
+            for seed in [tri, tri.map(|(i, t)| (i + items.len(), t))] {
+                assert_eq!(search::least_depth_of(&doubled, &mut two, &v, &mut sc, seed).unwrap().2, at, "of two as near, by the one tried first");
+            }
             let want = get::<Arr>(c, "depth").f1();
             let wat: i64 = get(c, "at");
             assert!(same(d, want), "{} objects: {d} against {want}", items.len());
@@ -301,7 +324,11 @@ fn least_distance() {
             let cone = Cone::new(get::<Arr>(c, "half").f1(), cl::MARGIN);
             let mut objs = Objects::of(&c["objects"]);
             let items = objs.items.clone();
-            let (d, at) = search::least_distance_of(&items, &mut objs, &cone, &mut sc).unwrap();
+            let (d, tri, at) = search::least_distance_of(&items, &mut objs, &cone, &mut sc, None).unwrap();
+            // begun from its own answer, or from a triangle that is not it, it is the same
+            for seed in [tri, tri.map(|(i, _)| (i, 0))] {
+                assert!(same(search::least_distance_of(&items, &mut objs, &cone, &mut sc, seed).unwrap().0, d));
+            }
             let want = get::<Arr>(c, "depth").f1();
             let wat: i64 = get(c, "at");
             assert!(same(d, want), "{} objects in {cone:?}: {d} against {want}", items.len());
@@ -615,7 +642,7 @@ impl Pieces for BenchPieces<'_> {
     }
 }
 
-/// The search for one camera on 600 objects of 2 million triangles, against `mkmmd.core.clip`'s on the same arrays
+/// The search for one camera on 600 objects of 2 million triangles, against `clip`'s on the same arrays
 /// (its times in bench.json): `cargo test --release ... --test clip -- --ignored search_time --nocapture`.
 #[test]
 #[ignore]
@@ -634,11 +661,11 @@ fn search_time() {
         let want = &b.json["cameras"][k];
         for fisheye in [false, true] {
             let reps = 50;
-            let mut got = (0.0, None);
+            let mut got = (0.0, None, None);
             let t = std::time::Instant::now();
             for _ in 0..reps {
                 let mut p = BenchPieces { bench: &b, pieces: &pieces, boxes: vec![None; pieces.len()] };
-                got = if fisheye { search::least_distance_of(&items, &mut p, &cone, &mut sc) } else { search::least_depth_of(&items, &mut p, &view, &mut sc) }.unwrap();
+                got = if fisheye { search::least_distance_of(&items, &mut p, &cone, &mut sc, None) } else { search::least_depth_of(&items, &mut p, &view, &mut sc, None) }.unwrap();
             }
             let dt = t.elapsed().as_secs_f64() / reps as f64;
             let (wd, wa, ws) = if fisheye { ("distance", "dat", "distance_seconds") } else { ("depth", "at", "seconds") };
@@ -651,9 +678,9 @@ fn search_time() {
                 py / dt,
                 got.0,
                 rel(got.0, d),
-                got.1
+                got.2
             );
-            assert!(rel(got.0, d) <= 1e-12 && got.1 == Some(at as usize));
+            assert!(rel(got.0, d) <= 1e-12 && got.2 == Some(at as usize));
         }
     }
 }

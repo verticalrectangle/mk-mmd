@@ -1,4 +1,4 @@
-// inks: flat colours laid by coverages over the picture, in order (mkmmd.labels._ink: a label's box, its text, its
+// inks: flat colours laid by coverages over the picture, in order (labels._ink: a label's box, its text, its
 // leader; a stamp's letters): out = out * (1 - a) + colour * a, a = alpha x coverage, the coverage's top left at
 // (P.x0, P.y0) (it may stick out of the picture), or a solid box where there is none.
 

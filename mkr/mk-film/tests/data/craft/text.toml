@@ -1,0 +1,40 @@
+# the five crafts at once: two under a frame effect, one under them all, two over them
+[[text]]
+name = "tape"
+screen = true
+font = "label"
+craft = { kind = "emboss", rows = 2 }
+under = "glow"
+lyrics = { timeline = "timeline.json", line = 1, to = 4.0, leave = "peel" }
+
+[[text]]
+name = "note"
+extends = "tape"
+at = [0.05, 0.3]
+box = [0.4, 0.2]
+craft = { kind = "masking" }
+lyrics = { line = 2, leave = "cut" }
+
+[[text]]
+name = "sticker"
+screen = { anchor = "bottom" }
+font = "label"
+craft = { kind = "sticker" }
+under = true
+lyrics = { timeline = "timeline.json", line = 1, units = "words", to = 4.0, stagger = 0.4 }
+
+[[text]]
+name = "paper"
+screen = true
+font = "label"
+size = 0.03
+craft = { kind = "cutpaper", seed = 3 }
+lyrics = { timeline = "timeline.json", line = 2, to = 4.0, units = [{ words = [1, 2], at = [-0.1, 0.1], tilt = 5 }, { words = 3 }] }
+
+[[text]]
+name = "paint"
+screen = { anchor = "top" }
+font = "label"
+align = "left"
+craft = { kind = "brush", rim = 10 }
+lyrics = { timeline = "timeline.json", line = 2, to = 4.0, leave = "wipe" }

@@ -1,4 +1,4 @@
-// stack (mkmmd.stack.lay; StackFx._stack): each layer laid within its box of the picture as mkmmd.stack.lay lays it, so
+// stack (stack.lay; StackFx._stack): each layer laid within its box of the picture as stack.lay lays it, so
 // its warp samples where the CPU's does. Each figure is cut over the box of the picture it covers at all (its support,
 // fx/stack.rs: from its layer, or found here by `support`), its coverage a single-float plane over that box and its
 // picture times it a vec4 one; `cut` and `cut1` copy a layer's part of them (reflected about x = P.flip / 2 for a
@@ -15,7 +15,7 @@ struct Params {
     ch: u32,
     flip: i32,          // cut: x of the picture shows x' = flip - x of the figure; < 0: not reflected
     slot: u32,          // support: where its box goes in `boxes`
-    fill: u32,          // layer_box: 1 a flat colour
+    fill: u32,          // layer_box: 1 a flat colour, 2 a print (its own coverage in pic's .w)
     edged: u32,
     shadow: u32,
     ax0: u32,           // cut, support: the box of the picture the cut planes cover (left, top, width, height)
@@ -131,6 +131,9 @@ fn layer_box(@builtin(global_invocation_id) id: vec3<u32>) {
         col = P.colour.xyz * c;
     }
     var a = c;
+    if (P.fill == 2u) {
+        a = pic[i].w;
+    }
     if (P.alpha < 1.0) {
         col = col * P.alpha;
         a = a * P.alpha;

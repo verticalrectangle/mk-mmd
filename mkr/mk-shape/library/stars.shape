@@ -1,0 +1,198 @@
+"""    [[prop]]
+    name = "tightrope"
+    card = "library:line"
+    at = [-2.0, 0.0, 0.0]
+    slots = { length = 40, ticks = 0.6, bar = 4, ripples = [[3.79, 4.5, -0.04]] }   # [t, x, amp]
+    [[key]]                                   # the line retracts into its +X end and shoots back out
+    target = "tightrope"
+    prop = "extent"
+    keys = [[17.36, 1.0], [17.42, 0.0], [17.83, 0.0], [17.86, 1.0]]
+
+    [[prop]]
+    name = "bh"
+    card = "library:hole"                     # a black sphere: root property `breathe` scales it
+    at = [38.0, 0.0, 0.0]
+    slots = { radius = 1.6 }
+
+    [[prop]]
+    name = "board"
+    card = "library:round_board"              # rings `board_r<i>` turn by omega_i * `phase`; overlays `board_hot_r<i>s<j>`
+    at = [38.0, 0.0, 0.0]
+    slots = { inner = 2.4, width = 0.9, rings = 6, sectors = 16 }
+
+    [[prop]]
+    name = "knight1"
+    card = "library:chess"
+    parent = "board_r3"                       # it rides the ring
+    slots = { piece = "knight", height = 2.2, color = "#F4F6FF", metal = 0.6 }
+
+    [[prop]]
+    name = "sky"
+    card = "library:stars"                    # flat stars facing -Y: [x, z, size, t] in the root's frame
+    at = [0.0, 3.0, 0.0]
+    slots = { points = [[1.0, 2.2, 1.0, 0.0], [1.6, 2.6, 0.8, 0.38]], lines = true }
+
+    [[prop]]
+    name = "ground"
+    card = "library:floor"                    # to the horizon: mirror | chess | grid | asphalt
+    slots = { kind = "chess", cell = 2.0, color = "text", fade = [40, 220] }   # fade_to = "clear": the world beyond
+
+    [[prop]]
+    name = "warp"
+    card = "library:starfield"                # streaks along -X past the root, two tiles leapfrogging
+    slots = { speed = 14, streak = 1.2, surge = [[11.0, 0.0], [12.2, 90.0]] }
+
+    [[prop]]
+    name = "accretion"
+    card = "library:disc"                     # a glowing ring round the hole, its streaks orbiting (Kepler)
+    at = [38.0, 0.0, 0.0]
+    rot = [12.0, 0.0, 0.0]
+    slots = { inner = 2.0, outer = 7.5, color = "iris", spin = 0.3 }
+
+Objects: line `<name>_seg<k>` (k from the anchor) and `<name>_tick<j>` (tagged `mk_line`), hole `<name>_shadow` (tagged
+`mk_hole` = its radius), board `<name>_r<i>` and `<name>_hot_r<i>s<j>` (hidden: a [[key]] on `hide_render` shows an
+attacked square), chess `<name>_piece`, stars `<name>_star<i>` and `<name>_line<i>` (from star i to i + 1), floor
+`<name>_floor`, starfield `<name>_tile0` / `<name>_tile1`, disc `<name>_disc`.
+Materials `<name>_line`, `<name>_shadow`, `<name>_light` / `<name>_dark` / `<name>_hot`, `<name>_piece`, `<name>_star`,
+`<name>_floor`, `<name>_disc`: a vector look's `[vector] materials` rules give them tones by these names."""
+import math
+
+import numpy as np
+
+STARS = {"points": [], "kind": 4, "inner": 0.3, "size": 0.12, "depth": 0.004, "lines": True, "line_width": 0.01,
+         "flash": 0.35, "gain": 1.8, "draw": 0.12, "color": "text"}
+MIN_SCALE = 0.0005           # never exactly 0: a singular matrix upsets everything that inverts one
+
+
+def options(defaults, slots, what):
+    """The prop's options: `defaults` with the `slots` given laid over them. A slot that is no option and no palette
+    colour override (`#hex` under a palette slot's name) is a SpaceError listing the options."""
+    out = {k: (dict(v) if isinstance(v, dict) else list(v) if isinstance(v, list) else v) for k, v in defaults.items()}
+    colours = set(kit.PALETTES["rose-pine"])
+    for k, v in (slots or {}).items():
+        if k in out:
+            out[k] = v
+        elif not (k in colours and isinstance(v, str)):
+            raise ValueError(f"{what}: unknown option {k!r} (options: {', '.join(sorted(defaults))})")
+    return out
+
+
+def _positive(o, keys, what):
+    for k in keys:
+        if not isinstance(o[k], (int, float)) or o[k] <= 0:
+            raise ValueError(f"{what}: {k} must be a positive number, not {o[k]!r}")
+
+
+# ================================================================================================================ stars
+def stars_options(slots):
+    o = options(STARS, slots, "stars")
+    if not isinstance(o["kind"], int) or o["kind"] < 3:
+        raise ValueError(f"stars: kind is the number of points (3 or more), not {o['kind']!r}")
+    if not 0 < o["inner"] < 1:
+        raise ValueError("stars: inner is the inner radius as a share of the outer, between 0 and 1")
+    _positive(o, ("size", "depth", "flash", "gain", "line_width", "draw"), "stars")
+    pts = []
+    for i, p in enumerate(o["points"]):
+        if not (isinstance(p, (list, tuple)) and len(p) in (3, 4) and all(isinstance(v, (int, float)) for v in p)):
+            raise ValueError(f"stars: points[{i}] is [x, z, size] or [x, z, size, t] (metres in the picture's plane, "
+                             f"a size factor, the clip second it flashes)")
+        pts.append([float(v) for v in p] + ([None] if len(p) == 3 else []))
+    o["points"] = pts
+    return o
+
+
+def star_outline(n, inner):
+    """A star of n points (outer radius 1, inner `inner`), the first point up, counter-clockwise."""
+    k = np.arange(2 * n)
+    a = 0.5 * math.pi + k * math.pi / n
+    r = np.where(k % 2 == 0, 1.0, inner)
+    return np.stack([r * np.cos(a), r * np.sin(a)], 1)
+
+
+def star_mesh(n, inner, size, depth):
+    """A flat star `size` m to its points, `depth` thick, facing -Y (its points in the x-z plane)."""
+    P = star_outline(n, inner) * size
+    return geo.rounded_panel(P, depth, r_edge=min(depth * 0.4, size * 0.05), n=1).rot(90.0, 0.0, 0.0)
+
+
+def flash(ts, t0, length, gain):
+    """A star's scale over clip seconds `ts`: 1, up to `gain` at t0 (a fast rise over a tenth of `length`), back to 1 by
+    t0 + length (a smooth fall)."""
+    ts = np.asarray(ts, float)
+    up = np.clip((ts - (t0 - 0.1 * length)) / (0.1 * length), 0.0, 1.0)
+    down = np.clip((ts - t0) / (0.9 * length), 0.0, 1.0)
+    s = np.where(ts < t0, up, 1.0 - down * down * (3 - 2 * down))
+    return 1.0 + (gain - 1.0) * s
+
+
+def bar_mesh(length, width):
+    """A thin rod along +X from the origin: a constellation's line, scaled along X as it draws itself."""
+    return geo.tube(np.array([[0.0, 0.0, 0.0], [length, 0.0, 0.0]]), width / 2.0, sides=6)
+
+
+def _colour(spec, slots):
+    palette = {k: v for k, v in slots.items() if isinstance(v, str) and (v.startswith("#") or k in kit.PALETTES["rose-pine"])}
+    return kit.linear(kit.resolve(spec, palette))
+
+
+def _clock():
+    frames = np.arange(kit.clock.start, kit.clock.end + 1)
+    return frames, (frames - kit.clock.frame0) / kit.clock.fps
+
+
+def _bounds(lo, hi):
+    return {"min": [round(float(v), 4) for v in lo], "max": [round(float(v), 4) for v in hi]}
+
+
+# ================================================================================================================ stars
+
+
+name = kit.name
+root = kit.root
+o = stars_options(slots)
+mat = kit.materials.hearts.material(f"{name}_star", _colour(o["color"], slots or {}), 3.0)
+frames, ts = _clock()
+star = star_mesh(int(o["kind"]), float(o["inner"]), float(o["size"]), float(o["depth"]))
+pts = o["points"]
+me = None
+for i, (x, z, size, t) in enumerate(pts):
+    if me is None:
+        me, _ = kit.mesh_data(f"{name}_star", star, lambda _r: mat)
+    ob = kit.object(f"{name}_star{i}", me, root)
+    ob.location = (x, 0.0, z)
+    ob.scale = (size, size, size)
+    kit.exempt(ob, "a drawn star")
+    if t is not None:
+        s = flash(ts, t, float(o["flash"]), float(o["gain"])) * size
+        keep = np.flatnonzero(np.abs(np.diff(s, prepend=s[0])) > 1e-6)
+        if len(keep):
+            sel = np.unique(np.clip(np.concatenate([keep - 1, keep]), 0, len(frames) - 1))
+            for c in range(3):
+                kit.set_fcurve(ob, "scale", c, frames[sel], s[sel], interp="LINEAR")
+drawn = 0
+if o["lines"]:
+    for i in range(len(pts) - 1):
+        (x0, z0, _, _), (x1, z1, _, t1) = pts[i], pts[i + 1]
+        length = float(np.hypot(x1 - x0, z1 - z0))
+        if length < 1e-6:
+            continue
+        ob = kit.mesh_object(f"{name}_line{i}", bar_mesh(length, float(o["line_width"])), root,
+                            lambda _r: mat, loc=(x0, 0.002, z0))
+        ob.rotation_mode = "XYZ"
+        ob.rotation_euler = (0.0, -float(np.arctan2(z1 - z0, x1 - x0)), 0.0)
+        kit.exempt(ob, "a constellation's line")
+        if t1 is not None:                                          # it draws itself toward the star as it flashes
+            d = float(o["draw"])
+            grow = np.clip((ts - (t1 - d)) / d, MIN_SCALE, 1.0)
+            kit.set_fcurve(ob, "scale", 0, frames, grow, interp="LINEAR")
+        drawn += 1
+if pts:
+    P = np.array([[p[0], p[1]] for p in pts])
+    pad = float(o["size"]) * max(float(o["gain"]), 1.0) * max(p[2] for p in pts)
+    lo, hi = P.min(0) - pad, P.max(0) + pad
+else:
+    lo, hi = np.zeros(2), np.zeros(2)
+kit.card({"size": [round(float(hi[0] - lo[0]), 4), round(float(o["depth"]), 4), round(float(hi[1] - lo[1]), 4)],
+        "origin": "keep", "front": "-Y", "blocks": False, "layers": [],
+        "bounds": _bounds((lo[0], -float(o["depth"]), lo[1]), (hi[0], 0.0, hi[1])),
+        "stars": {"count": len(pts), "lines": drawn}})

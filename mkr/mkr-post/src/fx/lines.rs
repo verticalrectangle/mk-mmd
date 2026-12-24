@@ -1,5 +1,5 @@
 //! OpenCV 5's antialiased lines on 8-bit masks (imgproc/src/drawing.cpp: cv::line and cv::polylines with LINE_AA and
-//! a shift), as mkmmd.fuse.stroke and mkmmd.thread.coverage draw them, byte for byte (shaders/fx_lines.wgsl).
+//! a shift), as fuse.stroke and thread.coverage draw them, byte for byte (shaders/fx_lines.wgsl).
 //!
 //! A segment is one ThickLine call: a line of thickness 1 is LineAA (a walk along the major axis blending three pixels
 //! a step toward the colour, `v += ((c - v) * a + 127) >> 8` twice, each pixel's weight from the filter, slope and end
@@ -19,7 +19,7 @@ use super::Ctx;
 
 const SRC: &str = include_str!("../shaders/fx_lines.wgsl");
 
-/// One cv2.line call (mkmmd.fuse.segment, mkmmd.thread.outline): its ends in fixed point (`shift` bits: ax, ay, bx,
+/// One cv2.line call (fuse.segment, thread.outline): its ends in fixed point (`shift` bits: ax, ay, bx,
 /// by), the byte it draws, its thickness and its round caps (bit 0 at the first end, bit 1 at the second: cv2.line
 /// draws both; cv2.polylines its first segment's both and the second end of each after).
 pub type Segment = [i64; 7];
@@ -52,6 +52,7 @@ pub const FILTER: [i32; 64] = [
 
 /// drawing.cpp's SinTable: sin of whole degrees 0..450 as float literals.
 #[rustfmt::skip]
+#[allow(clippy::excessive_precision, clippy::approx_constant)] // the table as it is written there
 const SIN: [f32; 451] = [
     0.0000000, 0.0174524, 0.0348995, 0.0523360, 0.0697565, 0.0871557, 0.1045285, 0.1218693,
     0.1391731, 0.1564345, 0.1736482, 0.1908090, 0.2079117, 0.2249511, 0.2419219, 0.2588190,
@@ -206,8 +207,7 @@ impl Tables {
         let color = s[4].clamp(0, 255) as u32;
         let thickness = s[5];
         let flags = s[6];
-        self.seen = None;
-        self.first = self.prims.len() / PRIM;
+        self.open();
         if thickness <= 1 {
             self.line_aa(p0, p1, color);
         } else {
@@ -231,10 +231,39 @@ impl Tables {
                 p0 = p1;
             }
         }
+        self.close();
+    }
+
+    /// The primitives worked out from here to `close` are one group's.
+    fn open(&mut self) {
+        self.seen = None;
+        self.first = self.prims.len() / PRIM;
+    }
+
+    fn close(&mut self) {
         if let Some(b) = self.seen {
             let n = self.prims.len() / PRIM - self.first;
             self.groups.extend(b.iter().map(|&v| v as i32 as u32));
             self.groups.extend_from_slice(&[self.first as u32, n as u32, 0, 0]);
+        }
+    }
+
+    /// One shape of a mask, in fixed point (`shift` bits).
+    fn shape(&mut self, s: &Shape, shift: u32) {
+        let up = XY_SHIFT - shift;
+        match s {
+            Shape::Line(s) => self.segment(s, shift),
+            Shape::Convex(v, color) => {
+                let v: Vec<Pt> = v.iter().map(|p| (p[0] << up, p[1] << up)).collect();
+                self.open();
+                self.fill_convex(&v, *color as u32);
+                self.close();
+            }
+            Shape::Disc(c, r, color) => {
+                self.open();
+                self.fill_convex(&cap((c[0] << up, c[1] << up), r << up), *color as u32);
+                self.close();
+            }
         }
     }
 
@@ -449,14 +478,53 @@ pub fn mask_bytes(n: usize, w: u32, h: u32) -> u64 {
 
 /// `masks` (each a list of segments, in the order cv2 draws them, ends with `shift` fractional bits) drawn on masks
 /// of w x h starting at 0, into `out` one after another (a u32 a pixel: mask_bytes).
-pub fn draw(cx: &mut Ctx, masks: &[&[Segment]], shift: u32, (w, h): (u32, u32), out: &wgpu::Buffer) {
+pub fn draw(cx: &mut Ctx, masks: &[&[Segment]], shift: u32, size: (u32, u32), out: &wgpu::Buffer) {
+    raster(cx, masks, |t, s| t.segment(s, shift), size, out);
+}
+
+/// What a mask is drawn of with LINE_AA besides lines (cv2.line): a filled convex polygon (cv2.fillConvexPoly) and a
+/// filled circle (cv2.circle), each with the byte it draws.
+pub enum Shape {
+    Line(Segment),
+    Convex(Vec<[i64; 2]>, u8),
+    Disc([i64; 2], i64, u8),
+}
+
+/// cv2.polylines(points, closed, thickness): its segments with the caps OpenCV gives each.
+pub fn path(points: &[[i64; 2]], closed: bool, thickness: i64, color: i64, out: &mut Vec<Shape>) {
+    let n = points.len();
+    if n == 0 {
+        return;
+    }
+    let (mut p, first) = if closed { (points[n - 1], 0) } else { (points[0], 1) };
+    let mut flags = if closed { 2 } else { 3 };
+    for q in &points[first..] {
+        out.push(Shape::Line([p[0], p[1], q[0], q[1], color, thickness, flags]));
+        p = *q;
+        flags = 2;
+    }
+}
+
+/// The points cv2.circle draws a circle's line through (`shift` fractional bits, those of the centre and radius).
+pub fn circle(c: [i64; 2], r: i64, shift: u32) -> Vec<[i64; 2]> {
+    let up = XY_SHIFT - shift;
+    // (lost past `shift`: the raster takes whole steps of it, a 4096th of a px)
+    cap((c[0] << up, c[1] << up), r << up).iter().map(|p| [(p.0 + (1 << up >> 1)) >> up, (p.1 + (1 << up >> 1)) >> up]).collect()
+}
+
+/// `draw` for masks of any shapes.
+pub fn shapes(cx: &mut Ctx, masks: &[&[Shape]], shift: u32, size: (u32, u32), out: &wgpu::Buffer) {
+    raster(cx, masks, |t, s| t.shape(s, shift), size, out);
+}
+
+fn raster<T>(cx: &mut Ctx, masks: &[&[T]], put: impl Fn(&mut Tables, &T), (w, h): (u32, u32), out: &wgpu::Buffer) {
     let mut t = Tables { w: w as i64, h: h as i64, prims: Vec::new(), bands: Vec::new(), groups: Vec::new(), seen: None,
                          first: 0 };
     let mut ranges = Vec::with_capacity(masks.len());
-    for segs in masks {
+    for shapes in masks {
         let g0 = t.groups.len() / GROUP;
-        for s in segs.iter() {
-            t.segment(s, shift);
+        for s in shapes.iter() {
+            put(&mut t, s);
         }
         ranges.push((g0 as u32, (t.groups.len() / GROUP - g0) as u32));
     }

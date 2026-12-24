@@ -9,11 +9,9 @@ publish.workspace = true
 [lib]
 path = "src/lib.rs"
 
-[[bin]]
-name = "mkr-post"
-path = "src/main.rs"
-
 [dependencies]
+image.workspace = true
+mk-base.workspace = true
 anyhow.workspace = true
 mkr-gpulock.workspace = true
 bytemuck.workspace = true

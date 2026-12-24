@@ -1,5 +1,5 @@
-//! slab (mkmmd.framefx.slab_cover, FrameFx._slab): Persona's slanted bar slamming in and flung off, drawn at the
-//! places it stands at over its shutter (shaders/fx_slab.wgsl); mkmmd.gpufx.slab works them out with FrameFx.slab_at.
+//! slab (framefx.slab_cover, FrameFx._slab): Persona's slanted bar slamming in and flung off, drawn at the
+//! places it stands at over its shutter (shaders/fx_slab.wgsl); slab works them out with FrameFx.slab_at.
 
 use std::sync::Arc;
 

@@ -1,6 +1,6 @@
 //! The scene file: what a saved scene holds that the evaluator reads (objects, armatures, constraints, curves, drivers).
 //!
-//! `mkmmd/blender/scene_dump.py` writes it from Blender (docs/native_build.md, "The scene file"): a folder with
+//! `scene_dump` writes it from Blender (docs/native_build.md, "The scene file"): a folder with
 //! `scene.json` (the structure) and the raw little-endian arrays it names (every F-curve's keys). [`Scene::read`]
 //! reads it whole; [`Scene::from_json`] builds one from the structure's text and key arrays already in memory (a
 //! caller's, shared without a copy: [`Shared`]). Constraints, modifiers, F-curve modifiers, cameras, lights, curves'
@@ -8,45 +8,49 @@
 //! are kept generically, every simple RNA property of the thing in a [`Props`] map, read through the [`Generic`]
 //! accessors, whose `Err` names the thing and the missing key. Values are Blender's 32-bit floats widened to `f64`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use rayon::prelude::*;
+use serde_json::value::RawValue;
 use serde_json::{Map, Value};
 
 use crate::math::{DMat4, DVec3, mat4_rows};
 
+mod edit;
 mod patch;
+mod props;
+
+pub use edit::{Fragment, Kind, PartCollection, Record};
+pub use props::{Bag, Key, Refer, Val};
 
 /// The version of the format this reader reads (`format` in `scene.json`).
 pub const FORMAT: u32 = 1;
 
-/// Generic properties: every simple RNA property of a constraint, modifier, camera... by its Blender name. A value is
-/// a number (or the string `"inf"`, `"-inf"`, `"nan"`), a boolean, a string (an enum's identifier), a list (an
-/// array, a matrix row-major, an enum flag set), a datablock `{"id_type", "name"}` or `null`, or a nested object
-/// (a settings struct, as a camera's `dof`).
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+/// Generic properties: every simple RNA property of a constraint, modifier, camera... by its Blender name, as
+/// open-ended values ([`Val`]). Cloning shares them.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct Props(pub Map<String, Value>);
+pub struct Props(pub Bag);
 
 /// A datablock named by a property.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IdRef {
     /// Blender's ID type (`OBJECT`, `KEY`, `MATERIAL`...).
     pub id_type: String,
     pub name: String,
     /// The library file of a linked datablock.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub library: Option<String>,
 }
 
 /// `custom_ranges`: `[min, max]` by ID property name (a bound may be `"inf"`).
 fn ranges<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HashMap<String, [f64; 2]>, D::Error> {
-    let raw = HashMap::<String, [Value; 2]>::deserialize(d)?;
+    let raw = HashMap::<String, [Val; 2]>::deserialize(d)?;
     raw.into_iter()
         .map(|(k, [lo, hi])| match (number(&lo), number(&hi)) {
             (Some(lo), Some(hi)) => Ok((k, [lo, hi])),
@@ -55,17 +59,15 @@ fn ranges<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HashMap<String, [f64
         .collect()
 }
 
-fn number(v: &Value) -> Option<f64> {
-    match v {
-        Value::Number(n) => n.as_f64(),
-        Value::String(s) => match s.as_str() {
-            "inf" => Some(f64::INFINITY),
-            "-inf" => Some(f64::NEG_INFINITY),
-            "nan" => Some(f64::NAN),
-            _ => None,
-        },
-        _ => None,
-    }
+fn number(v: &Val) -> Option<f64> {
+    v.as_f64()
+}
+
+/// `custom_ranges` in the file's form, by name.
+fn write_ranges<S: serde::Serializer>(r: &HashMap<String, [f64; 2]>, s: S) -> Result<S::Ok, S::Error> {
+    let mut v: Vec<_> = r.iter().map(|(k, [lo, hi])| (k, [Val::Num(*lo), Val::Num(*hi)])).collect();
+    v.sort_unstable_by_key(|x| x.0);
+    s.collect_map(v)
 }
 
 /// Typed access to a thing's generic [`Props`]; an `Err` names the thing and the key (missing, or not of the type
@@ -78,7 +80,7 @@ pub trait Generic {
     fn has(&self, key: &str) -> bool {
         self.props().0.contains_key(key)
     }
-    fn get(&self, key: &str) -> Result<&Value> {
+    fn get(&self, key: &str) -> Result<&Val> {
         self.props().0.get(key).ok_or_else(|| anyhow!("{}: no property '{key}'", self.label()))
     }
     fn f64(&self, key: &str) -> Result<f64> {
@@ -108,20 +110,20 @@ pub trait Generic {
     fn i64s(&self, key: &str) -> Result<Vec<i64>> {
         let v = self.get(key)?;
         v.as_array()
-            .and_then(|a| a.iter().map(Value::as_i64).collect())
+            .and_then(|a| a.iter().map(Val::as_i64).collect())
             .ok_or_else(|| anyhow!("{}: property '{key}' is not an array of integers: {v}", self.label()))
     }
     fn bools(&self, key: &str) -> Result<Vec<bool>> {
         let v = self.get(key)?;
         v.as_array()
-            .and_then(|a| a.iter().map(Value::as_bool).collect())
+            .and_then(|a| a.iter().map(Val::as_bool).collect())
             .ok_or_else(|| anyhow!("{}: property '{key}' is not an array of booleans: {v}", self.label()))
     }
     /// An enum flag set.
     fn flags(&self, key: &str) -> Result<Vec<&str>> {
         let v = self.get(key)?;
         v.as_array()
-            .and_then(|a| a.iter().map(Value::as_str).collect())
+            .and_then(|a| a.iter().map(Val::as_str).collect())
             .ok_or_else(|| anyhow!("{}: property '{key}' is not a set of identifiers: {v}", self.label()))
     }
     fn vec3(&self, key: &str) -> Result<DVec3> {
@@ -140,18 +142,16 @@ pub trait Generic {
     }
     /// A datablock pointer: `None` when it is empty.
     fn id(&self, key: &str) -> Result<Option<IdRef>> {
-        let v = self.get(key)?;
-        if v.is_null() {
-            return Ok(None);
+        match self.get(key)? {
+            Val::Null => Ok(None),
+            Val::Id(i) => Ok(Some((**i).clone())),
+            v => Err(anyhow!("{}: property '{key}' is not a datablock: {v}", self.label())),
         }
-        IdRef::deserialize(v)
-            .map(Some)
-            .map_err(|_| anyhow!("{}: property '{key}' is not a datablock: {v}", self.label()))
     }
     /// A nested settings struct (a camera's `dof`, a hook's `falloff_curve`).
     fn nested(&self, key: &str) -> Result<Props> {
         match self.get(key)? {
-            Value::Object(m) if !m.contains_key("id_type") => Ok(Props(m.clone())),
+            Val::Map(m) => Ok(Props(m.clone())),
             v => bail!("{}: property '{key}' is not a settings struct: {v}", self.label()),
         }
     }
@@ -167,7 +167,7 @@ impl Generic for Props {
 }
 
 /// The scene's own settings.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SceneInfo {
     pub name: String,
     pub frame_start: i32,
@@ -188,7 +188,7 @@ pub struct SceneInfo {
     pub markers: Vec<Marker>,
     pub custom: Props,
     /// The hard ranges writes to numeric ID properties clamp to (their UI data's `min`, `max`), by name.
-    #[serde(default, deserialize_with = "ranges")]
+    #[serde(default, deserialize_with = "ranges", serialize_with = "write_ranges")]
     pub custom_ranges: HashMap<String, [f64; 2]>,
     /// ID properties' UI defaults (what the NLA takes for a channel nothing plays), by name.
     #[serde(default)]
@@ -223,7 +223,7 @@ pub struct SceneInfo {
 }
 
 /// A scene's rigid body world.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RigidBodyWorld {
     pub enabled: bool,
     /// The collection of its rigid bodies.
@@ -246,7 +246,7 @@ impl Generic for RigidBodyWorld {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Marker {
     pub name: String,
     pub frame: i32,
@@ -254,7 +254,7 @@ pub struct Marker {
 }
 
 /// A collection (the scene's master collection first) with its children and objects by name.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Collection {
     pub name: String,
     pub children: Vec<String>,
@@ -264,20 +264,20 @@ pub struct Collection {
     pub hide_select: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ViewLayer {
     pub name: String,
     #[serde(rename = "use")]
     pub enabled: bool,
     /// By collection name (the master collection as `Scene Collection`).
-    pub layer_collections: HashMap<String, LayerCollection>,
+    pub layer_collections: BTreeMap<String, LayerCollection>,
     /// The scene's objects hidden in this view layer by the outliner's eye (`hide_set`, `hide_get(view_layer=)`): the
     /// view layer's depsgraph leaves them out (its `object_instances` do not have them), as it does `hide_viewport`.
     #[serde(default)]
     pub hidden: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LayerCollection {
     pub exclude: bool,
     pub hide_viewport: bool,
@@ -286,7 +286,7 @@ pub struct LayerCollection {
 }
 
 /// A constraint of an object or a pose bone, in its stack's order.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Constraint {
     /// Blender's `type` (`IK`, `COPY_ROTATION`...).
     #[serde(rename = "type")]
@@ -311,7 +311,7 @@ impl Generic for Constraint {
 }
 
 /// An object's modifier, in its stack's order.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Modifier {
     #[serde(rename = "type")]
     pub kind: String,
@@ -320,12 +320,12 @@ pub struct Modifier {
     /// (row-major), `center`.
     pub props: Props,
     /// A Mesh Cache's file, absolute.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
     /// Its ID properties (a Geometry Nodes modifier's inputs, `m["Socket_2"]`), with their UI ranges and defaults.
     #[serde(default)]
     pub custom: Props,
-    #[serde(default, deserialize_with = "ranges")]
+    #[serde(default, deserialize_with = "ranges", serialize_with = "write_ranges")]
     pub custom_ranges: HashMap<String, [f64; 2]>,
     #[serde(default)]
     pub custom_defaults: Props,
@@ -341,7 +341,7 @@ impl Generic for Modifier {
 }
 
 /// An F-curve modifier: its generic properties (`type`, `mute`, `influence`, a Generator's `coefficients`...).
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct FModifier {
     pub props: Props,
@@ -358,12 +358,12 @@ impl Generic for FModifier {
         &self.props
     }
     fn label(&self) -> String {
-        let kind = self.props.0.get("type").and_then(Value::as_str).unwrap_or("?");
+        let kind = self.props.0.get("type").and_then(Val::as_str).unwrap_or("?");
         format!("F-curve modifier ({kind})")
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Object {
     pub name: String,
     /// Blender's `type` (`MESH`, `EMPTY`, `ARMATURE`, `CAMERA`, `CURVE`...).
@@ -407,7 +407,7 @@ pub struct Object {
     /// ID properties (`object["name"]`).
     pub custom: Props,
     /// The hard ranges writes to numeric ID properties clamp to (their UI data's `min`, `max`), by name.
-    #[serde(default, deserialize_with = "ranges")]
+    #[serde(default, deserialize_with = "ranges", serialize_with = "write_ranges")]
     pub custom_ranges: HashMap<String, [f64; 2]>,
     /// ID properties' UI defaults (what the NLA takes for a channel nothing plays), by name.
     #[serde(default)]
@@ -425,7 +425,7 @@ impl Generic for Object {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Pose {
     /// `LEGACY` or `ITASC`.
     pub ik_solver: String,
@@ -451,7 +451,7 @@ impl Pose {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PoseBone {
     pub name: String,
     pub rotation_mode: String,
@@ -489,7 +489,7 @@ pub struct PoseBone {
     pub mmd_bone: Option<Props>,
     pub custom: Props,
     /// The hard ranges writes to numeric ID properties clamp to (their UI data's `min`, `max`), by name.
-    #[serde(default, deserialize_with = "ranges")]
+    #[serde(default, deserialize_with = "ranges", serialize_with = "write_ranges")]
     pub custom_ranges: HashMap<String, [f64; 2]>,
     /// ID properties' UI defaults (what the NLA takes for a channel nothing plays), by name.
     #[serde(default)]
@@ -515,7 +515,7 @@ impl PoseBone {
 }
 
 /// A bone collection of an armature.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BoneCollection {
     pub name: String,
     pub parent: Option<String>,
@@ -527,7 +527,7 @@ pub struct BoneCollection {
 }
 
 /// Armature data: its bones at rest.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Armature {
     pub name: String,
     /// `POSE` or `REST`.
@@ -539,14 +539,14 @@ pub struct Armature {
     pub collections: Vec<BoneCollection>,
     pub custom: Props,
     /// The hard ranges writes to numeric ID properties clamp to (their UI data's `min`, `max`), by name.
-    #[serde(default, deserialize_with = "ranges")]
+    #[serde(default, deserialize_with = "ranges", serialize_with = "write_ranges")]
     pub custom_ranges: HashMap<String, [f64; 2]>,
     /// ID properties' UI defaults (what the NLA takes for a channel nothing plays), by name.
     #[serde(default)]
     pub custom_defaults: Props,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Bone {
     pub name: String,
     pub parent: Option<String>,
@@ -575,14 +575,14 @@ pub struct Bone {
     pub hide: bool,
     pub custom: Props,
     /// The hard ranges writes to numeric ID properties clamp to (their UI data's `min`, `max`), by name.
-    #[serde(default, deserialize_with = "ranges")]
+    #[serde(default, deserialize_with = "ranges", serialize_with = "write_ranges")]
     pub custom_ranges: HashMap<String, [f64; 2]>,
     /// ID properties' UI defaults (what the NLA takes for a channel nothing plays), by name.
     #[serde(default)]
     pub custom_defaults: Props,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Mesh {
     pub name: String,
     pub shape_keys: Option<String>,
@@ -592,7 +592,7 @@ pub struct Mesh {
     pub materials: Vec<Option<String>>,
     pub custom: Props,
     /// The hard ranges writes to numeric ID properties clamp to (their UI data's `min`, `max`), by name.
-    #[serde(default, deserialize_with = "ranges")]
+    #[serde(default, deserialize_with = "ranges", serialize_with = "write_ranges")]
     pub custom_ranges: HashMap<String, [f64; 2]>,
     /// ID properties' UI defaults (what the NLA takes for a channel nothing plays), by name.
     #[serde(default)]
@@ -600,7 +600,7 @@ pub struct Mesh {
 }
 
 /// A shape key datablock (`Key`): its blocks' settings, not their vertex data.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ShapeKeys {
     pub name: String,
     /// The mesh, curve or lattice it belongs to.
@@ -611,14 +611,14 @@ pub struct ShapeKeys {
     pub blocks: Vec<KeyBlock>,
     pub custom: Props,
     /// The hard ranges writes to numeric ID properties clamp to (their UI data's `min`, `max`), by name.
-    #[serde(default, deserialize_with = "ranges")]
+    #[serde(default, deserialize_with = "ranges", serialize_with = "write_ranges")]
     pub custom_ranges: HashMap<String, [f64; 2]>,
     /// ID properties' UI defaults (what the NLA takes for a channel nothing plays), by name.
     #[serde(default)]
     pub custom_defaults: Props,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KeyBlock {
     pub name: String,
     pub value: f64,
@@ -632,7 +632,7 @@ pub struct KeyBlock {
 }
 
 /// Curve data (`Curve`, `TextCurve`, `SurfaceCurve`).
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CurveData {
     pub name: String,
     /// The RNA type: `Curve`, `TextCurve`, `SurfaceCurve`.
@@ -647,7 +647,7 @@ pub struct CurveData {
     pub splines: Vec<Spline>,
     pub custom: Props,
     /// The hard ranges writes to numeric ID properties clamp to (their UI data's `min`, `max`), by name.
-    #[serde(default, deserialize_with = "ranges")]
+    #[serde(default, deserialize_with = "ranges", serialize_with = "write_ranges")]
     pub custom_ranges: HashMap<String, [f64; 2]>,
     /// ID properties' UI defaults (what the NLA takes for a channel nothing plays), by name.
     #[serde(default)]
@@ -663,7 +663,7 @@ impl Generic for CurveData {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Spline {
     /// `POLY`, `NURBS`, `BEZIER`.
     #[serde(rename = "type")]
@@ -684,7 +684,7 @@ impl Generic for Spline {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SplinePoint {
     /// `(x, y, z, w)`: `w` is the NURBS weight.
     pub co: [f64; 4],
@@ -694,7 +694,7 @@ pub struct SplinePoint {
     pub weight: f64,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BezierPoint {
     pub co: [f64; 3],
     pub handle_left: [f64; 3],
@@ -709,13 +709,13 @@ pub struct BezierPoint {
 
 /// Camera data, generically: `lens`, `sensor_width`, `sensor_height`, `sensor_fit`, `shift_x`, `shift_y`,
 /// `clip_start`, `clip_end`, `type`, `ortho_scale`, `dof` (nested)...
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Camera {
     pub name: String,
     pub props: Props,
     pub custom: Props,
     /// The hard ranges writes to numeric ID properties clamp to (their UI data's `min`, `max`), by name.
-    #[serde(default, deserialize_with = "ranges")]
+    #[serde(default, deserialize_with = "ranges", serialize_with = "write_ranges")]
     pub custom_ranges: HashMap<String, [f64; 2]>,
     /// ID properties' UI defaults (what the NLA takes for a channel nothing plays), by name.
     #[serde(default)]
@@ -732,13 +732,13 @@ impl Generic for Camera {
 }
 
 /// Light data, generically.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Light {
     pub name: String,
     pub props: Props,
     pub custom: Props,
     /// The hard ranges writes to numeric ID properties clamp to (their UI data's `min`, `max`), by name.
-    #[serde(default, deserialize_with = "ranges")]
+    #[serde(default, deserialize_with = "ranges", serialize_with = "write_ranges")]
     pub custom_ranges: HashMap<String, [f64; 2]>,
     /// ID properties' UI defaults (what the NLA takes for a channel nothing plays), by name.
     #[serde(default)]
@@ -755,7 +755,7 @@ impl Generic for Light {
 }
 
 /// An object's material slot.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MaterialSlot {
     /// `OBJECT` or `DATA`: where the slot takes its material from.
     pub link: String,
@@ -764,7 +764,7 @@ pub struct MaterialSlot {
 
 /// A world: every value generically, its node graph in the bake's GRAPH format (`None` without nodes) and the node
 /// groups (`{interface, tree}`), images and objects the graph uses.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct World {
     pub name: String,
     pub use_nodes: bool,
@@ -787,14 +787,18 @@ impl Generic for World {
 }
 
 /// A material by name (its settings and graph are the parts' captures).
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Material {
     pub name: String,
     pub use_nodes: bool,
     pub custom: Props,
+    #[serde(default, deserialize_with = "ranges", serialize_with = "write_ranges")]
+    pub custom_ranges: HashMap<String, [f64; 2]>,
+    #[serde(default)]
+    pub custom_defaults: Props,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Action {
     pub name: String,
     pub id_root: String,
@@ -806,7 +810,7 @@ pub struct Action {
 }
 
 /// An F-curve (of an action, of an NLA strip, of a driver); its keys through [`Scene::keys`].
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FCurve {
     pub data_path: String,
     pub array_index: i32,
@@ -820,6 +824,9 @@ pub struct FCurve {
     /// `[start, count]` in the key arrays.
     pub keys: [usize; 2],
     /// Start in the handle arrays, for a curve with a key neither constant nor linear.
+    /// Keys of its own (a curve written since the scene was read): `keys` is `[0, count]` and `ext` 0 into them.
+    #[serde(skip)]
+    pub own: Option<Arc<OwnKeys>>,
     pub ext: Option<usize>,
     pub modifiers: Vec<FModifier>,
     /// The curve's DISCRETE_VALUES flag (not in RNA; set by `keyframe_insert` on a boolean or enum property): its
@@ -870,7 +877,7 @@ impl Memo {
 }
 
 /// Which datablock animation data belongs to.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Owner {
     /// The `bpy.data` collection: `objects`, `cameras`, `curves`, `shape_keys`, `materials`, `node_groups`,
     /// `scenes`...
@@ -880,7 +887,7 @@ pub struct Owner {
     pub embedded: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AnimData {
     pub owner: Owner,
     pub action: Option<String>,
@@ -894,7 +901,7 @@ pub struct AnimData {
     pub drivers: Vec<Driver>,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NlaTrack {
     pub name: String,
     pub mute: bool,
@@ -902,7 +909,7 @@ pub struct NlaTrack {
     pub strips: Vec<NlaStrip>,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NlaStrip {
     pub name: String,
     /// `CLIP`, `TRANSITION`, `META`, `SOUND`.
@@ -945,7 +952,7 @@ impl Generic for NlaStrip {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Driver {
     /// Its F-curve (path, index, keys and modifiers mapping the driver's value): an index into [`Scene::fcurves`].
     pub fcurve: usize,
@@ -962,7 +969,7 @@ pub struct Driver {
     pub variables: Vec<DriverVar>,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DriverVar {
     pub name: String,
     /// `SINGLE_PROP`, `TRANSFORMS`, `ROTATION_DIFF`, `LOC_DIFF`, `CONTEXT_PROP`.
@@ -971,7 +978,7 @@ pub struct DriverVar {
     pub targets: Vec<DriverTarget>,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DriverTarget {
     pub id: Option<IdRef>,
     pub data_path: String,
@@ -980,7 +987,7 @@ pub struct DriverTarget {
     pub transform_space: String,
     pub rotation_mode: String,
     /// A `SINGLE_PROP` target's value as saved (what the path resolved to in Blender), else `null`.
-    pub value: Option<Value>,
+    pub value: Option<Val>,
     /// The rest (`context_property`, `use_fallback_value`, `fallback_value`...).
     #[serde(flatten)]
     pub props: Props,
@@ -1088,6 +1095,8 @@ pub struct Shared<T: 'static>(Store<T>);
 #[derive(Clone)]
 enum Store<T: 'static> {
     Own(Arc<Vec<T>>),
+    /// A file's bytes, and them as `T`: the slice lives as long as the mapping beside it.
+    Mapped(&'static [T], #[allow(dead_code)] Arc<memmap2::Mmap>),
     Other(Arc<dyn AsRef<[T]> + Send + Sync>),
 }
 
@@ -1115,6 +1124,7 @@ impl<T: 'static> std::ops::Deref for Shared<T> {
     fn deref(&self) -> &[T] {
         match &self.0 {
             Store::Own(v) => v,
+            Store::Mapped(v, _) => v,
             Store::Other(o) => (**o).as_ref(),
         }
     }
@@ -1137,6 +1147,19 @@ pub struct Keys {
     pub ext_f32: Shared<[f32; 7]>,
     /// Per key of a curve with `ext`: handle left type, handle right type ([`HandleType`]), easing ([`Easing`]).
     pub ext_u8: Shared<[u8; 3]>,
+}
+
+/// A curve's own keys, as structure of arrays; `ext_f32` and `ext_u8` are empty while every key is constant or linear.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OwnKeys {
+    pub frame: Vec<f32>,
+    pub value: Vec<f32>,
+    /// [`Interp`] codes.
+    pub interp: Vec<u8>,
+    /// As [`Keys::ext_f32`].
+    pub ext_f32: Vec<[f32; 7]>,
+    /// As [`Keys::ext_u8`].
+    pub ext_u8: Vec<[u8; 3]>,
 }
 
 /// One curve's keys, as slices.
@@ -1216,20 +1239,15 @@ pub struct Scene {
     pub anim: Vec<Arc<AnimData>>,
     pub fcurves: Vec<Arc<FCurve>>,
     pub keys: Keys,
-    by_name: HashMap<(Kind, String), usize>,
-    anim_by_owner: HashMap<Owner, usize>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Kind {
-    Object,
-    Armature,
-    Mesh,
-    ShapeKeys,
-    Curve,
-    Camera,
-    Light,
-    Action,
+    /// Images parts brought: their files by name.
+    pub image_files: Map<String, Value>,
+    /// mmd_tools' material numbers by material.
+    pub material_ids: Map<String, Value>,
+    pub node_groups: Vec<String>,
+    pub images: Vec<String>,
+    /// Every record's index by name, a table a kind; versions share those they do not change.
+    names: [Arc<HashMap<String, usize>>; Kind::COUNT],
+    anim_by_owner: Arc<HashMap<Owner, usize>>,
 }
 
 #[derive(Deserialize)]
@@ -1255,7 +1273,6 @@ struct Enums {
     handle_type: HashMap<String, u8>,
 }
 
-#[derive(Deserialize)]
 struct Doc {
     format: u32,
     blender: String,
@@ -1271,14 +1288,109 @@ struct Doc {
     curves: Vec<CurveData>,
     cameras: Vec<Camera>,
     lights: Vec<Light>,
-    #[serde(default)]
     worlds: Vec<World>,
-    #[serde(default)]
     materials: Vec<Material>,
     actions: Vec<Action>,
     anim: Vec<AnimData>,
     fcurves: Vec<FCurve>,
     arrays: Arrays,
+    image_files: Map<String, Value>,
+    material_ids: Map<String, Value>,
+    node_groups: Vec<String>,
+    images: Vec<String>,
+}
+
+/// `scene.json` with its long lists cut into records, which every core then reads.
+#[derive(Deserialize)]
+struct RawDoc<'a> {
+    format: u32,
+    blender: String,
+    file: String,
+    enums: Enums,
+    scene: SceneInfo,
+    collections: Vec<Collection>,
+    view_layers: Vec<ViewLayer>,
+    #[serde(borrow, default)]
+    objects: Vec<&'a RawValue>,
+    #[serde(borrow, default)]
+    armatures: Vec<&'a RawValue>,
+    #[serde(borrow, default)]
+    meshes: Vec<&'a RawValue>,
+    #[serde(borrow, default)]
+    shape_keys: Vec<&'a RawValue>,
+    #[serde(borrow, default)]
+    curves: Vec<&'a RawValue>,
+    #[serde(borrow, default)]
+    cameras: Vec<&'a RawValue>,
+    lights: Vec<Light>,
+    #[serde(default)]
+    worlds: Vec<World>,
+    #[serde(borrow, default)]
+    materials: Vec<&'a RawValue>,
+    #[serde(borrow, default)]
+    actions: Vec<&'a RawValue>,
+    #[serde(borrow, default)]
+    anim: Vec<&'a RawValue>,
+    #[serde(borrow, default)]
+    fcurves: Vec<&'a RawValue>,
+    arrays: Arrays,
+    #[serde(default)]
+    image_files: Map<String, Value>,
+    #[serde(default)]
+    material_ids: Map<String, Value>,
+    #[serde(default)]
+    node_groups: Vec<String>,
+    #[serde(default)]
+    images: Vec<String>,
+}
+
+impl Doc {
+    fn parse(text: &[u8]) -> serde_json::Result<Doc> {
+        fn each<T: serde::de::DeserializeOwned + Send>(v: &[&RawValue]) -> serde_json::Result<Vec<T>> {
+            v.par_iter().with_min_len(16).map(|r| serde_json::from_str(r.get())).collect()
+        }
+        let raw: RawDoc = serde_json::from_slice(text)?;
+        let ((objects, (armatures, fcurves)), ((anim, actions), ((meshes, materials), (shape_keys, (curves, cameras))))) = rayon::join(
+            || rayon::join(|| each(&raw.objects), || rayon::join(|| each(&raw.armatures), || each(&raw.fcurves))),
+            || {
+                rayon::join(
+                    || rayon::join(|| each(&raw.anim), || each(&raw.actions)),
+                    || {
+                        rayon::join(
+                            || rayon::join(|| each(&raw.meshes), || each(&raw.materials)),
+                            || rayon::join(|| each(&raw.shape_keys), || rayon::join(|| each(&raw.curves), || each(&raw.cameras))),
+                        )
+                    },
+                )
+            },
+        );
+        Ok(Doc {
+            format: raw.format,
+            blender: raw.blender,
+            file: raw.file,
+            enums: raw.enums,
+            scene: raw.scene,
+            collections: raw.collections,
+            view_layers: raw.view_layers,
+            objects: objects?,
+            armatures: armatures?,
+            meshes: meshes?,
+            shape_keys: shape_keys?,
+            curves: curves?,
+            cameras: cameras?,
+            lights: raw.lights,
+            worlds: raw.worlds,
+            materials: materials?,
+            actions: actions?,
+            anim: anim?,
+            fcurves: fcurves?,
+            arrays: raw.arrays,
+            image_files: raw.image_files,
+            material_ids: raw.material_ids,
+            node_groups: raw.node_groups,
+            images: raw.images,
+        })
+    }
 }
 
 /// The file's codes must be ours (they are Blender's DNA values, stable; a mismatch is a different format).
@@ -1311,21 +1423,43 @@ impl From<HandleType> for u8 {
     }
 }
 
-/// A raw little-endian array of `T` (`elems` scalars of `dtype` each) named by `spec`, checked against its shape.
-fn read_array<T: bytemuck::Pod>(dir: &Path, spec: &ArraySpec, dtype: &str, elems: usize) -> Result<Vec<T>> {
+/// A raw little-endian array of `T` (`elems` scalars of `dtype` each) named by `spec`, checked against its shape: the file
+/// as it lies on the disk, of which only what is looked at is read.
+fn read_array<T: bytemuck::Pod>(dir: &Path, spec: &ArraySpec, dtype: &str, elems: usize) -> Result<Shared<T>> {
     ensure!(cfg!(target_endian = "little"), "scene file: arrays are little-endian");
     ensure!(spec.dtype == dtype, "scene file: {} is {}, not {dtype}", spec.file, spec.dtype);
     let rows = spec.shape.first().copied().unwrap_or(0);
     let per: usize = spec.shape[1..].iter().product();
     ensure!(per == elems, "scene file: {} has shape {:?}, not [N, {elems}]", spec.file, spec.shape);
     let path = dir.join(&spec.file);
-    let mut f = File::open(&path).with_context(|| format!("scene file: {}", path.display()))?;
+    let f = File::open(&path).with_context(|| format!("scene file: {}", path.display()))?;
     let want = rows * std::mem::size_of::<T>();
     let len = f.metadata()?.len() as usize;
     ensure!(len == want, "scene file: {} is {len} bytes, its shape {:?} makes {want}", spec.file, spec.shape);
-    let mut v = vec![T::zeroed(); rows];
-    f.read_exact(bytemuck::cast_slice_mut(&mut v)).with_context(|| format!("scene file: {}", path.display()))?;
-    Ok(v)
+    if rows == 0 {
+        return Ok(Shared::default());
+    }
+    // SAFETY: a scene's arrays are written once, into a folder of their own that then takes the old one's place; what a
+    // reader has mapped stays as it was
+    let map = Arc::new(unsafe { memmap2::Mmap::map(&f) }.with_context(|| format!("scene file: {}", path.display()))?);
+    let v: &[T] = bytemuck::try_cast_slice(&map).map_err(|e| anyhow!("scene file: {}: {e}", path.display()))?;
+    // SAFETY: the bytes stand still while the mapping lives, and `Store` keeps it beside the slice
+    let v = unsafe { std::slice::from_raw_parts(v.as_ptr(), v.len()) };
+    Ok(Shared(Store::Mapped(v, map)))
+}
+
+/// The key arrays `a` names, in `dir`.
+fn read_keys(dir: &Path, a: &Arrays) -> Result<Keys> {
+    let ((frame, value), (interp, (ext_f32, ext_u8))) = rayon::join(
+        || rayon::join(|| read_array(dir, &a.key_frame, "float32", 1), || read_array(dir, &a.key_value, "float32", 1)),
+        || {
+            rayon::join(
+                || read_array(dir, &a.key_interp, "uint8", 1),
+                || (read_array(dir, &a.key_ext_f32, "float32", 7), read_array(dir, &a.key_ext_u8, "uint8", 3)),
+            )
+        },
+    );
+    Ok(Keys { frame: frame?, value: value?, interp: interp?, ext_f32: ext_f32?, ext_u8: ext_u8? })
 }
 
 fn check_strip_curves(strips: &[NlaStrip], n: usize) -> Result<()> {
@@ -1347,23 +1481,15 @@ impl Scene {
         let dir = dir.as_ref();
         let json_path = dir.join("scene.json");
         let text = std::fs::read(&json_path).with_context(|| format!("scene file: {}", json_path.display()))?;
-        let doc: Doc =
-            serde_json::from_slice(&text).with_context(|| format!("scene file: {}", json_path.display()))?;
-        let a = &doc.arrays;
-        let keys = Keys {
-            frame: read_array(dir, &a.key_frame, "float32", 1)?.into(),
-            value: read_array(dir, &a.key_value, "float32", 1)?.into(),
-            interp: read_array(dir, &a.key_interp, "uint8", 1)?.into(),
-            ext_f32: read_array(dir, &a.key_ext_f32, "float32", 7)?.into(),
-            ext_u8: read_array(dir, &a.key_ext_u8, "uint8", 3)?.into(),
-        };
+        let doc = Doc::parse(&text).with_context(|| format!("scene file: {}", json_path.display()))?;
+        let keys = read_keys(dir, &doc.arrays)?;
         Self::build(dir, doc, keys)
     }
 
     /// A scene from `scene.json`'s text and its key arrays already in memory (each as long as the shape `arrays`
     /// gives it), checked as [`Scene::read`] checks a file. `dir` is the folder the scene's relative paths are of.
     pub fn from_json(dir: impl AsRef<Path>, text: &[u8], keys: Keys) -> Result<Scene> {
-        let doc: Doc = serde_json::from_slice(text).context("scene file: scene.json text")?;
+        let doc = Doc::parse(text).context("scene file: scene.json text")?;
         let a = &doc.arrays;
         for (spec, dtype, elems, len) in [
             (&a.key_frame, "float32", 1, keys.frame.len()),
@@ -1413,27 +1539,12 @@ impl Scene {
             }
         }
 
-        let mut by_name = HashMap::new();
-        let mut index = |kind: Kind, names: &mut dyn Iterator<Item = &String>| -> Result<()> {
-            for (i, name) in names.enumerate() {
-                ensure!(by_name.insert((kind, name.clone()), i).is_none(), "scene file: two {kind:?}s named '{name}'");
-            }
-            Ok(())
-        };
-        index(Kind::Object, &mut doc.objects.iter().map(|x| &x.name))?;
-        index(Kind::Armature, &mut doc.armatures.iter().map(|x| &x.name))?;
-        index(Kind::Mesh, &mut doc.meshes.iter().map(|x| &x.name))?;
-        index(Kind::ShapeKeys, &mut doc.shape_keys.iter().map(|x| &x.name))?;
-        index(Kind::Curve, &mut doc.curves.iter().map(|x| &x.name))?;
-        index(Kind::Camera, &mut doc.cameras.iter().map(|x| &x.name))?;
-        index(Kind::Light, &mut doc.lights.iter().map(|x| &x.name))?;
-        index(Kind::Action, &mut doc.actions.iter().map(|x| &x.name))?;
         let mut anim_by_owner = HashMap::new();
         for (i, ad) in doc.anim.iter().enumerate() {
             ensure!(anim_by_owner.insert(ad.owner.clone(), i).is_none(), "scene file: two animation data of {:?}", ad.owner);
         }
 
-        Ok(Scene {
+        let mut sc = Scene {
             dir: dir.to_path_buf(),
             blender: doc.blender,
             file: doc.file,
@@ -1453,14 +1564,20 @@ impl Scene {
             anim: shared(doc.anim),
             fcurves: shared(doc.fcurves),
             keys,
-            by_name,
-            anim_by_owner,
-        })
+            image_files: doc.image_files,
+            material_ids: doc.material_ids,
+            node_groups: doc.node_groups,
+            images: doc.images,
+            names: Default::default(),
+            anim_by_owner: Arc::new(anim_by_owner),
+        };
+        sc.index_names("scene file")?;
+        Ok(sc)
     }
 
     fn find(&self, kind: Kind, name: &str) -> Result<usize> {
-        self.by_name
-            .get(&(kind, name.to_string()))
+        self.names[kind as usize]
+            .get(name)
             .copied()
             .ok_or_else(|| anyhow!("scene file: no {kind:?} named '{name}'"))
     }
@@ -1513,7 +1630,15 @@ impl Scene {
         self.curve_keys(&self.fcurves[i])
     }
 
-    pub fn curve_keys(&self, fc: &FCurve) -> CurveKeys<'_> {
+    pub fn curve_keys<'s>(&'s self, fc: &'s FCurve) -> CurveKeys<'s> {
+        if let Some(k) = &fc.own {
+            return CurveKeys {
+                frame: &k.frame,
+                value: &k.value,
+                interp: &k.interp,
+                ext: fc.ext.map(|_| KeyExt { f32: &k.ext_f32, u8: &k.ext_u8 }),
+            };
+        }
         let [s, n] = fc.keys;
         let k = &self.keys;
         CurveKeys {

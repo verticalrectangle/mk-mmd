@@ -1,0 +1,338 @@
+"""Plants of the cafe: a trailing pothos on the window sill (`cafe_pothos`), a haworthia in a small white pot
+(`cafe_haworthia`) and a floor monstera (`cafe_monstera`). Each is its own prop with its own root; they share a private
+leaf toolkit (spine frames, polylines, shader-node shorthands) and the per-vertex data their shaders read.
+
+Every plant is a pot (lathe), a soil surface (same lathe, second material slot) and ONE plant mesh (stems and blades)
+whose faces carry the data the leaf shaders need: two per-vertex floats `pl_seed` (random per leaf) and `pl_age`
+(0 = young, 1 = old) and the UV layers `UVMap` (u across / v along a blade, or around / along a tube), `UVGore` (gore
+width, vein length) and `UVLeaf` (planar metres). The geometry is deterministic (fixed seeds), so a leaf always lands
+where it did when the plant was first assembled.
+
+Custom properties: none (the plants are static).
+
+Colours are palette-slot blends (`COLORS`); the greens are rotations of the foam slot (cool) and the gold slot (warm), so
+a project palette recolours them consistently."""
+import math
+
+import numpy as np
+
+_UP = geo.vec((0.0, 0.0, 1.0))
+_GRAVITY = geo.vec((0.0, 0.0, -1.0))
+
+
+def _rodrigues(v, axis, c, s):
+    return v * c + axis.cross(v) * s + axis * (axis.dot(v) * (1.0 - c))
+
+
+def _perp(t):
+    a = geo.vec((1.0, 0.0, 0.0)) if abs(t.x) < 0.9 else geo.vec((0.0, 1.0, 0.0))
+    return (a - t * a.dot(t)).normalized()
+
+
+def _basis(m0, n_pref, roll=0.0):
+    """Orthonormal (T, N): T along m0, N = n_pref made perpendicular to T, optionally rolled about T."""
+    T = geo.vec(m0).normalized()
+    npf = geo.vec(n_pref)
+    N_ = npf - T * npf.dot(T)
+    if N_.length < 1e-4:
+        N_ = _perp(T)
+    N_ = N_.normalized()
+    if roll:
+        N_ = N_ * math.cos(roll) + T.cross(N_) * math.sin(roll)
+    return T, N_
+
+
+def _Frame(O, T0, N0, kappa=0.0, D=None, twist=0.0):
+    """Leaf spine: rigid frame (X across, T along, N normal) transported along a circular arc that bends toward D
+    (default: gravity) with curvature k [rad/m], optional twist [rad/m] about T.   at(y): y = arc length from base."""
+    self = record()
+
+    def at(y):
+        th = self.k * y
+        c, s = math.cos(th), math.sin(th)
+        if abs(self.k) > 1e-9:
+            S = self.O + self.T0 * (s / self.k) + self.D * ((1.0 - c) / self.k)
+        else:
+            S = self.O + self.T0 * y
+        X = _rodrigues(self.X0, self.B, c, s)
+        T = _rodrigues(self.T0, self.B, c, s)
+        N_ = _rodrigues(self.N0, self.B, c, s)
+        if self.tw:
+            a = self.tw * y
+            ca, sa = math.cos(a), math.sin(a)
+            X, N_ = X * ca + N_ * sa, N_ * ca - X * sa
+        return S, X, T, N_
+
+    def pt(x, y, z=0.0):
+        S, X, _, N_ = self.at(y)
+        return S + X * x + N_ * z
+
+    self.at = at
+    self.pt = pt
+    T0 = geo.vec(T0).normalized()
+    N0 = geo.vec(N0)
+    N0 = N0 - T0 * N0.dot(T0)
+    N0 = N0.normalized() if N0.length > 1e-6 else _perp(T0)
+    self.O, self.T0, self.N0, self.X0 = geo.vec(O), T0, N0, T0.cross(N0)
+    if D is None:
+        D = _GRAVITY - T0 * _GRAVITY.dot(T0)
+        D = D.normalized() if D.length > 1e-3 else -N0
+    else:
+        D = geo.vec(D)
+        D = (D - T0 * D.dot(T0)).normalized()
+    self.D, self.B = D, T0.cross(D)
+    self.k, self.tw = kappa, twist
+    return self
+
+
+def _emit(bm, m2, place, mat, seed, age):
+    """2D leaf mesh {'verts': [(x,y)], 'faces': [idx...], 'uv': [[(u,v,gw,al)...]]} -> bm via place(x, y). Beside its UV
+    map: per vertex the leaf's seed and age, per corner the maps the leaf shaders read."""
+    vs = [bm.vert(place(x, y), pl_seed=seed, pl_age=age) for x, y in m2["verts"]]
+    for idx, fuv in zip(m2["faces"], m2["uv"]):
+        if len(set(idx)) == len(idx):
+            bm.face([vs[i] for i in idx], mat, True, [(u, v) for u, v, gw, al in fuv], UVGore=[(gw, al) for u, v, gw, al in fuv],
+                    UVLeaf=[m2["verts"][i] for i in idx])
+    return vs
+
+
+def _path_cum(pts):
+    cum = [0.0]
+    for i in range(1, len(pts)):
+        cum.append(cum[-1] + (pts[i] - pts[i - 1]).length)
+    return cum
+
+
+def _path_at(pts, cum, s):
+    """Point and unit tangent at arc length s along a dense polyline."""
+    s = min(max(s, 0.0), cum[-1] - 1e-9)
+    i = 0
+    while i + 2 < len(cum) and cum[i + 1] < s:
+        i += 1
+    t = (s - cum[i]) / max(cum[i + 1] - cum[i], 1e-12)
+    p = pts[i] * (1 - t) + pts[i + 1] * t
+    d = pts[min(i + 2, len(pts) - 1)] - pts[max(i - 1, 0)]
+    return p, d.normalized()
+
+
+# ================================================================= pots (lathe profiles: (radius, height) from the base)
+def _pot_collider(K, radius, height, rnd=0.004):
+    """Hidden cylinder over a pot, base at the prop origin (the card's collider spec)."""
+    bm = geo.cone(24, radius, radius, height)
+    o = K.collider(K.to_obj("col_pot", bm, loc=(0.0, 0.0, height / 2)))
+    return {"type": "cylinder", "object": o.name, "R": radius, "half_h": height / 2, "rnd": rnd, "tag": K.name}
+
+
+_POTHOS_PROF = [(0.0, 0.0), (0.036, 0.0), (0.0405, 0.0015), (0.0425, 0.005), (0.0445, 0.02), (0.0475, 0.045),
+                (0.0525, 0.075), (0.0590, 0.103), (0.0640, 0.1155), (0.0660, 0.1180), (0.0658, 0.1205),
+                (0.0640, 0.1222), (0.0615, 0.1210), (0.0600, 0.1182), (0.0580, 0.1120), (0.0566, 0.0985),
+                # soil surface (material 1): hugging the wall, gentle dome
+                (0.0555, 0.0990), (0.0450, 0.1008), (0.0300, 0.1028), (0.0150, 0.1040), (0.0, 0.1044)]
+_POTHOS_SOIL_FIRST = 15      # profile index where the soil material starts
+
+
+def _pothos_pot_r(z):
+    """Outer radius of the pothos pot at height z (piecewise linear from the profile's outer wall)."""
+    pr = _POTHOS_PROF[:15]
+    if z <= pr[1][1]:
+        return pr[1][0]
+    for i in range(1, len(pr) - 1):
+        if pr[i][1] <= z <= pr[i + 1][1] and pr[i + 1][1] > pr[i][1]:
+            t = (z - pr[i][1]) / (pr[i + 1][1] - pr[i][1])
+            return pr[i][0] * (1 - t) + pr[i + 1][0] * t
+    return 0.0658
+
+
+# ================================================================= pothos
+# The sill the pothos stands on is part of the room, not of the prop: the vines are shaped to hang over its rounded
+# front edge and to keep out of the window frame, the mullion bars and the wall behind it. Built in the prop's frame
+# (origin = pot base centre = the sill top, +X = toward the room, +Y along the sill):
+SILL_EDGE_X = 0.10        # front edge of the sill board
+SILL_THICK = 0.042        # board thickness below the sill top
+FRAME_FACE_X = -0.063     # front face of the window frame's bottom member (+2 mm), for z < FRAME_TOP_Z
+FRAME_TOP_Z = 0.09        # top of that member above the sill
+BAR_FACE_X = -0.1225      # 3 cm in front of the mullion bars, above the frame member
+WALL_X = -0.075           # the wall face under the sill (+5 mm)
+
+
+@cached
+def _pothos_blade2d():
+    """Heart-shaped pothos blade (acuminate tip, rounded basal lobes, shallow sinus) as a fan of 3 concentric rings:
+    (verts, faces, uv) in unit coordinates, origin at the leaf centre line; UVMap = (u across, v along)."""
+    right = [(0.000, 1.000), (0.020, 0.950), (0.058, 0.885), (0.115, 0.800), (0.185, 0.700), (0.255, 0.585),
+             (0.318, 0.460), (0.360, 0.335), (0.378, 0.220), (0.360, 0.115), (0.310, 0.040), (0.240, 0.000),
+             (0.170, 0.005), (0.105, 0.040), (0.050, 0.085), (0.000, 0.105)]
+    dense = geo.catmull([(x, y, 0.0) for x, y in right], 2)
+    ring = [(p.x, p.y) for p in dense]
+    ring = ring + [(-p.x, p.y) for p in reversed(dense[1:-1])]
+    R = len(ring)
+    cx, cy = 0.0, 0.40
+    base = [(cx, cy)]
+    for s in (0.34, 0.67, 1.0):
+        for (x, y) in ring:
+            base.append((cx + s * (x - cx), cy + s * (y - cy)))
+    faces = [(0, 1 + (i + 1) % R, 1 + i) for i in range(R)]
+    for k in range(2):
+        a0, a1 = 1 + k * R, 1 + (k + 1) * R
+        for i in range(R):
+            j = (i + 1) % R
+            faces.append((a0 + i, a0 + j, a1 + j, a1 + i))
+    uv = [[(0.5 + base[i][0] / 0.8, base[i][1], 0.0, 0.0) for i in f] for f in faces]
+    return base, faces, uv
+
+
+def _pothos_leaf2d(L, aspect):
+    """The blade in metres, origin at the sinus (petiole attachment), +y toward the tip."""
+    base, faces, uv = _pothos_blade2d()
+    y0 = 0.105
+    return {"verts": [(x * aspect * L, (y - y0) * L) for (x, y) in base], "faces": faces, "uv": uv}
+
+
+def _pothos_leaf(bm, rng, O, m0, n_pref, L, seed, age, mat=0):
+    """One blade with V-fold, margin sag + wave, drooping/twisting spine."""
+    T, Nn = _basis(m0, n_pref, rng.uniform(-0.55, 0.55))
+    fr = _Frame(O, T, Nn, kappa=rng.uniform(3.5, 9.0), twist=rng.uniform(-2.2, 2.2))
+    aspect = rng.uniform(0.88, 1.06)
+    kf = rng.uniform(0.22, 0.52)
+    ks = rng.uniform(0.6, 2.0)
+    wph = rng.uniform(0, 6.28)
+    wamp = rng.uniform(0.012, 0.03)
+
+    def place(x, y):
+        xa = abs(x)
+        z = kf * xa - ks * x * x / L + wamp * L * math.sin(10.0 * y / L + wph) * min(1.0, xa / (0.3 * L))
+        return fr.pt(x, y, z)
+
+    _emit(bm, _pothos_leaf2d(L, aspect), place, mat, seed, age)
+    return fr
+
+
+def _pothos_node_leaf(bm, rng, node, out_h, hang, L, seed, age, stem_mat=1):
+    """Leaf at a stem node: petiole from `node` to the blade base; `hang` in [-0.6, 1]: -ve rising leaf, 1 hanging."""
+    out_h = geo.vec(out_h).normalized()
+    if out_h.x < 0.0:                                    # keep blades from leaning into the window recess
+        out_h.x *= 0.2
+        out_h = out_h.normalized()
+    pd = (out_h * 0.8 + _UP * (0.25 - 0.55 * hang)).normalized()
+    m0 = (out_h * (0.55 - 0.45 * hang) + _UP * (0.15 - 1.0 * hang) + pd * 0.2).normalized()
+    n_pref = (_UP * (0.9 - 0.6 * hang) + out_h * (0.2 + 0.7 * hang)).normalized()
+    lp = L * rng.uniform(0.35, 0.60)
+    O = node + pd * lp
+    mid = node + pd * (lp * 0.5) + _UP * (lp * 0.12)
+    _pothos_leaf(bm, rng, O, m0, n_pref, L, seed, age)
+    pts = geo.catmull([node, mid, O], 4)
+    geo.bm_tube(bm, pts, lambda t: 0.00115 - 0.0004 * t, sides=4, mat=stem_mat, cap=("none", "flat"))
+
+
+def _pothos_vine(bm, rng, y_h, y_s, depth, side0, kind="drop"):
+    """One trailing vine: soil -> over the pot lip -> ('drop': straight to the sill edge | 'crawl': lies on the sill
+    first) -> over the rounded sill edge -> hangs at x ~ SILL_EDGE_X + 0.015 for `depth` metres, swaying gently in y."""
+    xe = SILL_EDGE_X
+    ctrl = [(0.012, y_s * 0.35, 0.097), (0.038, y_s * 0.65, 0.131), (0.0665, y_s * 0.90 + (y_h - y_s) * 0.15, 0.1318)]
+    if kind == "drop":
+        ctrl += [(xe - 0.012, y_s + (y_h - y_s) * 0.7, 0.062), (xe + 0.0015, y_h, 0.006)]
+    else:
+        ctrl += [(0.0745, y_s + (y_h - y_s) * 0.35, 0.050), (0.0765, y_s + (y_h - y_s) * 0.7, 0.0045),
+                 (xe - 0.011, y_h, 0.0021), (xe + 0.0015, y_h, 0.0030)]
+    ctrl.append((xe + 0.010, y_h, -0.017))
+    nh = max(3, int(depth / 0.07))
+    ph = rng.uniform(0, 6.28)
+    for k in range(1, nh + 1):
+        z = -0.017 - depth * k / nh
+        ctrl.append((xe + 0.015 + 0.004 * math.sin(ph + k * 1.3) + 0.002 * k / nh,
+                     y_h + 0.016 * math.sin(ph * 0.7 + k * 0.95), z))
+    pts = geo.catmull(ctrl, 8)
+    cum = _path_cum(pts)
+    total = cum[-1]
+    geo.bm_tube(bm, pts, lambda t: 0.0019 - 0.0007 * t, sides=5, mat=1, cap=("flat", "round"))
+    s = rng.uniform(0.035, 0.05)
+    side = side0
+    while s < total - 0.02:
+        p, t = _path_at(pts, cum, s)
+        u = s / total
+        hang = max(-0.1, min(1.0, -t.z * 1.15))
+        az = side * rng.uniform(0.05, 1.45) + rng.uniform(-0.25, 0.25)
+        out_h = geo.vec((math.cos(az), math.sin(az), 0.0))
+        age = max(0.1, min(1.0, 1.0 - 0.9 * u))
+        L = (0.050 + 0.034 * age) * rng.uniform(0.88, 1.15)
+        _pothos_node_leaf(bm, rng, p, out_h, hang, L, rng.random(), age)
+        side = -side
+        s += rng.uniform(0.050, 0.070) * (0.85 + 0.3 * (1 - age))
+    return pts
+
+
+def _pothos_crown(bm, rng, n_shoots=16):
+    """Bushy crown: curved upright shoots from the soil, each with a tip leaf + 2-3 side leaves fanning out/drooping."""
+    for i in range(n_shoots):
+        az = 2.0 * math.pi * (i + rng.uniform(-0.3, 0.3)) / n_shoots
+        r0 = rng.uniform(0.0, 0.03)
+        p0 = geo.vec((r0 * math.cos(az + 1.0), r0 * math.sin(az + 1.0), 0.097))
+        el = math.radians(rng.uniform(52, 80) if math.cos(az) > -0.7 else rng.uniform(72, 84))
+        ln = rng.uniform(0.04, 0.10) * (0.6 if math.cos(az) < -0.3 else 1.0)
+        d0 = geo.vec((math.cos(az) * math.cos(el), math.sin(az) * math.cos(el), math.sin(el)))
+        d1 = geo.vec((math.cos(az) * math.cos(el - 0.75), math.sin(az) * math.cos(el - 0.75), math.sin(el - 0.75)))
+        pts = [p0 + d0 * (ln * t / 6.0) * (1 - t / 6.0 * 0.5) + d1 * (ln * t / 6.0) * (t / 6.0 * 0.5) for t in range(7)]
+        pts = geo.catmull(pts, 4)
+        geo.bm_tube(bm, pts, lambda t: 0.0022 - 0.0008 * t, sides=5, mat=1, cap=("flat", "round"))
+        cum = _path_cum(pts)
+        age = rng.uniform(0.3, 0.95)
+        a1 = az + rng.uniform(-0.6, 0.6)
+        L = (0.056 + 0.034 * age) * rng.uniform(0.95, 1.15)
+        upright = ln < 0.062 and rng.random() < 0.6
+        _pothos_node_leaf(bm, rng, pts[-1], geo.vec((math.cos(a1), math.sin(a1), 0.0)),
+                          -0.55 if upright else rng.uniform(-0.1, 0.45), L, rng.random(), age)
+        for s_rel, sd in ((0.35, 1), (0.62, -1), (0.85, 1)):
+            if rng.random() < 0.8:
+                p, t = _path_at(pts, cum, cum[-1] * s_rel)
+                azl = az + sd * rng.uniform(0.7, 1.7)
+                age2 = rng.uniform(0.5, 1.0)
+                L2 = (0.054 + 0.034 * age2) * rng.uniform(0.95, 1.15)
+                _pothos_node_leaf(bm, rng, p, geo.vec((math.cos(azl), math.sin(azl), 0.0)),
+                                  rng.uniform(0.0, 0.6), L2, rng.random(), age2)
+
+
+def _pothos_fix(bm):
+    """Keep the plant out of the window frame / mullion bars / wall, the sill board and the pot wall (flatten or push
+    instead of intersecting)."""
+    V = bm.V
+    for p in V:
+        lim = FRAME_FACE_X if p.z < FRAME_TOP_Z else BAR_FACE_X
+        if -SILL_THICK < p.z < 0.0:
+            lim = max(lim, SILL_EDGE_X + 0.002)
+        elif p.z <= -SILL_THICK:
+            lim = WALL_X
+        if p.x < lim:
+            p.x = lim
+        if p.z < 0.0016 and p.x < SILL_EDGE_X:
+            p.z = 0.0016
+        r = math.hypot(p.x, p.y)
+        if p.z < 0.1225:
+            R = _pothos_pot_r(max(p.z, 0.002)) + 0.0022
+            if 0.0575 < r < R and p.z > 0.0:
+                k = R / max(r, 1e-6)
+                p.x *= k
+                p.y *= k
+    bm.V = V
+
+
+name = kit.name
+root = kit.root
+K = kit.Kit(name, root, slots)
+rng = random.Random(20260930)
+m_leaf = kit.materials.cafe_plants.mat_pothos_leaf(K)
+m_stem = kit.materials.cafe_plants.mat_stem(K, "stem", "poth_stem_dark", "poth_stem_light", 0.42, streak=30.0)
+m_glaze, m_soil = kit.materials.cafe_plants.mat_blush(K), kit.materials.cafe_plants.mat_soil(K)
+bm = geo.Poly()
+geo.bm_lathe(bm, _POTHOS_PROF, segs=72, mat_ranges=[(0, 0), (_POTHOS_SOIL_FIRST, 1)])
+K.to_obj("pot", bm, [m_glaze, m_soil])
+bm = geo.Poly()
+vines = [(-0.085, -0.040, 0.385, 1, "drop"), (-0.040, -0.020, 0.440, -1, "drop"), (0.002, 0.000, 0.285, 1, "crawl"),
+         (0.047, 0.026, 0.405, -1, "drop"), (0.092, 0.045, 0.335, 1, "crawl")]
+for (yh, ys, depth, sd, kind) in vines:
+    _pothos_vine(bm, rng, yh + rng.uniform(-0.006, 0.006), ys, depth + rng.uniform(-0.02, 0.02), sd, kind)
+_pothos_crown(bm, rng)
+_pothos_fix(bm)
+K.to_obj("plant", bm, [m_leaf, m_stem])
+col = _pot_collider(K, 0.066, 0.1222)
+kit.card(K.card(use={"look": [{"name": "crown", "point": [0.02, 0.0, 0.13]}]}, colliders=[col], origin="sill_top",
+              front="-Y"))

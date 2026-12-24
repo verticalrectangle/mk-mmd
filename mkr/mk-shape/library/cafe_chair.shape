@@ -1,0 +1,113 @@
+"""The cafe table set: bentwood cane chair, terrazzo bistro table, a letter page and a fountain pen. All register
+themselves with @register when imported.
+
+Reference layout (room frame of sets/cafe.py: window plane x = -0.80, back wall y = 1.05; the seated
+character faces -Y; the table top is at z = 0.74):
+
+    [[prop]]  name = "chair"   card = "library:cafe_chair"   at = [0, 0, 0]
+    [[prop]]  name = "table"   card = "library:cafe_table"   at = [0, -0.48, 0]
+    [[prop]]  name = "page"    card = "library:cafe_page"    at = [-0.06, -0.31, 0.7408]   yaw = 188
+    [[prop]]  name = "pen"     card = "library:cafe_pen"     parent = "page_pen_rest"      # lying beside the page
+
+`[[prop]] slots = {pine = "#123456"}` overrides single slots.
+
+cafe_chair   origin = floor under the seat centre, seat top z = 0.45, the seated character faces -Y (the backrest is
+             at +Y). Card: use.sit [seat], use.feet [floor], colliders: backrest box + seat cylinder (hidden objects).
+cafe_table   origin = floor under the table centre, top (diameter 0.64) at z = 0.74. Card: use.rest [top plane,
+             four rim edges], use.look [top], collider: the top as a cylinder.
+cafe_page    a 160 x 220 mm letter page lying on the table: origin = page centre on the table, local +X = page right as
+             read, +Y = toward the top edge, +Z up, so it sits at `at` z = table top + 0.0008. Page millimetres
+             (x to the right, y down, from the top-left corner as read) map to local metres with page_to_local() and to
+             UVs with page_uv(): u = x_mm / 160, v = 1 - y_mm / 220. The paper material has a mix node named
+             "PaperTone" (feeds Base Color) where ink hooks in. Card: use.surface [page], use.rest [page plane, hold
+             (where the other hand holds the page down)], use.look [first_line], and the empty "<name>_pen_rest"
+             (page-local pose of a pen lying beside the top edge: parent a pen prop to it).
+cafe_pen     a fountain pen: origin = the nib tip, local +Z from the nib toward the cap, local +X = nib top / clip
+             side. Length 0.14 m. Card: use.grip [barrel: type "pen", length, radius profile, tip, nib_offset], capsule
+             collider on the pen's own mesh, use.look [nib, cap]."""
+import math
+
+import numpy as np
+
+SEAT_Z = 0.45                      # top of the chair seat
+_RING_R = 0.205
+_RING_Z = SEAT_Z - 0.016           # ring centre line; ring top = seat top
+_BACK_TILT = math.atan2(0.244 - 0.170, 0.853 - 0.450)    # rake of the backrest (rad)
+
+
+def _back_y(z):
+    """Backrest plane: y as a function of height."""
+    return 0.170 + (z - 0.45) * math.tan(_BACK_TILT)
+
+
+# ================================================================= chair
+
+
+name = kit.name
+root = kit.root
+K = kit.Kit(name, root, slots)
+wood = kit.materials.cafe.wood_mat(K, "wood", K.blend(gold=.8, pine=.2), K.blend(gold=.75, love=.25, k=.5),
+                 K.blend(gold=.75, text=.25, k=.8))
+cane = kit.materials.cafe.cane_mat(K)
+bm = geo.Poly()
+zc = _RING_Z
+# seat ring (elliptical section: 16 mm tall half-height, 12 mm radial half-width)
+geo.bm_tube(bm, geo.circle_pts(_RING_R, 72, zc), 0.014, sides=14, closed=True, profile=(16 / 14, 12 / 14))
+# woven seat panel, top slightly below the ring top
+geo.bm_lathe(bm, [(0.0, zc - 0.008), (0.19, zc - 0.008), (0.1945, zc - 0.0065), (0.1945, zc + 0.0075),
+              (0.19, zc + 0.0095), (0.0, zc + 0.0095)], segs=72, mat=0, mat_ranges=[(0, 0), (4, 1)])
+# front legs (turned, tapering, slightly splayed)
+for s in (-1, 1):
+    pts = geo.catmull([(s * 0.122, -0.150, zc + 0.004), (s * 0.140, -0.180, 0.24), (s * 0.158, -0.210, 0.0)], 10)
+    n = len(pts)
+    geo.bm_tube(bm, pts, [0.0175 - 0.0065 * (i / (n - 1)) + 0.0018 * math.sin(i / (n - 1) * math.pi * 3) for i in range(n)],
+            sides=14, cap=("none", "flat"))
+
+# rear legs + posts + crest as ONE bent piece (foot -> left post -> crest -> right post -> foot)
+def side(sg):
+    return [(sg * 0.184, 0.290, 0.0), (sg * 0.178, 0.258, 0.15), (sg * 0.166, 0.222, 0.30),
+            (sg * 0.148, 0.184, 0.42), (sg * 0.145, _back_y(0.46), 0.46), (sg * 0.151, _back_y(0.56), 0.56),
+            (sg * 0.160, _back_y(0.66), 0.66), (sg * 0.168, _back_y(0.75), 0.75)]
+left = side(-1)
+right = side(1)
+top = [(-0.158, _back_y(0.815) + 0.004, 0.815), (-0.118, 0.241, 0.842), (-0.062, 0.2435, 0.8515),
+       (0.0, 0.244, 0.853), (0.062, 0.2435, 0.8515), (0.118, 0.241, 0.842), (0.158, _back_y(0.815) + 0.004, 0.815)]
+path = geo.catmull(left + top + right[::-1], 10)
+zs = [p.z for p in path]
+rad = [0.0112 + 0.0038 * max(0.0, 1 - abs(z - 0.42) / 0.3) for z in zs]
+geo.bm_tube(bm, path, rad, sides=14, cap=("flat", "flat"))
+# inner ring of the backrest (oval, in the raked plane), tied to the crest and to the seat ring
+zr, rx, rz = 0.69, 0.086, 0.066
+ring = []
+for i in range(48):
+    a = 2 * math.pi * i / 48
+    z = zr + rz * math.sin(a)
+    ring.append(geo.vec((rx * math.cos(a), _back_y(z) + 0.006, z)))
+geo.bm_tube(bm, ring, 0.0092, sides=12, closed=True, up=(0, 1, 0))
+geo.bm_tube(bm, geo.catmull([(0, _back_y(zr + rz) + 0.006, zr + rz), (0, 0.2395, 0.80), (0, 0.2435, 0.8515)], 6), 0.0088, sides=10,
+        cap=("none", "none"))
+geo.bm_tube(bm, geo.catmull([(0, _back_y(zr - rz) + 0.006, zr - rz), (0, 0.196, 0.53), (0, 0.2, zc)], 6), 0.0088, sides=10,
+        cap=("none", "none"))
+# floor ring joining the four legs
+zf = 0.20
+fr = [(0.0, -0.204, zf), (0.1465, -0.187, zf), (0.196, 0.040, zf), (0.1744, 0.2438, zf), (0.0, 0.272, zf),
+      (-0.1744, 0.2438, zf), (-0.196, 0.040, zf), (-0.1465, -0.187, zf)]
+geo.bm_tube(bm, geo.catmull(fr, 10, closed=True), 0.0085, sides=10, closed=True)
+K.to_obj("body", bm, [wood, cane])
+# hidden collision shapes (plain boxes, not rendered): the backrest and the seat
+bmb = geo.Poly()
+geo.bm_box(bmb, (0.38, 0.030, 0.46), (0, 0, 0))
+col_back = K.collider(K.to_obj("col_back", bmb, [], loc=(0.0, _back_y(0.66), 0.66), rot=(-_BACK_TILT, 0, 0)))
+bms = geo.Poly()
+geo.bm_box(bms, (0.42, 0.42, 0.04), (0, 0, 0))
+col_seat = K.collider(K.to_obj("col_seat", bms, [], loc=(0.0, 0.0, SEAT_Z - 0.02)))
+use = {
+    "sit": [{"name": "seat", "hip": [0.0, 0.035, SEAT_Z + 0.075], "facing": [0, -1, 0], "seat_z": SEAT_Z,
+             "floor_z": 0.0, "pelvis_deg": 6.0, "back_deg": 0.0, "back_tilt_deg": round(math.degrees(_BACK_TILT), 1)}],
+    "feet": [{"name": "floor", "L": [0.115, -0.33, None], "R": [-0.105, -0.36, None], "floor_z": 0.0}],
+    "rest": [{"name": "seat_front", "type": "edge", "a": [-0.15, -0.14, SEAT_Z], "b": [0.15, -0.14, SEAT_Z],
+              "normal": [0, 0, 1]}],
+}
+colliders = [{"type": "box", "object": col_back.name, "rnd": 0.012, "tag": name},
+             {"type": "cylinder", "object": col_seat.name, "half_h": 0.02, "rnd": 0.012, "tag": name}]
+kit.card(K.card(use=use, colliders=colliders, origin="floor_center", front="-Y"))

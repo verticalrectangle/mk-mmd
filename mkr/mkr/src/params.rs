@@ -303,6 +303,11 @@ impl Params {
         p.check().with_context(|| format!("--params {}", path.display()))
     }
 
+    /// The tunables a JSON object names over the defaults.
+    pub fn parse(v: &serde_json::Value) -> Result<Params> {
+        serde_json::from_value::<Params>(v.clone()).context("params")?.check().context("params")
+    }
+
     /// The params, unless a count no render can take (shadow rays or motion blur taps under 1).
     fn check(self) -> Result<Params> {
         if self.shadow_rays == 0 || self.mb_taps == 0 {

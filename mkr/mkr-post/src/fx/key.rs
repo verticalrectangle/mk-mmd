@@ -1,5 +1,5 @@
-//! key: a colour of the picture keyed out and pushed too far (mkmmd.colorkey; FrameFx._key), what lies behind laid in
-//! plane by plane (shaders/fx_key.wgsl). mkmmd.gpufx.key works out the tolerances (the frame's, and each trail frame's at
+//! key: a colour of the picture keyed out and pushed too far (colorkey; FrameFx._key), what lies behind laid in
+//! plane by plane (shaders/fx_key.wgsl). key works out the tolerances (the frame's, and each trail frame's at
 //! its own), the float32 constants and what shows through; here each pixel's distance from the key colour becomes a
 //! matte for each plane, the `burn` trail's frames (the cut's frames before, read from their PNGs) keyed at their own
 //! tolerance and kept as bytes, weighed by their age and the strongest taken, then the back laid in, the spill's stain,
@@ -22,6 +22,7 @@ use serde::Deserialize;
 use super::figure::{self, plane_bytes};
 use super::footage::Clip;
 use super::pixelsort::Mask;
+use super::plan::{Plan, values};
 use super::{Ctx, Decoded, Drawn, Effect, Input};
 use crate::gpu::tiles;
 use crate::pngio::Kind;
@@ -31,6 +32,7 @@ const SRC: &str = include_str!("../shaders/fx_key.wgsl");
 /// What shows through the key.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "source", rename_all = "lowercase")]
+#[allow(clippy::large_enum_variant)] // one a layer: nothing holds many
 pub enum Back {
     /// The picture as it reaches the op (a `delay` before the cut has a frame).
     Picture,
@@ -43,6 +45,10 @@ pub enum Back {
     Sky { picture: super::sky::Picture },
     /// A clip's frame seen through the key's view and graded in true colour (fx/sky.rs, as a sky's clip layer).
     Layer { layer: super::sky::Layer },
+    /// A clip's frame filling the frame (its part `nearest`: each pixel the clip's nearest), read in true colour and graded.
+    Graded { part: super::vsticker::Part, nearest: bool, #[serde(default)] grade: Option<super::sky::Grade> },
+    /// The picture with the mask's figure taken out and filled from round it; the key works where it was seen.
+    Mend(super::mend::Mend),
 }
 
 /// A cut frame of the `burn` trail: keyed at its own tolerance `tol` (the spread's centre there `centre`; a grown key's
@@ -55,6 +61,25 @@ pub struct Trail {
     pub factor: f32,
     #[serde(default)]
     pub grid: Option<Grid>,
+    /// Its own key colour where that changes from frame to frame, as `Key::color` and `Key::refs`.
+    #[serde(default)]
+    pub color: Option<[f32; 3]>,
+    #[serde(default)]
+    pub refs: Option<[f32; 5]>,
+    /// Its figure's layer, where blocks round a figure the mask keeps are read pixel by pixel.
+    #[serde(default)]
+    pub figure: Option<String>,
+}
+
+impl Trail {
+    /// The parameters of its mattes, from the frame's.
+    fn params(&self, p: &Params) -> Params {
+        let mut q = Params { tol: self.tol, cx: self.centre[0], cy: self.centre[1], factor: self.factor, ..*p };
+        if let (Some(c), Some([y, kb, kr, icb, icr])) = (self.color, self.refs) {
+            (q.color, q.refs, q.icr) = (v4(c), [y, kb, kr, icb], icr);
+        }
+        q
+    }
 }
 
 /// The spill's stain: its colour and `amount`, fading out at `edge` (soft + reach) past the tolerance over 1 / `inv`.
@@ -66,7 +91,7 @@ pub struct Spill {
     pub inv: f32,
 }
 
-/// A grown key's front on a frame (mkmmd.colorkey.front_past's float32 constants): a ring `reach` frame heights round
+/// A grown key's front on a frame (colorkey.front_past's float32 constants): a ring `reach` frame heights round
 /// `centre` (px), a line `reach` in from an `edge` (0 top, 1 bottom, 2 left, 3 right; `base` H - 0.5 or W - 0.5), a
 /// wedge toward `u` (its way), `cs` its half angle's cosine and sine, its tip `tip` px out, or the outline of the
 /// figure whose layer `figure` is, `reach` frame heights out round her (each pixel's distance from her by
@@ -110,7 +135,7 @@ pub struct Grid {
     pub noise: Option<Noise>,
 }
 
-/// A grown key's ember (mkmmd.colorkey.ember_of): its `reach` in cells (and `inv` 1 / it), 1 / its colour reach
+/// A grown key's ember (colorkey.ember_of): its `reach` in cells (and `inv` 1 / it), 1 / its colour reach
 /// (`short`), 1 / its width (`width`), the `box` (cells) its share is blurred over, the Gaussian of its light (`sigma`,
 /// cells; None: none), its colours, its `glow`, float32 of EMBER_SPECK and 1 / (EMBER_WHOLE - EMBER_SPECK), and its
 /// leading edge (the front's, a wedge's tip: None without a front).
@@ -132,7 +157,7 @@ pub struct Ember {
     pub lead: Option<Front>,
 }
 
-/// Blocks round a figure a `ground` mask keeps (KeyFx.key_round, mkmmd.colorkey.own_distance): the body's erosion
+/// Blocks round a figure a `ground` mask keeps (KeyFx.key_round, colorkey.own_distance): the body's erosion
 /// (`body` px either side), the `guard` (px) a nearest body pixel counts within, the shadow sweep's shifts (px, each a
 /// way from where the figure is drawn to where its shadow may fall), the drawn region's and the paper's dilations (px
 /// either side), float32 of 1 - the shadow's alpha (`lo`) and of 1 / (c . c), and the coverages past which the figure
@@ -377,7 +402,7 @@ pub fn noise_tab(n: u32, big: u32, count: u32) -> Vec<u32> {
         let ds = [d0, d0 - 1.0, 2.0 - d0, 3.0 - d0];
         (s as i64, ds.map(|d| keys(d as f64) as f32))
     }).collect();
-    let inner: Vec<usize> = (0..at.len()).filter(|&o| at[o].0 >= 1 && at[o].0 + 2 <= n as i64 - 1).collect();
+    let inner: Vec<usize> = (0..at.len()).filter(|&o| at[o].0 >= 1 && at[o].0 + 2 < n as i64).collect();
     let (lo, hi) = (inner.first().copied(), inner.last().copied());
     let mut out = Vec::with_capacity(6 * count as usize);
     for (o, (s, w)) in at.iter().enumerate().take(count as usize) {
@@ -401,9 +426,36 @@ impl Key {
                 .collect(),
             Back::Sky { picture } => picture.inputs(),
             Back::Layer { layer } => layer.inputs(),
+            Back::Mend(m) => m.inputs(),
+            Back::Graded { part, .. } => vec![part.input()],
             _ => Vec::new(),
         }
     }
+}
+
+/// The part of a clip's frame that fills the frame, whole levels, mirrored where it is, through its grade into `out`.
+fn graded(cx: &mut Ctx, part: &super::vsticker::Part, nearest: bool, grade: Option<&super::sky::Grade>, decoded: &Arc<Decoded>, out: &wgpu::Buffer) -> Result<()> {
+    let (w, h) = (cx.w, cx.h);
+    let pic = if nearest {
+        let crop = super::sky::decode(cx, &part.source, &part.input(), decoded, part.crop, "key.crop")?;
+        let [x0, y0, x1, y1] = part.crop;
+        let mut p = Plan::default();
+        let pic = cx.scratch("key.fit", plane_bytes(w, h));
+        p.give("crop", crop, [x1 - x0, y1 - y0]);
+        p.give("fit", pic.clone(), [w, h]);
+        p.formula("fit", None, &["crop"], values([("w", w.into()), ("h", h.into()), ("mirror", f64::from(u8::from(part.mirror)))]),
+                  "let q = vec2<f32>(select(f32(p.x), w - 1.0 - f32(p.x), mirror > 0.5), f32(p.y));
+                   return crop(vec2<i32>(floor(q * vec2<f32>(crop_size()) / vec2<f32>(w, h))));");
+        p.run_aside(cx, &[], &[])?;
+        pic
+    } else {
+        super::vsticker::shown(cx, part, decoded)?
+    };
+    match grade {
+        Some(g) => super::sky::grade(cx, g, &pic, out),
+        None => figure::copy(cx, &pic, out, w, h),
+    }
+    Ok(())
 }
 
 /// A grid's noise lattice as an input.
@@ -412,11 +464,12 @@ fn lattice(g: &Grid) -> Option<Input> {
 }
 
 impl Effect for Key {
-    /// The trail's frames, then what shows through (a delay's frame, a clip's, a sky's or a clip layer's inputs), then
+    /// The trail's frames and their figures' layers, then what shows through (a delay's frame, a clip's, a sky's or a clip layer's inputs), then
     /// the mask's figure; then a grown key's noise lattices (the frame's, then each trail frame's), then its outline
     /// front's figure layers (the frame's, then each trail frame's).
     fn inputs(&self) -> Vec<Input> {
         let mut v: Vec<Input> = self.trail.iter().map(|t| Input::Png(t.path.clone(), Kind::Picture)).collect();
+        v.extend(self.trail.iter().filter_map(|t| Some(Input::Png(t.figure.clone()?, Kind::Luma))));
         v.extend(self.back_inputs());
         v.extend(self.mask.iter().map(|m| Input::Png(m.figure.clone(), Kind::Luma)));
         if let Some(g) = &self.grown {
@@ -453,13 +506,25 @@ impl Effect for Key {
         };
         let acc = cx.scratch("key.acc", plane_bytes(w, h));
         let none = cx.table("pic", &[0u32]);
-        let mut at = self.trail.len();
+        let mut at = self.trail.len() + self.trail.iter().filter(|t| t.figure.is_some()).count();
         let nb = self.back_inputs().len();
+        let mut mended = None;
         let back = match &self.back {
+            Back::Mend(m) => {
+                let Some(mask) = self.mask.as_ref().filter(|m| m.inside) else { bail!("key: a mend without the figure it takes out") };
+                let (pic, words) = m.draw(cx, &mask.figure, &inputs[at..at + nb + 1])?;
+                mended = Some(words);
+                Some(pic)
+            }
             Back::Png { .. } | Back::Clip => Some(cx.upload(&all[at], &inputs[at])),
             Back::Sky { picture } => {
                 let plane = cx.scratch("key.back", plane_bytes(w, h));
                 super::sky::picture(cx, picture, &inputs[at..at + nb], &plane)?;
+                Some(plane)
+            }
+            Back::Graded { part, nearest, grade } => {
+                let plane = cx.scratch("key.back", plane_bytes(w, h));
+                graded(cx, part, *nearest, grade.as_ref(), &inputs[at], &plane)?;
                 Some(plane)
             }
             Back::Layer { layer } => {
@@ -472,7 +537,7 @@ impl Effect for Key {
         at += nb;
         let fig = if self.mask.is_some() {
             at += 1;
-            cx.upload(&all[at - 1], &inputs[at - 1])
+            mended.unwrap_or_else(|| cx.upload(&all[at - 1], &inputs[at - 1]))
         } else {
             cx.table("fig", &[0u32])
         };
@@ -484,8 +549,7 @@ impl Effect for Key {
                 let k = cx.kernel("fx_key", SRC, "matte_trail");
                 for (n, t) in self.trail.iter().enumerate() {
                     let pic = cx.upload(&all[n], &inputs[n]);
-                    let q = Params { tol: t.tol, cx: t.centre[0], cy: t.centre[1], factor: t.factor, ..p };
-                    let u = cx.uniform(&q);
+                    let u = cx.uniform(&t.params(&p));
                     cx.pass(&k, &[(0, &u), (3, &acc), (4, &pic), (6, &lut)], cx.tiles());
                 }
                 if self.grow > 0.0 {                        // the matte grown past the key colour's rim
@@ -510,7 +574,7 @@ impl Effect for Key {
                 p.back = 2;
                 (none.clone(), none_plane)
             }
-            (Back::Sky { .. } | Back::Layer { .. }, Some(b)) => {
+            (Back::Sky { .. } | Back::Layer { .. } | Back::Mend(_) | Back::Graded { .. }, Some(b)) => {
                 p.back = 3;
                 (none.clone(), b)
             }
@@ -682,10 +746,10 @@ impl Key {
                 cx.pass(&k, &[(0, &u), (1, &src), (3, acc), (7, &gu), (8, &grid), (11, &means)], cx.tiles());
             }
             Some(r) => {
-                if self.mask.as_ref().is_none_or(|m| m.inside) || b <= 1 || !self.trail.is_empty() {
-                    bail!("key: blocks round a kept figure need its ground mask, blocks and no trail");
+                if self.mask.as_ref().is_none_or(|m| m.inside) || b <= 1 {
+                    bail!("key: blocks round a kept figure need its ground mask and blocks");
                 }
-                self.round(cx, r, &q, [&u, &gu], &grid, &means, acc, fig);
+                self.round(cx, r, &q, [&u, &gu], &src, &grid, &means, acc, fig);
             }
         }
         if !self.trail.is_empty() {
@@ -699,8 +763,25 @@ impl Key {
                 let l = lat(cx, tg);
                 let f = field_of(cx, tg);
                 self.grid_and_means(cx, &tq, tg, l.as_ref(), &tgrid, &means, Some(&pic), f.as_ref());
-                let pu = cx.uniform(&Params { factor: t.factor, ..*p });
+                let pu = cx.uniform(&t.params(p));
                 let gu = cx.uniform(&tq);
+                if let (Some(r), Some(_)) = (&gr.round, &t.figure) {
+                    // its mattes as the frame's own are made, then kept as bytes and weighed
+                    let c = t.color.unwrap_or(self.color);
+                    let r = &Round { cc: (1.0 / c.iter().map(|c| f64::from(c * c)).sum::<f64>().max(1e-6)) as f32, ..r.clone() };
+                    let i = self.trail.len() + self.trail[..n].iter().filter(|t| t.figure.is_some()).count();
+                    let fig = cx.upload(&all[i], &inputs[i]);
+                    let (plane, own) = (cx.scratch("key.trailpic", plane_bytes(cx.w, cx.h)), cx.scratch("key.trailacc", plane_bytes(cx.w, cx.h)));
+                    figure::unpack(cx, &pic, &plane, cx.w, cx.h);
+                    self.round(cx, r, &tq, [&pu, &gu], &plane, &tgrid, &means, &own, &fig);
+                    let mut p = Plan::default();
+                    p.give("own", own, [cx.w, cx.h]);
+                    p.give("acc", acc.clone(), [cx.w, cx.h]);
+                    p.formula("acc", None, &["own"], values([("k", f64::from(t.factor))]),
+                              "return vec4<f32>(max(old.rgb, round(own(p).rgb * 255.0) * k), old.w);");
+                    p.run_aside(cx, &[], &[])?;
+                    continue;
+                }
                 cx.pass(&k, &[(0, &pu), (3, acc), (4, &pic), (6, &lut), (7, &gu), (8, &tgrid), (11, &means)],
                         cx.tiles());
             }
@@ -714,7 +795,7 @@ impl Key {
     /// squared distance), the blocks the drawn region touches, the paper within the shadow's reach, then
     /// matte_grown_round. `us` the frame's Params and Grown uniforms.
     #[allow(clippy::too_many_arguments)]
-    fn round(&self, cx: &mut Ctx, r: &Round, q: &GParams, us: [&wgpu::Buffer; 2], grid: &wgpu::Buffer,
+    fn round(&self, cx: &mut Ctx, r: &Round, q: &GParams, us: [&wgpu::Buffer; 2], src: &wgpu::Buffer, grid: &wgpu::Buffer,
              means: &wgpu::Buffer, acc: &wgpu::Buffer, fig: &wgpu::Buffer) {
         let (w, h) = (cx.w, cx.h);
         let [pu, gu] = us;
@@ -729,7 +810,7 @@ impl Key {
         let (rnear, rfin) = (cx.scratch("key.rnear", px), cx.scratch("key.rfin", px));
         let rcell = cx.scratch("key.rcell", q.gw as u64 * q.gh as u64 * 4);
         let tab = if r.sweep.is_empty() { cx.table("key.sweep", &[[0i32; 2]]) } else { cx.table("key.sweep", &r.sweep) };
-        let (src, lut, t) = (cx.src.clone(), cx.lut.clone(), cx.tiles());
+        let (lut, t) = (cx.lut.clone(), cx.tiles());
         let k = cx.kernel("fx_key", SRC, "round_rows");
         cx.pass(&k, &[(5, fig), (6, &lut), (17, &ru), (18, &rb1)], t);
         let k = cx.kernel("fx_key", SRC, "round_cols");
@@ -741,13 +822,13 @@ impl Key {
         let k = cx.kernel("fx_key", SRC, "round_cells");
         cx.pass(&k, &[(7, gu), (17, &ru), (20, &rb3), (24, &rcell)], tiles(q.gw, q.gh));
         let k = cx.kernel("fx_key", SRC, "round_lit");
-        cx.pass(&k, &[(0, pu), (1, &src), (7, gu), (8, grid), (18, &rb1)], t);
+        cx.pass(&k, &[(0, pu), (1, src), (7, gu), (8, grid), (18, &rb1)], t);
         let k = cx.kernel("fx_key", SRC, "round_paper_rows");
         cx.pass(&k, &[(17, &ru), (18, &rb1), (19, &rb2)], t);
         let k = cx.kernel("fx_key", SRC, "round_paper_cols");
         cx.pass(&k, &[(17, &ru), (18, &rb1), (19, &rb2)], t);
         let k = cx.kernel("fx_key", SRC, "matte_grown_round");
-        cx.pass(&k, &[(0, pu), (1, &src), (3, acc), (7, gu), (8, grid), (11, means), (17, &ru), (18, &rb1),
+        cx.pass(&k, &[(0, pu), (1, src), (3, acc), (7, gu), (8, grid), (11, means), (17, &ru), (18, &rb1),
                       (20, &rb3), (22, &rfin), (24, &rcell)], t);
     }
 

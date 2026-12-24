@@ -1,9 +1,9 @@
 //! The vector look's construction-paper cut-out finished in mkr (docs/design.md: mkr's looks; the look itself is
-//! mkmmd.core.cutout, which stays the reference): what the GPU stage (cutout_gpu.rs) needs from a job's `finish` record
+//! cutout, which stays the reference): what the GPU stage (cutout_gpu.rs) needs from a job's `finish` record
 //! and from the numbers the GPU finds in its passes (PassStats: look_pack.wgsl), worked out exactly as numpy works it
 //! out there.
 //!
-//! `mk render` (mkmmd/render/mkr.py, mkmmd.render.compose.gpu_finish) gives a look job it can finish here a record in the
+//! `mk render` (mkr, compose.gpu_finish) gives a look job it can finish here a record in the
 //! request's looks (`outputs.<output>.finish.<job>`):
 //!
 //!   {files: [PNG path], step: the scissors' cut (cutout.boil_step), background: [r, g, b],
@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use crate::looks::PassData;
 use crate::nprng::Rng;
 
-/// mkmmd.core.cutout's constants.
+/// cutout's constants.
 pub const PIECE_SHADOW: f64 = 0.45;
 pub const ROUGH_CELLS: [(f64, f32); 2] = [(7.0, 0.7), (1.8, 0.3)];
 /// The margin of the paper sheet the pieces' papers are cut from (cutout.compose's `pad`).

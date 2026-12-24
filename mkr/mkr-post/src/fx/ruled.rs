@@ -1,4 +1,4 @@
-//! ruled: a drawing's paper as a ruled notebook page under the picture (mkmmd.core.ruled; mkmmd.gpufx.ruled gives it
+//! ruled: a drawing's paper as a ruled notebook page under the picture (ruled; ruled gives it
 //! in px): the picture multiplied by the page over the look's paper colour, then by the rules and the margin line,
 //! fixed to the frame (shaders/fx_ruled.wgsl).
 

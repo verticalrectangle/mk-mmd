@@ -9,6 +9,8 @@
 //!   `k = min(order_u, n)` is sampled at `resolution_u · (n − 1)` parameters spread evenly over its whole range, both
 //!   ends included (`resolution_u · n`, the end left out, when cyclic), on the knots `0, 1, 2, ...` (endpoint: `k`
 //!   zeros, then `1, 2, ...`, then `k` times the last; cyclic: the first `k − 1` points repeated after the last).
+//!   A Bezier spline gives `resolution_u` points a segment at even steps of its cubic and its last point (a closed one
+//!   starts at its last); a segment between two `VECTOR` handles gives its first point alone.
 //!   Positions, radii and tilts all take the rational weights `N_i w_i / Σ N_j w_j`. The curve's own `resolution_u`
 //!   and `render_resolution_u` play no part (the bake's depsgraph is the viewport's).
 //! - **Merged points.** An evaluated point within 8.34e-7 of the one kept before it in every coordinate is dropped
@@ -25,6 +27,9 @@
 //!   the first point, the loop's twist `φ` (the angle the last frame comes back turned to the first) is spread as
 //!   point `i` turned by `ψ + φ (m − 2 − i) / m`, `ψ` the angle of the last point's own first frame (`u =
 //!   normalize(Z × t)`) to the transported one. Z-up: every point's frame is that first frame of its own tangent.
+//! - **Shown up to a share** (`bevel_factor_end` by the spline's length): the tube ends in a ring on the merged centre
+//!   line at that share of its length; its frame, tilt and all, is turned the same share of the way from that of the point
+//!   before it to that of the point after it, whose radius it has. At 0 there is nothing.
 //! - **Rings.** `bevel_resolution r` gives `4 + 2r` vertices a ring, vertex `j` at `c + depth · radius · (cos a u +
 //!   sin a v)`, `a = 2π (j + 1) / (4 + 2r) + tilt`.
 //! - **Order.** The caps first, splines last to first, each its end cap then its start cap (a copy of its last and
@@ -46,19 +51,19 @@
 //! and a residual 1e-5 to 1e-4 on twisted quads that no angle weighting we tried removes. A cap's triangles follow
 //! the order of its vertices' heights: two vertices at the same height within float32 noise may go either way.
 //!
-//! Not implemented, an `Err` naming it: text and surface curves, 2D curves, Bezier splines, a bevel object or
-//! profile, a taper, an extrude, an offset, fill modes but FULL, tangent twist, twist smoothing, bevel start/end
-//! factors, flat shading, NURBS Bezier knots, a closed NURBS spline with endpoint knots, an open NURBS spline of
+//! Not implemented, an `Err` naming it: text and surface curves, 2D curves, a bevel object or
+//! profile, a taper, an extrude, an offset, fill modes but FULL, tangent twist, twist smoothing, a bevel start
+//! factor, an end factor by anything but the spline's length or of a closed spline, flat shading, NURBS Bezier knots, a closed NURBS spline with endpoint knots, an open NURBS spline of
 //! fewer than 2 evaluated points, splines of different material indices, a bevel depth of 0 or less (a wire).
 
 use std::f64::consts::TAU;
 
 use anyhow::{Result, anyhow, bail, ensure};
 
-use glam::Vec3;
+use glam::{DMat3, DQuat, Vec3};
 
 use crate::math::DVec3;
-use crate::scene::{CurveData, Generic};
+use crate::scene::{BezierPoint, CurveData, Generic};
 
 /// Consecutive evaluated points closer than this in every coordinate are one.
 pub const MERGE: f64 = 8.34e-7;
@@ -72,6 +77,15 @@ struct Sample {
     basis: [f64; MAX_ORDER],
 }
 
+/// One Bezier sample: the segment's first and last point, the cubic's weights, its radius and tilt.
+#[derive(Debug, Clone)]
+struct BezierSample {
+    ends: [usize; 2],
+    weights: [f64; 4],
+    radius: f64,
+    tilt: f64,
+}
+
 #[derive(Debug, Clone)]
 struct SplineDef {
     /// Its first control point in the frame's list, and how many.
@@ -80,6 +94,8 @@ struct SplineDef {
     cyclic: bool,
     /// NURBS: order and samples (wrapped control indices: `i % count`).
     nurbs: Option<(usize, Vec<Sample>)>,
+    /// Bezier: its control points are three a point (left handle, point, right handle).
+    bezier: Option<Vec<BezierSample>>,
     radius: Vec<f64>,
     tilt: Vec<f64>,
     /// Evaluated points before merging, and where they start in [`Work`].
@@ -101,6 +117,8 @@ pub struct Tube {
     evaluated: usize,
     max_vertices: usize,
     max_triangles: usize,
+    end: f64,
+    by_length: bool,
 }
 
 /// Scratch for [`Tube::eval`], one per thread ([`Tube::work`]).
@@ -118,6 +136,15 @@ pub struct Work {
     cap: Sweep,
     /// Where the rings of collapsed splines (no faces) start.
     loose: Vec<usize>,
+    /// The share of a spline's length that shows (`bevel_factor_end`).
+    end: f64,
+}
+
+impl Work {
+    /// `bevel_factor_end` on the frame, where it is animated ([`Tube::can_end`]).
+    pub fn set_end(&mut self, end: f64) {
+        self.end = end;
+    }
 }
 
 /// How much of the output buffers a frame filled.
@@ -153,8 +180,7 @@ impl Tube {
                 return Err(unsupported(c, key));
             }
         }
-        for (key, want) in [("extrude", 0.0), ("offset", 0.0), ("twist_smooth", 0.0), ("bevel_factor_start", 0.0),
-            ("bevel_factor_end", 1.0)]
+        for (key, want) in [("extrude", 0.0), ("offset", 0.0), ("twist_smooth", 0.0), ("bevel_factor_start", 0.0)]
         {
             let v = c.f64(key)?;
             if v != want {
@@ -176,13 +202,19 @@ impl Tube {
         let angles = (0..ring).map(|j| (TAU * (j + 1) as f64 / ring as f64).sin_cos()).map(|(s, c)| (c, s)).collect();
         let caps = c.bool("use_fill_caps")?;
 
+        let end = c.f64("bevel_factor_end")?;
+        let by_length = c.str("bevel_factor_mapping_end")? == "SPLINE" && c.splines.iter().all(|s| s.bool("use_cyclic_u").is_ok_and(|c| !c));
+        if end != 1.0 && !by_length {
+            return Err(unsupported(c, format_args!("bevel_factor_end {end}, but by the length of open splines (SPLINE)")));
+        }
+
         let mut splines = Vec::with_capacity(c.splines.len());
         let (mut points, mut evaluated) = (0, 0);
         let mut material = None;
         for (si, s) in c.splines.iter().enumerate() {
             let what = |w: &str| unsupported(c, format_args!("spline {si}: {w}"));
             let nurbs = match s.kind.as_str() {
-                "POLY" => false,
+                "POLY" | "BEZIER" => false,
                 "NURBS" => true,
                 k => return Err(what(&format!("type {k}"))),
             };
@@ -193,18 +225,31 @@ impl Tube {
             if *material.get_or_insert(m) != m {
                 return Err(unsupported(c, "splines of different material indices"));
             }
-            let count = s.points.len();
+            let bezier = s.kind == "BEZIER";
+            let count = if bezier { 3 * s.bezier_points.len() } else { s.points.len() };
             let cyclic = s.bool("use_cyclic_u")?;
             let mut def = SplineDef {
                 first: points,
                 count,
                 cyclic,
                 nurbs: None,
-                radius: s.points.iter().map(|p| p.radius).collect(),
+                bezier: None,
+                radius: if bezier { s.bezier_points.iter().map(|p| p.radius).collect() } else { s.points.iter().map(|p| p.radius).collect() },
                 tilt: s.points.iter().map(|p| p.tilt).collect(),
                 evaluated: count,
                 at: evaluated,
             };
+            if bezier {
+                for key in ["tilt_interpolation", "radius_interpolation"] {
+                    let how = s.str(key)?;
+                    if how != "LINEAR" {
+                        return Err(what(&format!("{key} {how}")));
+                    }
+                }
+                let samples = bezier_samples(&s.bezier_points, cyclic, s.i64("resolution_u")?.max(1) as usize);
+                def.evaluated = samples.len();
+                def.bezier = Some(samples);
+            }
             if nurbs && count >= 2 {
                 if s.bool("use_bezier_u")? {
                     return Err(what("NURBS Bezier knots (use_bezier_u)"));
@@ -256,6 +301,8 @@ impl Tube {
             evaluated,
             max_vertices,
             max_triangles,
+            end,
+            by_length,
         })
     }
 
@@ -282,7 +329,9 @@ impl Tube {
         ensure!(self.points > 0, "a curve without points has no bounds");
         let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
         for s in &self.splines {
-            for (p, r) in points[s.first..s.first + s.count].iter().zip(&s.radius) {
+            // a Bezier spline counts by its points, its handles left out
+            let step = if s.bezier.is_some() { 3 } else { 1 };
+            for (p, r) in points[s.first..s.first + s.count].iter().skip(step / 2).step_by(step).zip(&s.radius) {
                 for a in 0..3 {
                     lo[a] = lo[a].min(p[a] - r);
                     hi[a] = hi[a].max(p[a] + r);
@@ -290,6 +339,10 @@ impl Tube {
             }
         }
         Ok((lo, hi))
+    }
+    /// `Some` when [`Work::set_end`] may show less than the whole: open splines, the share by the spline's length.
+    pub fn can_end(&self) -> Option<()> {
+        self.by_length.then_some(())
     }
     /// Vertices a ring.
     pub fn ring(&self) -> usize {
@@ -307,6 +360,7 @@ impl Tube {
             v: vec![DVec3::ZERO; n],
             kept: vec![0; self.splines.len()],
             loose: Vec::with_capacity(self.splines.len()),
+            end: self.end,
             normal: vec![DVec3::ZERO; self.max_vertices],
             cap: Sweep {
                 x: Vec::with_capacity(self.ring),
@@ -345,7 +399,8 @@ impl Tube {
         }
         // Evaluated points, merged, with their frames.
         for (si, s) in self.splines.iter().enumerate() {
-            work.kept[si] = self.spline_frames(s, points, work);
+            let m = self.spline_frames(s, points, work);
+            work.kept[si] = if work.end >= 1.0 { m } else { cut(work, s.at, m) };
         }
         // Where each block goes.
         let n = self.ring;
@@ -479,6 +534,14 @@ impl Tube {
             m += 1;
         };
         match &s.nurbs {
+            None if let Some(samples) = &s.bezier => {
+                let p = |i: usize| DVec3::new(ctrl[i][0], ctrl[i][1], ctrl[i][2]);
+                for sm in samples {
+                    let [a, b] = sm.ends.map(|i| 3 * i + 1);
+                    let [wa, wh, wg, wb] = sm.weights;
+                    push(work, wa * p(a) + wh * p(a + 1) + wg * p(b - 1) + wb * p(b), sm.radius, sm.tilt);
+                }
+            }
             None => {
                 for (i, p) in ctrl.iter().enumerate() {
                     push(work, DVec3::new(p[0], p[1], p[2]), s.radius[i], s.tilt[i]);
@@ -523,6 +586,14 @@ impl Tube {
             tan[0] = leg(0, 1);
             tan[m - 1] = leg(s.count - 2, s.count - 1);
         }
+        if s.bezier.is_some() && !s.cyclic {
+            // the ends look along their handles
+            let leg = |a: usize, b: usize| {
+                DVec3::new(ctrl[b][0] - ctrl[a][0], ctrl[b][1] - ctrl[a][1], ctrl[b][2] - ctrl[a][2]).normalize_or_zero()
+            };
+            tan[0] = leg(1, 2);
+            tan[m - 1] = leg(s.count - 3, s.count - 2);
+        }
         let (u, v) = (&mut work.u[at..at + m], &mut work.v[at..at + m]);
         if self.z_up {
             for i in 0..m {
@@ -548,6 +619,66 @@ impl Tube {
         }
         m
     }
+}
+
+/// Ends the spline whose `m` kept points start at `at` at the share `work.end` of its length; how many are left.
+fn cut(work: &mut Work, at: usize, m: usize) -> usize {
+    if m < 2 {
+        return m;
+    }
+    let step = |w: &Work, i: usize| (w.centre[at + i + 1] - w.centre[at + i]).length();
+    let mut left = work.end * (0..m - 1).map(|i| step(work, i)).sum::<f64>();
+    if left <= 0.0 {
+        return 0;
+    }
+    for i in 0..m - 1 {
+        let long = step(work, i);
+        if left <= long {
+            let (a, b, t) = (at + i, at + i + 1, left / long);
+            work.centre[b] = work.centre[a].lerp(work.centre[b], t);
+            // the same share of the turn from the one frame to the other, their tilts in them; the radius is the far one's
+            let frame = |i: usize| {
+                let (s, c) = work.tilt[i].sin_cos();
+                let (u, v) = (work.u[i], work.v[i]);
+                DQuat::from_mat3(&DMat3::from_cols(c * u + s * v, c * v - s * u, work.tangent[i])).normalize()
+            };
+            let to = DMat3::from_quat(frame(a).slerp(frame(b), t));
+            (work.u[b], work.v[b], work.tangent[b]) = (to.x_axis, to.y_axis, to.z_axis);
+            work.tilt[b] = 0.0;
+            return i + 2;
+        }
+        left -= long;
+    }
+    m
+}
+
+/// The points a Bezier spline is drawn through: `resolution` a segment, and an open one's last point.
+fn bezier_samples(points: &[BezierPoint], cyclic: bool, resolution: usize) -> Vec<BezierSample> {
+    let n = points.len();
+    let at = |i: usize| BezierSample { ends: [i, i], weights: [1.0, 0.0, 0.0, 0.0], radius: points[i].radius, tilt: points[i].tilt };
+    let mut out = Vec::with_capacity(n * resolution + 1);
+    let mut segment = |i: usize| {
+        let (a, b) = (&points[i], &points[(i + 1) % n]);
+        if a.handle_right_type == "VECTOR" && b.handle_left_type == "VECTOR" {
+            out.push(at(i));
+            return;
+        }
+        for k in 0..resolution {
+            let t = k as f64 / resolution as f64;
+            let r = 1.0 - t;
+            out.push(BezierSample {
+                ends: [i, (i + 1) % n], weights: [r * r * r, 3.0 * r * r * t, 3.0 * r * t * t, t * t * t],
+                radius: a.radius * r + b.radius * t, tilt: a.tilt * r + b.tilt * t,
+            });
+        }
+    };
+    if cyclic {
+        std::iter::once(n - 1).chain(0..n - 1).for_each(segment);
+    } else {
+        (0..n.saturating_sub(1)).for_each(&mut segment);
+        out.extend(n.checked_sub(1).map(at));
+    }
+    out
 }
 
 /// The first frame of a tangent: `u = normalize(Z × t)`, `v = t × u`.
@@ -743,6 +874,6 @@ fn face_normal(idx: &[usize], pos: &[[f32; 3]], acc: &mut [DVec3]) {
 /// Blender's `acos` of a corner's cosine for vertex normals: a cubic in `|x|` times `sqrt(1 − |x|)`.
 fn acos_approx(x: f32) -> f32 {
     let m = x.abs().min(1.0);
-    let a = (1.0 - m).sqrt() * (1.570_796_3 + m * (-0.213_300_99 + m * (0.077_980_48 + m * -0.021_640_95)));
+    let a = (1.0 - m).sqrt() * (std::f32::consts::FRAC_PI_2 + m * (-0.213_300_99 + m * (0.077_980_48 + m * -0.021_640_95)));
     if x < 0.0 { std::f32::consts::PI - a } else { a }
 }

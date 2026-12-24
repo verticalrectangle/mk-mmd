@@ -1,0 +1,127 @@
+"""    [[prop]]
+    name = "tightrope"
+    card = "library:line"
+    at = [-2.0, 0.0, 0.0]
+    slots = { length = 40, ticks = 0.6, bar = 4, ripples = [[3.79, 4.5, -0.04]] }   # [t, x, amp]
+    [[key]]                                   # the line retracts into its +X end and shoots back out
+    target = "tightrope"
+    prop = "extent"
+    keys = [[17.36, 1.0], [17.42, 0.0], [17.83, 0.0], [17.86, 1.0]]
+
+    [[prop]]
+    name = "bh"
+    card = "library:hole"                     # a black sphere: root property `breathe` scales it
+    at = [38.0, 0.0, 0.0]
+    slots = { radius = 1.6 }
+
+    [[prop]]
+    name = "board"
+    card = "library:round_board"              # rings `board_r<i>` turn by omega_i * `phase`; overlays `board_hot_r<i>s<j>`
+    at = [38.0, 0.0, 0.0]
+    slots = { inner = 2.4, width = 0.9, rings = 6, sectors = 16 }
+
+    [[prop]]
+    name = "knight1"
+    card = "library:chess"
+    parent = "board_r3"                       # it rides the ring
+    slots = { piece = "knight", height = 2.2, color = "#F4F6FF", metal = 0.6 }
+
+    [[prop]]
+    name = "sky"
+    card = "library:stars"                    # flat stars facing -Y: [x, z, size, t] in the root's frame
+    at = [0.0, 3.0, 0.0]
+    slots = { points = [[1.0, 2.2, 1.0, 0.0], [1.6, 2.6, 0.8, 0.38]], lines = true }
+
+    [[prop]]
+    name = "ground"
+    card = "library:floor"                    # to the horizon: mirror | chess | grid | asphalt
+    slots = { kind = "chess", cell = 2.0, color = "text", fade = [40, 220] }   # fade_to = "clear": the world beyond
+
+    [[prop]]
+    name = "warp"
+    card = "library:starfield"                # streaks along -X past the root, two tiles leapfrogging
+    slots = { speed = 14, streak = 1.2, surge = [[11.0, 0.0], [12.2, 90.0]] }
+
+    [[prop]]
+    name = "accretion"
+    card = "library:disc"                     # a glowing ring round the hole, its streaks orbiting (Kepler)
+    at = [38.0, 0.0, 0.0]
+    rot = [12.0, 0.0, 0.0]
+    slots = { inner = 2.0, outer = 7.5, color = "iris", spin = 0.3 }
+
+Objects: line `<name>_seg<k>` (k from the anchor) and `<name>_tick<j>` (tagged `mk_line`), hole `<name>_shadow` (tagged
+`mk_hole` = its radius), board `<name>_r<i>` and `<name>_hot_r<i>s<j>` (hidden: a [[key]] on `hide_render` shows an
+attacked square), chess `<name>_piece`, stars `<name>_star<i>` and `<name>_line<i>` (from star i to i + 1), floor
+`<name>_floor`, starfield `<name>_tile0` / `<name>_tile1`, disc `<name>_disc`.
+Materials `<name>_line`, `<name>_shadow`, `<name>_light` / `<name>_dark` / `<name>_hot`, `<name>_piece`, `<name>_star`,
+`<name>_floor`, `<name>_disc`: a vector look's `[vector] materials` rules give them tones by these names."""
+import math
+
+import numpy as np
+
+DISC = {"inner": 2.0, "outer": 7.0, "color": "love", "hot": "#FFFFFF", "glow": 5.0, "spin": 0.3, "kepler": -1.5,
+        "streaks": 3.0, "rings": 22.0, "seed": 1}
+
+
+def options(defaults, slots, what):
+    """The prop's options: `defaults` with the `slots` given laid over them. A slot that is no option and no palette
+    colour override (`#hex` under a palette slot's name) is a SpaceError listing the options."""
+    out = {k: (dict(v) if isinstance(v, dict) else list(v) if isinstance(v, list) else v) for k, v in defaults.items()}
+    colours = set(kit.PALETTES["rose-pine"])
+    for k, v in (slots or {}).items():
+        if k in out:
+            out[k] = v
+        elif not (k in colours and isinstance(v, str)):
+            raise ValueError(f"{what}: unknown option {k!r} (options: {', '.join(sorted(defaults))})")
+    return out
+
+
+def _positive(o, keys, what):
+    for k in keys:
+        if not isinstance(o[k], (int, float)) or o[k] <= 0:
+            raise ValueError(f"{what}: {k} must be a positive number, not {o[k]!r}")
+
+
+# ================================================================================================================ disc
+def disc_options(slots):
+    o = options(DISC, slots, "disc")
+    _positive(o, ("inner", "outer", "streaks", "rings"), "disc")
+    if o["outer"] <= o["inner"]:
+        raise ValueError("disc: outer must be more than inner")
+    for k in ("glow", "spin"):
+        if not isinstance(o[k], (int, float)) or (k == "glow" and o[k] < 0):
+            raise ValueError(f"disc: {k} is a number{', at least 0' if k == 'glow' else ''}, not {o[k]!r}")
+    if not isinstance(o["kepler"], (int, float)):
+        raise ValueError(f"disc: kepler is a number (the exponent of the orbit speed), not {o['kepler']!r}")
+    return o
+
+
+def disc_mesh(o, sectors=96, rings=12):
+    """The flat ring from `inner` to `outer` at z = 0, its normal up."""
+    r = np.linspace(o["inner"], o["outer"], rings + 1)
+    a = np.linspace(0.0, 2.0 * math.pi, sectors, endpoint=False)
+    V = np.array([[ri * math.cos(aj), ri * math.sin(aj), 0.0] for ri in r for aj in a])
+    Q = [[i * sectors + j, (i + 1) * sectors + j, (i + 1) * sectors + (j + 1) % sectors, i * sectors + (j + 1) % sectors]
+         for i in range(rings) for j in range(sectors)]
+    return geo.Mesh(V, np.array(Q))
+
+
+def _colour(spec, slots):
+    palette = {k: v for k, v in slots.items() if isinstance(v, str) and (v.startswith("#") or k in kit.PALETTES["rose-pine"])}
+    return kit.linear(kit.resolve(spec, palette))
+
+
+def _bounds(lo, hi):
+    return {"min": [round(float(v), 4) for v in lo], "max": [round(float(v), 4) for v in hi]}
+
+
+name = kit.name
+root = kit.root
+o = disc_options(slots)
+mat = kit.materials.space.disc_material(f"{name}_disc", o, _colour(o["hot"], slots or {}), _colour(o["color"], slots or {}))
+ob = kit.mesh_object(f"{name}_disc", disc_mesh(o), root, lambda _r: mat)
+kit.exempt(ob, "an accretion disc of light")
+R = float(o["outer"])
+kit.card({"size": [2 * R, 2 * R, 0.0], "origin": "center", "front": "-Y", "blocks": False, "layers": [],
+        "bounds": _bounds((-R, -R, 0.0), (R, R, 0.0)), "disc": {"object": ob.name},
+        "use": {"look": [{"name": "centre", "point": [0.0, 0.0, 0.0]}]}})

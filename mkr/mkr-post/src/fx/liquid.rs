@@ -1,6 +1,6 @@
-//! liquid: the 60s oil-and-water light show (mkmmd.fields.liquid; FieldFx._liquid), drawn as the CPU draws it: on a work
+//! liquid: the 60s oil-and-water light show (fields.liquid; FieldFx._liquid), drawn as the CPU draws it: on a work
 //! grid, resized up by bicubic to the render picture and the render picture to the frame (shaders/fx_liquid.wgsl).
-//! Python (mkmmd.gpufx.liquid) works out the sizes, the dishes' turns and balls at the frame's second, the bubbles, the
+//! Python (liquid) works out the sizes, the dishes' turns and balls at the frame's second, the bubbles, the
 //! noise calls and the constants.
 
 use std::sync::Arc;
@@ -14,7 +14,7 @@ use super::figure::{blur, plane_bytes, resize_cubic};
 use super::{Ctx, Decoded, Drawn, Effect, Input};
 
 const SRC: &str = concat!(include_str!("../shaders/fields.wgsl"), "\n", include_str!("../shaders/fx_liquid.wgsl"));
-const SWIRL_BLUR: f64 = 2.0;        // the swirl's noise is blurred this much (mkmmd.fields.liquid)
+const SWIRL_BLUR: f64 = 2.0;        // the swirl's noise is blurred this much (fields.liquid)
 
 /// An ink's dish of dye: its turn (cos, sin) and pivot, its colour.
 #[derive(Debug, Clone, Deserialize)]
@@ -32,7 +32,7 @@ pub struct Dish {
     pub balls: Vec<[f32; 3]>,
 }
 
-/// The oil cells' constants (mkmmd.fields._cell_walls).
+/// The oil cells' constants (fields._cell_walls).
 #[derive(Debug, Clone, Deserialize)]
 pub struct Cells {
     pub seed: i32,
@@ -81,6 +81,9 @@ pub struct Liquid {
     pub calls: Vec<NoiseCall>,
     pub blend: u32,
     pub strength: f32,
+    /// How soft the oil's edge is (its ramp is in `aa`): 1, no dark line and no light along it.
+    #[serde(default)]
+    pub soft: f32,
     #[serde(default)]
     pub mask: Option<Region>,
 }
@@ -131,7 +134,7 @@ struct Params {
     px24: f32,
     px14: f32,
     strength: f32,
-    pad0: f32,
+    keep: f32,
     pad1: f32,
     pad2: f32,
     ca: f32,
@@ -181,7 +184,7 @@ impl Effect for Liquid {
             lw: self.lw, lc: self.lc, amp: self.amp, gdx: self.gdx, level: self.level, flare: self.flare, aa: self.aa,
             rpx17: self.rpx[0], rpx4: self.rpx[1], rpx28: self.rpx[2], runit06: self.rpx[3], fi: self.f as f32,
             rough: self.rough, marble: self.marble, sizeu: ck[0], sizeu05: ck[1], patchk: ck[2], cut: ck[3],
-            px15: ck[4], wallk: ck[5], px24: ck[6], px14: ck[7], strength: self.strength, pad0: 0.0, pad1: 0.0,
+            px15: ck[4], wallk: ck[5], px24: ck[6], px14: ck[7], strength: self.strength, keep: 1.0 - self.soft, pad1: 0.0,
             pad2: 0.0, ca: 0.0, sa: 0.0, pvx: 0.0, pvy: 0.0, pad3: 0.0, pad4: 0.0,
             light: [self.light[0], self.light[1], self.light[2], 0.0], unink: [0.0; 4], bub: self.bub,
         };

@@ -1,0 +1,265 @@
+"""Props), sized round a figure 1.5 m tall.
+
+    [[prop]]
+    name = "pointer"
+    card = "library:paper_pointer"
+    attach = "<cast>:wrist.R"                    # in a hand (use.grip `handle`); its tip: "pointer:tip"
+    slots = { tip = "star" }
+
+    [[prop]]
+    name = "stamp"
+    card = "library:paper_stamp"                 # its face: "stamp:face"
+
+    [[prop]]
+    name = "hat"
+    card = "library:paper_party_hat"
+    attach = "<cast>:head"
+
+    [[prop]]
+    name = "dolls"
+    card = "library:paper_doll_chain"
+    at = [0.0, 0.1, 0.0]
+    slots = { picture = "pictures/her_arms_out.png", count = 4, open = [[7.0436, 0], [8.1652, 4]], hop = [8.39],
+              hats = 23.025, step = 12 }
+
+    [[prop]]
+    name = "mask"
+    card = "library:paper_stick_mask"            # key its root (location, rotation_euler) to work it
+    slots = { picture = "pictures/face.png", height = 0.3, stick = 0.9 }
+
+The pointer: `<name>_stick` (turned wood, its cap and its tape), `<name>_tip` (the paper star or hand), the empty
+`<name>_tip_point`. The stamp: `<name>_stamp` (block, neck, knob, rubber) and `<name>_relief` (the hanamaru in relief on
+its face). The hat: `<name>_hat`. The chain: the empty `<name>_body` (the hop: its location z and scale z) and under it
+per side and place `<name>_R<p>` / `<name>_L<p>` (a doll: its origin the hand it hangs on, turned about z as it
+unfolds, keyed on the `step` grid), its hat `<name>_R<p>_hat` (hidden until `hats`), the empties `<name>_hand_R`,
+`<name>_hand_L` on the end dolls' free hands. The stick mask: `<name>_card` (the printed card) and `<name>_stick` (the
+dowel). Card and paper are flat on purpose (`mk_form_exempt`) but the turned pieces (the sticks, the stamp, the hat's
+cone)."""
+import math
+
+import numpy as np
+
+
+# ===================================================================================================================
+# options and colours
+# ===================================================================================================================
+def _number(v, what, lo=None, hi=None):
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)):
+        raise ValueError(f"paper_theatre: {what} = {v!r} is not a number")
+    v = float(v)
+    if (lo is not None and v < lo) or (hi is not None and v > hi):
+        raise ValueError(f"paper_theatre: {what} = {v:g} is out of range ({lo:g} .. {hi:g})")
+    return v
+
+
+# ===================================================================================================================
+# 2D drawing: shapes as fields (positive inside), outlines by marching squares
+# ===================================================================================================================
+def polygon_area(P):
+    P = np.asarray(P, float)
+    return 0.5 * float(np.sum(P[:, 0] * np.roll(P[:, 1], -1) - np.roll(P[:, 0], -1) * P[:, 1]))
+
+
+def ccw(P):
+    P = np.asarray(P, float)
+    return P if polygon_area(P) > 0 else P[::-1].copy()
+
+
+def resample(P, step):
+    """Points every `step` along the closed polygon P (from its first point)."""
+    P = np.asarray(P, float)
+    Q = np.vstack([P, P[:1]])
+    s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(Q, axis=0), axis=1))])
+    n = max(int(round(s[-1] / step)), 8)
+    q = np.linspace(0.0, s[-1], n + 1)[:-1]
+    return np.stack([np.interp(q, s, Q[:, 0]), np.interp(q, s, Q[:, 1])], 1)
+
+
+def disc(cx, cz, r):
+    return lambda X, Z: r - np.hypot(X - cx, Z - cz)
+
+
+def oval(cx, cz, a, b, deg=0.0):
+    """An ellipse, semi-axes a and b along its own x and z, turned `deg` counter-clockwise."""
+    t = math.radians(deg)
+    c, s = math.cos(t), math.sin(t)
+
+    def f(X, Z):
+        dx, dz = X - cx, Z - cz
+        return (1.0 - np.hypot((c * dx + s * dz) / a, (-s * dx + c * dz) / b)) * min(a, b)
+    return f
+
+
+def box(x0, z0, x1, z1):
+    return lambda X, Z: np.minimum(np.minimum(X - x0, x1 - X), np.minimum(Z - z0, z1 - Z))
+
+
+def union(*fs):
+    return lambda X, Z: np.max(np.stack([f(X, Z) for f in fs]), 0)
+
+
+def outline(field, lo, hi, px):
+    """The outline of {field > 0} inside the box lo..hi (x, z): the biggest loop marching squares finds on a grid of `px`,
+    counter-clockwise."""
+    xs = np.arange(lo[0] - 3 * px, hi[0] + 3 * px, px)
+    zs = np.arange(lo[1] - 3 * px, hi[1] + 3 * px, px)
+    X, Z = np.meshgrid(xs, zs)
+    loops = geo.contours(field(X, Z), xs, zs)
+    if not loops:
+        raise ValueError("paper_theatre: a drawing came out empty")
+    return ccw(max(loops, key=lambda L: abs(polygon_area(L))))
+
+
+def drawn(field, lo, hi, px, step=0.005):
+    return resample(outline(field, lo, hi, px), step)
+
+
+# ===================================================================================================================
+# the pieces as drawn (each in its own frame, metres)
+# ===================================================================================================================
+def _rng(seed, *key):
+    return np.random.default_rng([int(seed), crc32(":".join(str(k) for k in key))])
+
+
+def star_outline(R, rng, points=5, ratio=0.46):
+    """A five-pointed star of radius R about the origin, one point up, cut by hand (every point a little off)."""
+    k = np.arange(2 * points)
+    a = 0.5 * math.pi + k * math.pi / points + rng.uniform(-0.045, 0.045, 2 * points)
+    rad = np.where(k % 2 == 0, R * rng.uniform(0.93, 1.05, 2 * points), R * ratio * rng.uniform(0.94, 1.06, 2 * points))
+    return ccw(geo.densify(np.stack([rad * np.cos(a), rad * np.sin(a)], 1), 0.006))
+
+
+# --- the pointer (its frame: the hand's place at the origin, +Z the butt)
+POINTER = {"length": 0.72, "butt": 0.12, "r_butt": 0.0075, "r_tip": 0.0035, "star": 0.045}
+POINTER_ROLES = {"wood": "gold:surface:0.35", "cap": "subtle", "tape": "love", "topper": "gold", "topper_ink": "text"}
+POINTER_SLOTS = {"tip": "star", "length": POINTER["length"]}
+POINTER_MATS = tuple(POINTER_ROLES)
+
+
+def _num(v, what, lo=None, hi=None):
+    try:
+        return _number(v, what, lo, hi)
+    except ValueError as e:
+        raise ValueError(str(e).replace("paper_theatre: ", "")) from None
+
+
+def _lathe(profile, seg, mat):
+    m = geo.lathe(profile, seg=seg, mat=mat)
+    return m if m.volume() > 0 else m.flip()
+
+
+def _panel(outline, thick, mat, r=0.0015):
+    m = geo.rounded_panel(ccw(np.asarray(outline, float)), thick, r_edge=min(r, 0.45 * thick), mat=mat)
+    return m if m.volume() > 0 else m.flip()
+
+
+def _face_lens(m, at):
+    """A panel lying in (x, y) with its face up (+z) stood up facing -y (the lens), moved to `at`."""
+    out = m.apply(geo.rot_matrix(rx=90.0), at)
+    return out if out.volume() > 0 else out.flip()
+
+
+# ===================================================================================================================
+# the pointer
+# ===================================================================================================================
+def pointer_options(slots):
+    o = dict(POINTER_SLOTS)
+    if "tip" in slots:
+        if slots["tip"] not in ("star", "hand"):
+            raise ValueError(f"paper_pointer: tip = {slots['tip']!r}: \"star\" or \"hand\"")
+        o["tip"] = slots["tip"]
+    if "length" in slots:
+        o["length"] = _num(slots["length"], "paper_pointer: length", 0.3, 1.5)
+    return o
+
+
+def hand_outline(s):
+    """A small paper hand pointing down (its fingertip at the origin, `s` long): a palm, the index finger out, the
+    other fingers curled under, the thumb along; (x, z)."""
+    f = union(oval(0.0, 0.62 * s, 0.24 * s, 0.26 * s), box(-0.07 * s, 0.03 * s, 0.07 * s, 0.5 * s),
+                 disc(0.0, 0.07 * s, 0.07 * s), oval(0.2 * s, 0.5 * s, 0.1 * s, 0.17 * s, 30.0),
+                 box(-0.25 * s, 0.75 * s, 0.25 * s, 0.98 * s))
+    return drawn(f, (-0.4 * s, -0.05 * s), (0.4 * s, 1.05 * s), 0.002 * s / 0.1, 0.003)
+
+
+def pointer_meshes(o):
+    """{"stick": [Mesh], "tip": [Mesh]} in the pointer's frame (materials POINTER_MATS); and the tip's point."""
+    m = {r: i for i, r in enumerate(POINTER_MATS)}
+    L, butt = o["length"], POINTER["butt"]
+    rb, rt = POINTER["r_butt"], POINTER["r_tip"]
+    zt = butt - L
+    z = np.linspace(zt, butt - 0.012, 30)
+    r = rt + (rb - rt) * (z - zt) / (L - 0.012)
+    prof = [(0.0, zt - 0.002), (rt * 0.8, zt)] + list(zip(r, z)) + [(0.0, butt - 0.012)]
+    stick = [_lathe(prof, 16, m["wood"])]
+    stick.append(_lathe([(0.0, butt - 0.014), (rb + 0.0008, butt - 0.014), (rb + 0.0008, butt - 0.002),
+                         (rb * 0.6, butt), (0.0, butt)], 16, m["cap"]))
+    k = (0.0 - zt) / (L - 0.012)
+    rr = rt + (rb - rt) * np.array([k - 0.06 / L, k + 0.08 / L])
+    stick.append(_lathe([(0.0, -0.06), (rr[0] + 0.0007, -0.06), (rr[1] + 0.0007, 0.08), (0.0, 0.08)], 16, m["tape"]))
+    if o["tip"] == "star":
+        R = POINTER["star"]
+        P = star_outline(R, _rng(1, "pointer star"))
+        star = _face_lens(_panel(P, 0.003, m["topper"]), (0.0, 0.0015, zt - 0.6 * R))
+        tip = [star]
+        point = (0.0, 0.0, zt - 0.6 * R)
+    else:
+        s = 0.09
+        P = hand_outline(s)
+        hand = _panel(P, 0.003, m["topper"])               # drawn pointing down, its fingertip at its origin
+        hand = hand.apply(geo.rot_matrix(rx=90.0), (0.0, 0.0015, zt - 0.95 * s))
+        tip = [hand if hand.volume() > 0 else hand.flip()]
+        point = (0.0, 0.0, zt - 0.95 * s)
+    return {"stick": stick, "tip": tip}, point
+
+
+def pointer_card(name, o, roles, tip_object):
+    L, butt = o["length"], POINTER["butt"]
+    _meshes, tip = pointer_meshes(o)
+    rb, rt = POINTER["r_butt"], POINTER["r_tip"]
+    r4 = lambda v: [round(float(c), 4) for c in v]
+    grip = {"name": "handle", "type": "pen", "point": [0.0, 0.0, 0.0], "length": butt, "tip": 0.0,
+            "radius": [[0.0, round(rt + (rb - rt) * (L - butt) / L, 4)], [butt, rb]], "nib_offset": [0.0, 0.0, 0.0]}
+    return {"size": [0.1, 0.02, round(L + 0.1, 4)], "origin": "keep", "front": "-Y", "blocks": False, "colliders": [],
+            "slots": dict(roles),
+            "use": {"grip": [grip],
+                    "anchor": [{"name": "tip", "point": r4(tip), "dir": [0.0, 0.0, -1.0], "normal": [0.0, -1.0, 0.0],
+                                "object": tip_object}],
+                    "look": [{"name": "tip", "point": r4(tip), "object": tip_object},
+                             {"name": "butt", "point": [0.0, 0.0, butt]}]},
+            "pointer": {"length": L, "tip": r4(tip), "kind": o["tip"]}}
+
+
+FLAT = "card and paper: the paper office"
+
+
+def _mats(name, roles, slots, kind):
+    mats = {}
+    for role, spec in roles.items():
+        c = kit.rgb(spec, slots, f"{kind}: {role}")
+        mats[role] = kit.materials.parent_cutout_mats.paper(f"{name}_{role}", c, tuple(min(1.0, 1.1 * v + 0.02) for v in c))
+    return mats
+
+
+def _object(name, meshes, parent, mats, order, loc=(0.0, 0.0, 0.0)):
+    o = kit.mesh_object(name, geo.merge(meshes), parent, lambda i: mats[order[i]], loc=loc)
+    o.rotation_mode = "XYZ"
+    return o
+
+
+def _empty(name, parent, loc=(0.0, 0.0, 0.0), size=0.03):
+    o = kit.empty(name, parent, size=size, loc=loc)
+    return o
+
+
+name = kit.name
+root = kit.root
+slots = dict(slots or {})
+O = pointer_options(slots)
+roles = kit.roles(slots, POINTER_ROLES, "paper_pointer")
+mats = _mats(name, roles, slots, "paper_pointer")
+meshes, tip = pointer_meshes(O)
+_object(f"{name}_stick", meshes["stick"], root, mats, POINTER_MATS)
+kit.exempt(_object(f"{name}_tip", meshes["tip"], root, mats, POINTER_MATS), FLAT)
+point = _empty(f"{name}_tip_point", root, tip)
+kit.card(pointer_card(name, O, roles, point.name))

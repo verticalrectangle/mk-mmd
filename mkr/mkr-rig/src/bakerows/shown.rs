@@ -1,8 +1,9 @@
 //! A frame evaluated only as far as what it draws ([`ShownCuts`]): the walk's frames, cut per frame to the objects
 //! and bones the frame can show and what they depend on.
 //!
-//! On a frame, an object whose `hide_render` is on is not drawn: its rows there are never read (an object's matrix on
-//! a frame it is hidden is unspecified; `bakediff` counts such entries apart as "hidden"). A frame is evaluated in
+//! On a frame, an object whose `hide_render` is on is not drawn, and its rows there are read only for the motion blur of
+//! a frame beside it that shows it ([`beside`]: there it is evaluated as if shown). Farther off its matrix is unspecified
+//! (`bakediff` counts such entries apart as "hidden"). A frame is evaluated in
 //! three steps: the property store whole and the outputs that are not matrices (`hide_render` among them,
 //! [`Evaluator::eval_outputs`]); then the evaluator's cut ([`Evaluator::cut`]) of what the frame needs; then the
 //! outputs again and the hooks, as a whole frame computes them ([`Evaluator::eval_after_store`]). What the frame
@@ -23,8 +24,9 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock, RwLock};
 
 use anyhow::Result;
+use rayon::prelude::*;
 
-use super::plan::{Plan, PointAt};
+use super::plan::{Plan, PointAt, Src};
 use crate::eval::{Cut, Evaluator, Scope};
 use crate::frame::Frame;
 use crate::math::DMat4;
@@ -52,10 +54,70 @@ pub struct ShownCuts {
     pub frames: AtomicUsize,
     pub steps: AtomicUsize,
     pub whole: usize,
-    /// [`ShownCuts::lean`]: the frames evaluated as far as they show; every other frame only as far as the plan's
-    /// cameras (their objects and focus) need, through `lean_cut`.
-    lean: Option<(Scope, std::collections::HashSet<i64>)>,
+    /// [`ShownCuts::lean`]
+    lean: Option<Lean>,
     lean_cut: OnceLock<Arc<Entry>>,
+}
+
+/// A walk for cameras alone: the frames `full` are evaluated as far as they show; every other frame only as far as the
+/// plan's cameras (their objects and focus) need, through `lean_cut`.
+struct Lean {
+    scope: Scope,
+    full: std::collections::HashSet<i64>,
+    /// The properties of these are read besides their matrices: the cameras' objects and data.
+    read: Vec<Owner>,
+    /// Nothing else of the frame is read: the property store too is evaluated only as far as they need.
+    alone: bool,
+}
+
+/// Bake frames a renderer looks to each side of the one it draws: the shutter is centred on its frame and at most two
+/// frames long, and a time between two frames is read from both.
+pub const REACH: usize = 1;
+
+/// Per frame of `frames`, the objects its `hide_render` hides that a frame within [`REACH`] of it shows, and the
+/// armatures that bend them.
+pub fn beside(ev: &Evaluator, frames: &[f64]) -> Result<Vec<Vec<u32>>> {
+    let (scene, anim) = (ev.scene(), ev.anim());
+    let driven: std::collections::HashSet<usize> = anim.transform_drivers().iter().map(|d| d.slot).collect();
+    let mut keyed = Vec::new();
+    for (o, ob) in scene.objects.iter().enumerate().filter(|(_, ob)| ob.in_scene) {
+        let own = Owner { collection: "objects".into(), name: ob.name.clone(), embedded: None };
+        // (one a transform driver hides: known only once the frame is evaluated)
+        let Some(slot) = anim.slot(&own, "hide_render", 0).filter(|s| !driven.contains(s)) else { continue };
+        let mut s = Scope::default();
+        deps(scene, ev, o, &mut s)?;
+        let arms = s.armatures.iter().chain(s.bones.iter().map(|b| &b.0)).filter_map(|n| scene.objects.iter().position(|x| x.name == *n));
+        keyed.push((slot, std::iter::once(o).chain(arms).map(|i| i as u32).collect::<Vec<_>>()));
+    }
+    let mut out = vec![Vec::new(); frames.len()];
+    if keyed.is_empty() {
+        return Ok(out);
+    }
+    let part = anim.part(keyed.iter().map(|k| k.0));
+    let rows: Vec<Vec<bool>> = frames
+        .par_chunks(256)
+        .map(|run| {
+            let (mut st, mut slots) = (anim.state(), ev.new_frame().slots);
+            let mut on = Vec::with_capacity(run.len() * keyed.len());
+            for &f in run {
+                anim.eval_part(&part, &mut st, f, &mut slots)?;
+                on.extend(keyed.iter().map(|k| slots[k.0] == 0.0));
+            }
+            Ok(on)
+        })
+        .collect::<Result<_>>()?;
+    let shown = |k: usize, i: usize| rows[k / 256][(k % 256) * keyed.len() + i];
+    for (k, out) in out.iter_mut().enumerate() {
+        let near = k.saturating_sub(REACH)..(k + REACH + 1).min(frames.len());
+        for (i, (_, objects)) in keyed.iter().enumerate() {
+            if !shown(k, i) && near.clone().any(|j| shown(j, i)) {
+                out.extend_from_slice(objects);
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+    }
+    Ok(out)
 }
 
 fn add_object(s: &mut Scope, scene: &Scene, o: usize) {
@@ -139,7 +201,7 @@ impl ShownCuts {
         }
         for p in &plan.points {
             match p.at {
-                PointAt::Const(_) => {}
+                PointAt::Const(_) | PointAt::Rows(_) => {}
                 PointAt::Origin(o) | PointAt::Local { object: o, .. } => add_object(&mut always, scene, o),
                 PointAt::Bone { object, bone, .. } => {
                     add_object(&mut always, scene, object);
@@ -189,12 +251,26 @@ impl ShownCuts {
     /// draws what they show) as [`ShownCuts::new`] cuts them, every other one cut to the plan's cameras and their
     /// focus objects and what those depend on. A camera's matrix is the same in either cut.
     pub fn lean(mut self, scene: &Scene, plan: &Plan, full: std::collections::HashSet<i64>) -> ShownCuts {
-        let mut s = Scope { slots: self.always.slots.clone(), ..Scope::default() };
+        let alone = plan.armatures.is_empty() && plan.nodes.is_empty() && plan.by_frame.is_empty() && plan.shows.is_empty()
+            && plan.lit_meshes.is_empty() && plan.points.is_empty() && plan.lights.is_empty() && plan.sockets.is_empty()
+            && plan.lit_objects.is_empty();
+        let mut s = Scope { slots: if alone { Vec::new() } else { self.always.slots.clone() }, ..Scope::default() };
+        let values = plan.tints.iter().map(|t| &t.value).chain(plan.lit_cameras.iter().flat_map(|c| &c.values));
+        s.slots.extend(values.filter_map(|v| if let Src::Slot(i) = v { Some(*i) } else { None }));
+        let mut read = Vec::new();
+        let mut reads = |o: usize| {
+            let of = |collection: &str, name: &str| Owner { collection: collection.into(), name: name.into(), embedded: None };
+            let o = &scene.objects[o];
+            read.push(of("objects", &o.name));
+            read.extend(o.data.as_deref().map(|d| of("cameras", d)));
+        };
         for c in &plan.cameras {
             add_object(&mut s, scene, c.object);
+            reads(c.object);
         }
         for c in &plan.lit_cameras {
             add_object(&mut s, scene, c.object);
+            reads(c.object);
             if let Some(f) = &c.focus {
                 add_object(&mut s, scene, f.object);
                 if let Some(b) = f.bone {
@@ -203,15 +279,28 @@ impl ShownCuts {
                 }
             }
         }
-        self.lean = Some((s, full));
+        self.lean = Some(Lean { scope: s, full, read, alone });
         self
     }
 
-    /// The cut of a frame whose `hide_render` is `hide`.
-    fn entry(&self, ev: &Evaluator, hide: &[bool]) -> Result<Arc<Entry>> {
+    /// The cut of a [`Lean`] walk's other frames.
+    fn lean_entry(&self, ev: &Evaluator, l: &Lean) -> Result<Arc<Entry>> {
+        if let Some(e) = self.lean_cut.get() {
+            return Ok(e.clone());
+        }
+        let mut scope = l.scope.clone();
+        let anim = ev.anim();
+        let read = |i: usize| l.read.contains(&ev.scene().anim[i].owner);
+        scope.slots.extend(anim.slots().iter().enumerate().filter(|(_, s)| read(s.owner)).map(|s| s.0));
+        let e = Arc::new(self.make(ev, scope)?);
+        Ok(self.lean_cut.get_or_init(|| e).clone())
+    }
+
+    /// The cut of a frame whose `hide_render` is `hide`, the objects `beside` evaluated too.
+    fn entry(&self, ev: &Evaluator, hide: &[bool], beside: &[u32]) -> Result<Arc<Entry>> {
         let mut key = vec![0u64; self.keyed.len().div_ceil(64)];
         for (i, (o, _)) in self.keyed.iter().enumerate() {
-            if !hide[*o] {
+            if !hide[*o] || beside.binary_search(&(*o as u32)).is_ok() {
                 key[i / 64] |= 1 << (i % 64);
             }
         }
@@ -255,18 +344,20 @@ impl ShownCuts {
 
     /// Frame `frame` into `out`, evaluated as far as it shows; `prev`: the cut this thread's `out` was last evaluated
     /// with (what it computed and this one does not goes back to `new_frame`'s value).
-    pub fn frame(&self, ev: &Evaluator, st: &mut crate::eval::State, prev: &mut Option<Arc<Entry>>, frame: f64, out: &mut Frame) -> Result<()> {
-        ev.eval_store(st, frame, out)?;
-        ev.eval_outputs(out)?;
+    pub fn frame(
+        &self, ev: &Evaluator, st: &mut crate::eval::State, prev: &mut Option<Arc<Entry>>, beside: &[u32], frame: f64, out: &mut Frame,
+    ) -> Result<()> {
         let e = match &self.lean {
-            Some((scope, full)) if !full.contains(&(frame as i64)) => match self.lean_cut.get() {
-                Some(e) => e.clone(),
-                None => {
-                    let e = Arc::new(self.make(ev, scope.clone())?);
-                    self.lean_cut.get_or_init(|| e).clone()
-                }
-            },
-            _ => self.entry(ev, &out.hide_render)?,
+            Some(l) if !l.full.contains(&(frame as i64)) => {
+                let e = self.lean_entry(ev, l)?;
+                if l.alone { ev.eval_store_of(&e.cut, st, frame, out)? } else { ev.eval_store(st, frame, out)? }
+                e
+            }
+            _ => {
+                ev.eval_store(st, frame, out)?;
+                ev.eval_outputs(out)?;
+                self.entry(ev, &out.hide_render, beside)?
+            }
         };
         if let Some(p) = prev.as_ref()
             && !Arc::ptr_eq(p, &e)

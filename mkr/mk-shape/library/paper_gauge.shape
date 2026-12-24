@@ -1,0 +1,451 @@
+"""Everything that moves is paper moved by hand, keyed on the theatre's step grid.
+
+    [[prop]]
+    name = "car"
+    card = "library:paper_car"
+    slots = { kind = "open", honk = [12.69], cough = [19.64, 19.9], idle = [[12.0, 19.64]],
+              steer = [[12.5, 0.0], [12.8, -20.0]], step = 12, step_from = 12.5 }
+
+    [[prop]]
+    name = "fuel"
+    card = "library:paper_gauge"
+    parent = "car_body"                 # it shakes with the body
+    at = [0.52, -0.40, 0.76]
+    rot = [-20.0, 0.0, 35.0]
+    slots = { level = [[17.48, 0.22], [19.64, 0.0]], step = 12, step_from = 17.4666 }
+
+Objects of `paper_car` (`<name>_`): `body` (an empty: what shakes; under it `shell`, the open car's `column` with its
+`wheel`, `honk` and the puffs `puff<k>`), `wheels` (on the root: they stand on the floor). Of `paper_gauge`: `face`
+and `needle` (turns about its local y)."""
+import math
+
+import numpy as np
+
+paper_car_EARLY = 0.5 / 60.0               # a hair before the step held on a moment's frame (as paper_toy's grid)
+
+
+def _times(v, key):
+    if v is None:
+        return []
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        v = [v]
+    if not isinstance(v, (list, tuple)) or not all(isinstance(t, (int, float)) and not isinstance(t, bool) for t in v):
+        raise ValueError(f"paper_car: {key} is a clip second or a list of them (got {v!r})")
+    return sorted(float(t) for t in v)
+
+
+def keys(v, key, lo=-math.inf, hi=math.inf):
+    """`[[t, value], ...]` sorted by time, values in lo..hi; None -> []."""
+    if v is None:
+        return []
+    ok = isinstance(v, (list, tuple)) and all(isinstance(k, (list, tuple)) and len(k) == 2 for k in v)
+    if ok:
+        out = [(float(t), float(x)) for t, x in v]
+        ok = all(lo <= x <= hi for _, x in out) and all(b[0] > a[0] for a, b in zip(out, out[1:]))
+    if not ok:
+        raise ValueError(f"paper_car: {key} is [[t, value], ...] in time order, values {lo:g} .. {hi:g} (got {v!r})")
+    return out
+
+
+def _ease(u):
+    u = np.clip(u, 0.0, 1.0)
+    return u * u * (3.0 - 2.0 * u)
+
+
+def eased(keys_, t, default=0.0):
+    """The value of `[[t, v], ...]` at the times t, eased from key to key, held before the first and after the last."""
+    t = np.asarray(t, float)
+    if not keys_:
+        return np.full(t.shape, float(default))
+    K = np.array(keys_, float)
+    out = np.full(t.shape, K[0, 1])
+    for (t0, v0), (t1, v1) in zip(K[:-1], K[1:]):
+        m = (t >= t0) & (t < t1)
+        out[m] = v0 + (v1 - v0) * _ease((t[m] - t0) / (t1 - t0))
+    out[t >= K[-1, 0]] = K[-1, 1]
+    return out
+
+
+MATS = ("face", "rim", "tick", "zone", "picture", "needle", "pin", "brad")
+MI = {k: i for i, k in enumerate(MATS)}
+ROLES = {"face": "surface", "rim": "love:text:0.25", "tick": "text", "zone": "love", "picture": "text",
+         "needle": "love", "pin": "gold", "brad": "gold"}
+ICONS = ("pump",)
+TICKS = 5
+
+
+def options(slots):
+    s = dict(slots or {})
+    icon = s.get("icon", "pump")
+    if icon not in ICONS:
+        raise ValueError(f"paper_gauge: icon is one of {', '.join(ICONS)} (got {icon!r})")
+    size = s.get("size", 0.16)
+    sweep = s.get("sweep", 55.0)
+    bounce = s.get("bounce", 7.0)
+    for k, v, lo, hi in (("size", size, 0.02, 2.0), ("sweep", sweep, 10.0, 80.0), ("bounce", bounce, 0.0, 30.0)):
+        if not isinstance(v, (int, float)) or isinstance(v, bool) or not lo <= v <= hi:
+            raise ValueError(f"paper_gauge: {k} is {lo:g} .. {hi:g} (got {v!r})")
+    step = s.get("step", 12)
+    if not isinstance(step, (int, float)) or isinstance(step, bool) or step < 0:
+        raise ValueError(f"paper_gauge: step is poses a second, 0 or more (got {step!r})")
+    return {"icon": icon, "size": float(size), "sweep": float(sweep), "bounce": float(bounce),
+            "level": keys(s.get("level", [[0.0, 1.0]]), "level", 0.0, 1.0), "step": float(step),
+            "step_from": float(s.get("step_from", 0.0)), "on": _times(s.get("on"), "on")}
+
+
+def angle(O, level):
+    """The needle's angle (degrees, positive to the right of straight up, as seen from the front) at `level`."""
+    return O["sweep"] * (2.0 * np.asarray(level, float) - 1.0)
+
+
+def paper_gauge_needle(O, t, arrive=None):
+    """The needle's angle on the times t (the steps they show): the keys eased, the pin's knock where a key at 0 is
+    reached from above (back `bounce` on the step held on it, then a third of it, then still)."""
+    t = np.asarray(t, float)
+    arrive = arrive or (lambda x: x - paper_car_EARLY)
+    K = [(arrive(a), v) for a, v in O["level"]]
+    a = angle(O, eased(K, t, K[0][1] if K else 1.0))
+    per = 1.0 / max(O["step"], 1.0)
+    for (t0, v0), (t1, v1) in zip(K, K[1:]):
+        if v1 == 0.0 and v0 > 0.0:
+            for k, share in enumerate((1.0, 0.35)):
+                m = (t >= t1 + k * per) & (t < t1 + (k + 1) * per)
+                a[m] += O["bounce"] * share
+    return a
+
+
+def face(O, n=64):
+    r = 0.5 * O["size"]
+    a = 2 * np.pi * np.arange(n) / n
+    return np.stack([r * np.cos(a), r * np.sin(a)], 1)
+
+
+def ring(O, inner=0.86, n=64):
+    """The rim: the band between `inner` of the radius and the edge, as (outer, hole)."""
+    r = 0.5 * O["size"]
+    a = 2 * np.pi * np.arange(n) / n
+    u = np.stack([np.cos(a), np.sin(a)], 1)
+    return r * 1.06 * u, r * inner * u
+
+
+def _arc_band(r0, r1, a0, a1, n=24):
+    """A band between radii r0 < r1 from angle a0 to a1 (degrees from straight up, positive to the right)."""
+    a = np.radians(np.linspace(a0, a1, n))
+    outer = np.stack([r1 * np.sin(a), r1 * np.cos(a)], 1)
+    inner = np.stack([r0 * np.sin(a), r0 * np.cos(a)], 1)[::-1]
+    return np.vstack([outer, inner])
+
+
+def zone(O):
+    r = 0.5 * O["size"]
+    return _arc_band(0.62 * r, 0.80 * r, -O["sweep"] - 2.0, -O["sweep"] + 0.3 * O["sweep"])
+
+
+def ticks(O):
+    """Short bars across the dial's arc, the ends longer."""
+    r = 0.5 * O["size"]
+    out = []
+    for k in range(TICKS):
+        a = -O["sweep"] + 2 * O["sweep"] * k / (TICKS - 1)
+        r0 = (0.58 if k in (0, TICKS - 1) else 0.66) * r
+        w = 1.6 if k in (0, TICKS - 1) else 1.1
+        out.append(_arc_band(r0, 0.80 * r, a - w, a + w, n=3))
+    return out
+
+
+def paper_gauge_pin(O):
+    """The stop pin's place (x, z): just past empty."""
+    r = 0.5 * O["size"]
+    a = math.radians(-O["sweep"] - 9.0)
+    return (0.70 * r * math.sin(a), 0.70 * r * math.cos(a)), 0.045 * r
+
+
+def needle_outline(O):
+    """The needle pointing straight up from the pivot: a tapered blade with a round tail."""
+    r = 0.5 * O["size"]
+    L, w = 0.76 * r, 0.06 * r
+    tail = [(w * 1.4 * math.cos(a), -w * 1.4 * math.sin(a) - 0.05 * r) for a in np.radians(np.linspace(0, 180, 9))]
+    return np.array([(w * 0.25, L), (-w * 0.25, L), (-w, 0.0)] + tail[::-1][1:-1] + [(w, 0.0)], float)
+
+
+def pump(O):
+    """The picture of a fuel pump, below the pivot: its body with a window (outline, hole), the hose and the nozzle
+    (outline)."""
+    r = 0.5 * O["size"]
+    s = 0.30 * r
+    cx, cz = -0.10 * r, -0.50 * r
+    body = np.array([(cx - 0.45 * s, cz - 0.6 * s), (cx + 0.45 * s, cz - 0.6 * s), (cx + 0.45 * s, cz + 0.6 * s),
+                     (cx - 0.45 * s, cz + 0.6 * s)])
+    window = np.array([(cx - 0.28 * s, cz + 0.12 * s), (cx + 0.28 * s, cz + 0.12 * s), (cx + 0.28 * s, cz + 0.42 * s),
+                       (cx - 0.28 * s, cz + 0.42 * s)])
+    a = np.radians(np.linspace(180, 0, 10))
+    hx, hz = cx + 0.45 * s + 0.22 * s, cz + 0.30 * s
+    outer = np.stack([hx + 0.22 * s * np.cos(a) * 1.0, hz + 0.40 * s * np.sin(a)], 1)
+    inner = np.stack([hx + 0.12 * s * np.cos(a), hz + 0.30 * s * np.sin(a)], 1)[::-1]
+    hose = np.vstack([outer, [(hx + 0.22 * s, cz - 0.25 * s), (hx + 0.12 * s, cz - 0.25 * s)], inner])
+    return body, window, hose
+
+
+# ===================================================================================================================
+# outlines (closed polygons (n, 2) of (x, z))
+# ===================================================================================================================
+def normals(P):
+    """Outward unit normals at the vertices of the counter-clockwise closed polygon P."""
+    a = np.roll(P, -1, 0) - P
+    b = P - np.roll(P, 1, 0)
+    t = a / np.maximum(np.linalg.norm(a, axis=1), 1e-12)[:, None] + b / np.maximum(np.linalg.norm(b, axis=1), 1e-12)[:, None]
+    t = t / np.maximum(np.linalg.norm(t, axis=1), 1e-12)[:, None]
+    return np.stack([t[:, 1], -t[:, 0]], 1)
+
+
+def resample(P, step):
+    """Points every `step` metres along the closed polygon P (from its first point)."""
+    P = np.asarray(P, float)
+    Q = np.vstack([P, P[:1]])
+    s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(Q, axis=0), axis=1))])
+    n = max(int(round(s[-1] / step)), 8)
+    q = np.linspace(0.0, s[-1], n + 1)[:-1]
+    return np.stack([np.interp(q, s, Q[:, 0]), np.interp(q, s, Q[:, 1])], 1)
+
+
+def subdivide(P, step):
+    """The closed polygon P with every edge cut into pieces no longer than `step` (its vertices kept)."""
+    P = np.asarray(P, float)
+    E = np.roll(P, -1, 0) - P
+    k = np.maximum(np.ceil(np.linalg.norm(E, axis=1) / step).astype(int), 1)
+    return np.concatenate([P[i] + E[i] * (np.arange(k[i])[:, None] / k[i]) for i in range(len(P))])
+
+
+def scissor(P, seed, step, snip=0.08, turn=7.0, wobble=0.0016, least=0.004, sag=0.00025):
+    """The smooth closed outline P as scissors cut it: straight snips at most `snip` long (varying) that turn at most `turn`
+    degrees of the curve (none shorter than `least`), their joints up to `wobble` off the line (less on short snips), cut
+    into pieces no longer than `step`; the points inside a snip sag in by `sag` (no three ring points in a line: the face's
+    Delaunay fill keeps every edge of a slightly concave run)."""
+    P = geo.ccw(resample(P, 0.003))
+    e = np.roll(P, -1, 0) - P
+    ang = np.arctan2(e[:, 1], e[:, 0])
+    bend = np.degrees(np.abs((np.diff(np.concatenate([ang, ang[:1]])) + math.pi) % (2.0 * math.pi) - math.pi))
+    seg = np.linalg.norm(e, axis=1)
+    rng = np.random.default_rng(seed)
+    keep, s, b = [0], 0.0, 0.0
+    lim = snip * rng.uniform(0.6, 1.3)
+    for i in range(1, len(P)):
+        s += seg[i - 1]
+        b += bend[i - 1]
+        if s >= least and (s >= lim or b >= turn):
+            keep.append(i)
+            s, b = 0.0, 0.0
+            lim = snip * rng.uniform(0.6, 1.3)
+    if len(keep) > 3 and np.linalg.norm(P[keep[-1]] - P[0]) < least:
+        keep.pop()
+    Q = P[keep]
+    ln = np.linalg.norm(np.roll(Q, -1, 0) - Q, axis=1)
+    short = np.minimum(ln, np.roll(ln, 1))
+    Q = Q + normals(Q) * (rng.uniform(-wobble, wobble, len(Q)) * np.clip(short / 0.02, 0.0, 1.0))[:, None]
+    k = np.maximum(np.ceil(np.linalg.norm(np.roll(Q, -1, 0) - Q, axis=1) / step).astype(int), 1)
+    out = subdivide(Q, step)
+    inner = np.ones(len(out), bool)
+    inner[np.concatenate([[0], np.cumsum(k)[:-1]])] = False             # the snips' joints stay where they are
+    out[inner] -= sag * normals(out)[inner]
+    return out
+
+
+def cut(P, seed, spec, hole=False):
+    """The outline P as scissors cut it, `spec` (snip, wobble, step) (None: as drawn, counter-clockwise). The points
+    inside a snip sag a hair into the paper (a hole's: away from the hole), so the face's fill keeps every edge."""
+    if spec is None:
+        return geo.ccw(np.asarray(P, float))
+    snip, wobble, step = spec
+    return scissor(P, seed, step, snip=snip, wobble=wobble, least=min(0.004, 0.25 * snip),
+                       sag=(-1.0 if hole else 1.0) * min(0.00025, 0.04 * step))
+
+
+def _flat(y):
+    return lambda x, z: np.full(np.shape(x), float(y))
+
+
+def plate(outline, y0, y1, mat, edge=None, back=None, spacing=0.03, r=None):
+    """A card plate in the x-z plane from y0 (its face, looking at -y) to y1."""
+    r = 0.35 * (y1 - y0) if r is None else r
+    return geo.slab(outline, _flat(y0), _flat(y1), r=r, n=2, wall=1, spacing=spacing, mat=mat,
+                    mat_wall=mat if edge is None else edge, mat_back=mat if back is None else back)
+
+
+def gauge_face(O):
+    """Everything of the gauge but its needle, the pivot at the origin, the face looking at -y."""
+    G = MI
+    sz = O["size"]
+    t = 0.03 * sz
+    seed = kit.seed_of("paper_gauge")
+    snip = (0.12 * sz, 0.002 * sz, 0.03 * sz)
+    parts = [plate(cut(face(O), seed, snip), 0.0, t, G["face"], spacing=0.1 * sz)]
+    outer, hole = ring(O)
+    parts.append(geo.holed_slab(cut(outer, seed + 1, snip), [cut(hole, seed + 2, snip, hole=True)], _flat(-0.5 * t),
+                              _flat(0.3 * t), 0.15 * t, 0.1 * sz, G["rim"]))
+    parts.append(plate(zone(O), -0.25 * t, 0.05 * t, G["zone"], spacing=0.05 * sz, r=0.05 * t))
+    parts += [plate(b, -0.3 * t, 0.05 * t, G["tick"], spacing=0.05 * sz, r=0.05 * t) for b in ticks(O)]
+    body, window, hose = pump(O)
+    parts.append(geo.holed_slab(body, [window], _flat(-0.3 * t), _flat(0.05 * t), 0.05 * t, 0.05 * sz, G["picture"]))
+    parts.append(plate(hose, -0.3 * t, 0.05 * t, G["picture"], spacing=0.05 * sz, r=0.05 * t))
+    (px, pz), pr = paper_gauge_pin(O)
+    pin = geo.lathe(np.array([(0.0, 0.0), (pr, 0.0), (pr, 0.9 * t), (0.6 * pr, 1.2 * t), (0.0, 1.2 * t)]), seg=16,
+                  mat=G["pin"]).rot(rx=90.0)
+    parts.append(pin.moved((px, -0.1 * t, pz)))
+    return geo.merge(parts)
+
+
+def gauge_needle(O):
+    """The needle pointing straight up from the pivot (its object turns about y), with the fastener's head on it."""
+    G = MI
+    sz = O["size"]
+    t = 0.03 * sz
+    nd = plate(needle_outline(O), -2.0 * t, -1.4 * t, G["needle"], spacing=0.05 * sz, r=0.1 * t)
+    head = geo.lathe(np.array([(0.0, 0.0), (0.07 * sz, 0.0), (0.06 * sz, 0.4 * t), (0.0, 0.7 * t)]), seg=20,
+                   mat=G["brad"]).rot(rx=90.0).moved((0.0, -2.0 * t, 0.0))
+    return geo.merge([nd, head])
+
+
+MIN_GAP = 3                 # frames: a step closer than this before an `on` moment is dropped (the pose before it holds)
+
+
+def steps(f0, f1, clip_fps, fps):
+    """The frames in [f0, f1) a new pose is drawn on: f0 + round(k x clip_fps / fps) for k = 0, 1, ..."""
+    out, k = [], 0
+    while True:
+        g = f0 + int(round(k * clip_fps / fps))
+        if g >= f1:
+            return out
+        if not out or g > out[-1]:
+            out.append(g)
+        k += 1
+
+
+def phased(f0, f1, clip_fps, fps, on=()):
+    """The frames in [f0, f1) a new pose is drawn on when some moments must each be drawn ON their own frame (a stick on
+    a drum, a foot on a beat): the grid of `steps` from f0, re-phased at each frame of `on` (a pose ON it, then every
+    clip_fps / fps frames after it until the next), a step closer than MIN_GAP frames before one of `on` dropped, so the
+    pose before it holds that much longer. Frames of `on` outside [f0, f1) are ignored."""
+    marks = sorted({int(round(f)) for f in on if f0 <= int(round(f)) < f1})
+    starts = [f0] + [m for m in marks if m > f0]
+    out = []
+    for i, s in enumerate(starts):
+        last = i + 1 == len(starts)
+        seg = steps(s, f1 if last else starts[i + 1], clip_fps, fps)
+        if not last and len(seg) > 1 and starts[i + 1] - seg[-1] < MIN_GAP:
+            seg = seg[:-1]
+        out.extend(seg)
+    return out
+
+
+EARLY = 0.01                   # s: what lands on a moment is there this much before the step held on its frame
+
+
+# ===================================================================================================================
+# the step grid
+# ===================================================================================================================
+def Grid(frame_start, frame_end, frame0, fps, step=0.0, step_from=0.0, on=()):
+    """The frames a paper toy is keyed on: every frame (`step` 0, LINEAR), or `step` poses a second on a grid through
+    clip second `step_from`, re-phased at each of `on` (a pose ON it, then every fps / step frames after it, as
+    [[stepped]] `on` does: stepped.phased), each keyed CONSTANT half a frame before its frame. `keys` (Blender
+    frames to key), `times` (the clip second each step shows), `interp`, `arrive(t)` (when what is there ON clip
+    second t must be there: a hair before the step held on t's frame, floor(t x fps); a step that starts on the frame t
+    rounds to, as an `on` moment's does, is that step)."""
+    self = record()
+
+    def frame_of(t):
+        return math.floor(self.frame0 + t * self.fps + 1e-6)
+
+    def arrive(t):
+        f = self.frame_of(t)
+        if self.step > 0.0:
+            r = int(round(self.frame0 + t * self.fps))
+            if r in self.frames:
+                f = r
+            held = self.frames[self.frames <= f]
+            f = held.max() if len(held) else f
+        return (f - self.frame0) / self.fps - EARLY
+
+    def until(t):
+        """When a window ending at clip second t closes: arrive(t), never (inf) for a t past the scene's last frame, so
+        a window to the clip's end stays open through its last frame (the loop's wrap)."""
+        return math.inf if self.frame_of(t) > self.frame_end else self.arrive(t)
+
+    self.frame_of = frame_of
+    self.arrive = arrive
+    self.until = until
+    self.frame0, self.fps, self.step, self.frame_end = float(frame0), float(fps), float(step), int(frame_end)
+    if step <= 0.0:
+        f = np.arange(frame_start, frame_end + 1, dtype=float)
+        self.frames, self.keys, self.interp = f, f, "LINEAR"
+    else:
+        if step > fps:
+            raise ValueError(f"step = {step:g} poses a second is more than the scene's {fps:g} frames")
+        period = fps / step
+        origin = int(round(frame0 + step_from * fps))
+        lo = int(round(origin - (math.ceil((origin - frame_start) / period) + 1) * period))
+        marks = [frame0 + t * fps for t in on] + [origin]
+        g = np.array(phased(lo, int(frame_end) + 2, fps, step, marks), float)
+        first = g[g <= frame_start].max()
+        g = np.concatenate([[first], g[(g > frame_start) & (g <= frame_end)]])
+        self.frames = g
+        self.keys = g - 0.5
+        self.keys[0] = frame_start - 0.5
+        self.interp = "CONSTANT"
+    self.times = (self.frames - self.frame0) / self.fps
+    return self
+
+
+def _grid(o):
+    clock = kit.clock
+    f0, fps = clock.frame0, clock.fps
+    return Grid(clock.start, clock.end, f0, fps, o["step"], o["step_from"], o["on"])
+
+
+def _key(o, path, grid, values, index=None):
+    """Keys on the grid: values (n,) on one index, or (n, k) on indices 0..k-1; a channel that never changes is set."""
+    V = np.asarray(values, float)
+    cols = [(index, V)] if V.ndim == 1 else list(enumerate(V.T))
+    for i, v in cols:
+        if np.ptp(v) < 1e-9:
+            now = list(getattr(o, path))
+            now[i] = float(v[0])
+            setattr(o, path, now)
+        else:
+            kit.set_fcurve(o, path, i, grid.keys, v, interp=grid.interp)
+
+
+FLAT = "card and paper: a toy car for the paper theatre"
+
+
+def _mats(name, roles, slots, kind, order):
+    out = []
+    for role in order:
+        c = kit.rgb(roles[role], slots, f"{kind}: {role}")
+        out.append(kit.materials.parent_cutout_mats.paper(f"{name}_{role}", c, tuple(min(1.0, 1.1 * v + 0.02) for v in c)))
+    return out
+
+
+def _obj(name, mesh, parent, mats, loc=(0.0, 0.0, 0.0), rot=(0.0, 0.0, 0.0)):
+    o = kit.mesh_object(name, mesh, parent, lambda i: mats[i], loc=loc, rot=rot)
+    o.rotation_mode = "XYZ"
+    kit.exempt(o, FLAT)
+    return o
+
+
+def paper_gauge(name, root, slots=None):
+    slots = dict(slots or {})
+    O = options(slots)
+    roles = kit.roles(slots, ROLES, "paper_gauge")
+    mats = _mats(name, roles, slots, "paper_gauge", MATS)
+    grid = _grid(O)
+    _obj(f"{name}_face", gauge_face(O), root, mats)
+    needle = _obj(f"{name}_needle", gauge_needle(O), root, mats)
+    _key(needle, "rotation_euler", grid, np.radians(paper_gauge_needle(O, grid.times, grid.arrive)), index=1)
+    r = 0.5 * O["size"]
+    return {"size": [2.2 * r, 0.02, 2.2 * r], "origin": "center", "front": "-Y", "slots": dict(roles),
+            "use": {"look": [{"name": "gauge", "point": [0.0, 0.0, 0.0], "object": f"{name}_face"}],
+                    "anchor": [{"name": "pivot", "point": [0.0, 0.0, 0.0]}]},
+            "gauge": {"size": O["size"], "sweep": O["sweep"], "level": [list(k) for k in O["level"]]}}
+
+
+kit.card(paper_gauge(kit.name, kit.root, slots))

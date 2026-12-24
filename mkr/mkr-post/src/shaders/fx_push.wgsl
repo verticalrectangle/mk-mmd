@@ -1,5 +1,5 @@
 // needs sample.wgsl
-// mkmmd.framefx.push: the picture zooming into a disc that shows another frame (`inner`, packed 8-bit). With d the
+// framefx.push: the picture zooming into a disc that shows another frame (`inner`, packed 8-bit). With d the
 // pixel's offset from the disc's centre p: outer = the picture at c + d / z (BORDER_REFLECT), inside = the inner frame
 // at m + d / s (its `border`: BORDER_REFLECT or BORDER_REPLICATE; both cv2.remap, INTER_LINEAR), cov = clip(rr - |d|,
 // 0, 1) (rr the disc's radius + 0.5), the pixel outer * (1 - cov) + inside * cov; each step in numpy's order and

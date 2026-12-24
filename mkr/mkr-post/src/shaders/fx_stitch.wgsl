@@ -1,4 +1,4 @@
-// stitch (fx/stitch.rs; mkmmd.gpufx.stitch): the picture as counted cross-stitch on cloth.
+// stitch (fx/stitch.rs; stitch): the picture as counted cross-stitch on cloth.
 //   sample  per cell: the floss most of the cell's pixels are nearest to (in OKLab: the floss keep their saturation),
 //           the cloth where it is the ground colour or the bare layer covers the cell; full cross where the `full`
 //           layer covers the cell (or everywhere without one), half stitch elsewhere; how far the needle has come

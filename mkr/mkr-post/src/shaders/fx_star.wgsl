@@ -1,8 +1,8 @@
 // needs exact.wgsl
-// star (mkmmd.star.star_light; StarFx._star): a star at (cx, cy) worked out over the box x0..x1, y0..y1 (its light 0
+// star (star.star_light; StarFx._star): a star at (cx, cy) worked out over the box x0..x1, y0..y1 (its light 0
 // outside it): its four rays in SR.RAYS order (ray_light: each colour plane a Gaussian across the ray as wide as the
 // plane's width, tapering toward its tip and fading along it), summed, times the colour, plus the white-hot core and
-// the glow faded to nothing at the box's reach, times the light and the mask; then burn(img + lit) (mkmmd.lasers.burn)
+// the glow faded to nothing at the box's reach, times the light and the mask; then burn(img + lit) (lasers.burn)
 // and the clip over the whole picture, as numpy does them. float32 in numpy's order (exact.wgsl: a product numpy
 // rounds before a sum is rounded so here, divisions are correctly rounded); exp and pow are the GPU's.
 
@@ -27,7 +27,7 @@ struct Params {
     g2: f32,
     h2: f32,
     pad2: f32,
-    k: vec4<f32>,       // CORE_HOT, HALO, TAPER (mkmmd.star) and BURN (mkmmd.lasers)
+    k: vec4<f32>,       // CORE_HOT, HALO, TAPER (star) and BURN (lasers)
     wide: vec4<f32>,    // each colour plane's width at the core (px)
     color: vec4<f32>,
     hot: vec4<f32>,     // 0.5 + 0.5 x colour: the core's
@@ -84,7 +84,7 @@ fn star_light(x: u32, y: u32) -> vec3<f32> {
     return box * P.light;
 }
 
-// mkmmd.lasers.burn of one pixel: its brightest channel held to 1 with its hue kept, what it had past that turning it
+// lasers.burn of one pixel: its brightest channel held to 1 with its hue kept, what it had past that turning it
 // white (a pixel at 1 or under is as it was, as numpy's whole-picture test leaves it).
 fn burn(v: vec3<f32>) -> vec3<f32> {
     let mx = max(max(v.x, v.y), v.z);

@@ -1,0 +1,661 @@
+"""The railroad track that lays itself (`card = "library:rail_track"`): an 1860s standard-gauge track on a ballast bed,
+straight or along a gentle curve, laid as the root's live property `laid` (metres along it) moves.
+
+Objects under the root (every one moved by drivers on `laid` alone: no Python at render time):
+  <name>_bed<k>       bed pieces, one tie spacing each, growing from their start          (meshes <name>_bed_first, _bed)
+  <name>_tie<i>       ties dropping in with a small bounce                                  (meshes <name>_tie_v<m>: six)
+  <name>_spikes<i>    each tie's four spikes, popping up once its rail has landed          (mesh <name>_spikes)
+  <name>_rail<j>      rail spans (both rails, the joint bars at their start), sliding in   (meshes <name>_rail_<length>[_j])
+  <name>_front        an empty on the centre line where `laid` is, at the rails' top: aim a camera at the front
+The schedule, the plan and the drivers' maths: rail_track; the meshes, roles and card: rail_track_layout.py.
+
+    [[prop]]
+    name = "track"
+    card = "library:rail_track"
+    slots = { length = 60, radius = 400, laid = 0 }     # `laid` keyed from 0 lays it; unkeyed it shows its starting value
+"""
+import math
+
+import numpy as np
+
+SPACING = 0.6096             # m between tie middles: 2 ft
+PER_RAIL = 15                # tie spacings to a rail: 30 ft
+RAIL = PER_RAIL * SPACING    # 9.144 m
+GAUGE = 1.435                # standard gauge, between the inner faces of the rail heads
+RAIL_H = 0.1016              # a 56 lb/yd iron T rail: 4 in high
+HEAD_W = 0.0572              # its head, 2 1/4 in wide
+FOOT_W = 0.1016              # its foot, 4 in wide
+TIE_L, TIE_W, TIE_T = 2.591, 0.21, 0.178       # a tie: 8.5 ft long, its hewn top face about 8 in wide, 7 in thick
+BED_H = 0.20                 # the ballast bed's top over the ground
+BED_SHOULDER = 0.30          # the bed's top runs this far past the tie ends, then slopes 1 : SLOPE to the ground
+SLOPE = 1.5
+SINK = 0.02                  # a tie lies this far down in the bed
+NEAR = 0.10                  # a tie appears when `laid` is this far short of its middle: its near edge
+DROP_W = 0.40                # metres of `laid` a tie takes to drop and settle (< SPACING / 2 + NEAR: done before the next)
+DROP_H = 0.45                # how high over its seat a tie appears
+FALL = 0.6                   # share of DROP_W the fall takes; the bounce takes the rest
+BOUNCE = 0.08                # the bounce's height, share of DROP_H
+TILT = 6.0                   # degrees a tie is tipped (about the track's direction) when it appears; levelled by the fall
+LAG = 0.45                   # a sliding rail's nose stays this far behind `laid` (DROP_W + margin: clear of dropping ties)
+LIFT = RAIL_H + 0.004        # a sliding rail rides this far over its seat
+LAND_BOUNCE = 0.012          # m: a landing rail's bounce
+SPIKE_WAVE = 0.30            # metres of `laid` the spikes' wave takes to run along a rail
+SPIKE_W = 0.28               # metres of `laid` one tie's spikes take to pop
+SPIKE_POP = 1.25             # their overshoot (scale along z)
+MIN_SCALE = 0.0005           # never exactly 0: a singular matrix upsets everything that inverts one
+EDGE = 0.001                 # m: a bed piece or a rail shows from this far past its threshold, so at a rest on a whole
+                             # number of spacings (a keyed float a hair either side) the next one stays hidden
+MAX_EXPR = 255               # Blender keeps a driver expression of at most 255 characters
+MIN_RADIUS = 50.0            # a gentle curve: no tighter
+
+
+def _n(v):
+    """A number as a driver expression writes it: fixed-point (no exponent), 12 significant digits."""
+    v = float(v)
+    s = f"{v:.12g}"
+    if "e" in s:                                            # a small one: its digits written out
+        s = f"{v:.{11 - math.floor(math.log10(abs(v)))}f}".rstrip("0").rstrip(".")
+    return "0" if s == "-0" else s
+
+
+def Plan(length=30.0, radius=0.0):
+    """Where everything of a track `length` metres long (rounded to whole tie spacings) lies, along a circle of `radius`
+    (0: straight; > 0 bends left, < 0 right)."""
+    self = record()
+
+    def pose(s):
+        """(x, y, heading) of the centre line at stations s (radians, from +X toward +Y)."""
+        s = np.asarray(s, float)
+        if self.k == 0.0:
+            return s, np.zeros_like(s), np.zeros_like(s)
+        a = self.k * s
+        return np.sin(a) / self.k, (1.0 - np.cos(a)) / self.k, a
+
+    def point(s, y=0.0, z=0.0):
+        """Points (n, 3) at stations s, `y` to the left of the centre line (along the normal), `z` up."""
+        x0, y0, h = self.pose(np.atleast_1d(np.asarray(s, float)))
+        y = np.broadcast_to(np.asarray(y, float), x0.shape)
+        return np.stack([x0 - np.sin(h) * y, y0 + np.cos(h) * y, np.broadcast_to(np.asarray(z, float), x0.shape)], 1)
+
+    def span_of(i):
+        """The rail span over tie i."""
+        return min(int(i) // PER_RAIL, len(self.spans) - 1)
+
+    def shown_from(j):
+        """The `laid` from which rail span j shows: the first drops in at its place, the others once the last has landed."""
+        return self.spans[0][1] + LAG if j == 0 else self.spans[j - 1][1] + SPACING
+
+    def spike_start(i):
+        """The `laid` at which tie i's spikes start to pop: its span landed, then a wave along the rail."""
+        r, e = self.spans[self.span_of(i)]
+        return e + SPACING + (self.ties[i] - r) / (e - r) * SPIKE_WAVE
+
+    self.pose = pose
+    self.point = point
+    self.span_of = span_of
+    self.shown_from = shown_from
+    self.spike_start = spike_start
+    try:
+        length, radius = float(length), float(radius)
+    except (TypeError, ValueError):
+        raise ValueError(f"length = {length!r}, radius = {radius!r}: numbers (metres)") from None
+    if not (math.isfinite(length) and length >= SPACING / 2):
+        raise ValueError(f"length = {length!r}: at least one tie spacing ({SPACING} m)")
+    if not math.isfinite(radius) or (radius != 0.0 and abs(radius) < MIN_RADIUS):
+        raise ValueError(f"radius = {radius!r}: 0 (straight) or a gentle curve, at least {MIN_RADIUS:g} m either way")
+    self.n = max(1, round(length / SPACING))
+    self.length = self.n * SPACING
+    self.radius = radius
+    self.k = 1.0 / radius if radius else 0.0                       # signed curvature: + bends toward +Y
+    if abs(self.k) * self.length > 2.0 * math.pi:
+        raise ValueError(f"length {self.length:.2f} m on radius {radius:g} m: more than a full circle")
+    self.ties = (np.arange(self.n) + 0.5) * SPACING
+    m = -(-self.n // PER_RAIL)
+    self.spans = [(j * PER_RAIL * SPACING, min((j + 1) * PER_RAIL, self.n) * SPACING) for j in range(m)]
+    self.done = self.length + 2.0 * SPACING
+    self.centre = None if self.k == 0.0 else (0.0, 1.0 / self.k)        # the circle's centre (x, y), None when straight
+    return self
+
+
+# ======================================================================================================== drivers
+def _q(a, w):
+    return f"clamp((l-{_n(a)})/{_n(w)},0,1)"
+
+
+def _check(exprs):
+    for k, v in exprs.items():
+        if len(v) > MAX_EXPR or "**" in v:
+            raise ValueError(f"the {k} driver is not a Blender simple expression of {MAX_EXPR} characters: {v}")
+    return exprs
+
+
+def bed_expr(plan, k):
+    """{"sx": along the track, "syz": across and up} of bed piece k."""
+    a = k * SPACING
+    return _check({"sx": f"clamp((l-{_n(a)})/{_n(SPACING)},{_n(MIN_SCALE)},1)",
+                   "syz": f"1 if l>{_n(a + EDGE)} else {_n(MIN_SCALE)}"})
+
+
+def tie_expr(plan, i, z0, tilt=TILT):
+    """{"z": the tie's height (its seat at z0), "rx": its tip (radians, `tilt` degrees at the start), "s": its scale}."""
+    a = plan.ties[i] - NEAR
+    q = _q(a, DROP_W)
+    z = (f"{_n(z0)}+{_n(DROP_H)}*(max(1-pow({q}/{_n(FALL)},2),0)"
+         f"+{_n(BOUNCE)}*max(1-pow(({q}-0.8)/0.2,2),0))")
+    rx = f"{_n(math.radians(tilt))}*(max(1-{q}/{_n(FALL)},0)-0.35*max(1-abs({q}-0.8)/0.2,0))"
+    return _check({"z": z, "rx": rx, "s": f"1 if l>={_n(a)} else {_n(MIN_SCALE)}"})
+
+
+def rail_expr(plan, j, z0=0.0):
+    """{"slide": the span's location x (straight) or its turn about the circle's centre (radians, curved), "z": its height
+    (its seat at z0, lifted while it slides), "s": its scale}. The span's mesh is built at stations [0, e_j - r_j]
+    (curved: about the centre), its seat at z = 0."""
+    r, e = plan.spans[j]
+    off = f"min(l-{_n(e + LAG)},0)"
+    slide = f"{_n(r)}+{off}" if plan.k == 0.0 else f"{_n(plan.k)}*({_n(r)}+{off})"
+    q = _q(e + LAG, SPACING - LAG)
+    z = f"{_n(z0)}+{_n(LIFT)}*max(1-pow({q}/0.75,2),0)+{_n(LAND_BOUNCE)}*max(1-pow(({q}-0.875)/0.125,2),0)"
+    return _check({"slide": slide, "z": z, "s": f"1 if l>{_n(plan.shown_from(j) + EDGE)} else {_n(MIN_SCALE)}"})
+
+
+def spike_expr(plan, i):
+    """{"sz": the scale along z of tie i's spikes}."""
+    q = _q(plan.spike_start(i), SPIKE_W)
+    sz = (f"max({_n(MIN_SCALE)},min({_n(SPIKE_POP)}*{q}/0.55,"
+          f"{_n(SPIKE_POP)}-{_n(SPIKE_POP - 1.0)}*clamp(({q}-0.55)/0.45,0,1)))")
+    return _check({"sz": sz})
+
+
+def front_expr(plan):
+    """{channel: expression} of the front's empty, on the centre line where `laid` is (held at the ends): "x" and, on a
+    curve, "y" and "rz" (its heading). Its height is the builder's."""
+    s = f"clamp(l,0,{_n(plan.length)})"
+    if plan.k == 0.0:
+        return _check({"x": s})
+    k = _n(plan.k)
+    return _check({"x": f"sin({k}*{s})/{k}", "y": f"(1-cos({k}*{s}))/{k}", "rz": f"{k}*{s}"})
+
+
+# ======================================================================================================== variety
+def tie_variety(plan, seed=1, variants=6, plates=False):
+    """Per tie: (variant, along-track shift m, sideways shift m, yaw jitter degrees, tip sign and size): hewn ties do not
+    lie in a perfect row. With tie plates under the rails a tie keeps its line across the track (its plates under the
+    rails)."""
+    rng = np.random.default_rng([int(seed), 7, plan.n])
+    n = plan.n
+    variant = rng.integers(0, variants, n)
+    dx = rng.uniform(-0.018, 0.018, n)
+    dy = rng.uniform(-0.03, 0.03, n)
+    yaw = rng.uniform(-0.8, 0.8, n)
+    if plates:
+        dy, yaw = np.zeros(n), np.zeros(n)
+    sign = np.where(rng.random(n) < 0.5, -1.0, 1.0) * rng.uniform(0.6, 1.0, n)
+    return [(int(v), float(a), float(b), float(c), float(d)) for v, a, b, c, d in zip(variant, dx, dy, yaw, sign)]
+
+
+def _slices(zs, step, max_layers):
+    """The edges of the height slices of z values `zs`: (edges, n), about `step` metres each, at most `max_layers`."""
+    z0, z1 = float(zs.min()), float(zs.max())
+    n = int(np.clip(math.ceil((z1 - z0) / step), 1, max_layers))
+    return np.linspace(z0, z1, n + 1), n
+
+
+def _joined(edges, boxes, merge):
+    """Layers from each slice's plan box (None: an empty slice, skipped): neighbours whose boxes differ by less than
+    `merge` are joined; the last layer reaches the top."""
+    out = []
+    for i, box in enumerate(boxes):
+        if box is None:
+            continue
+        if out and all(abs(a - b) < merge for a, b in zip(out[-1][2:], box)):
+            lo_ = tuple(min(a, b) for a, b in zip(out[-1][2:4], box[:2]))
+            hi_ = tuple(max(a, b) for a, b in zip(out[-1][4:6], box[2:]))
+            out[-1] = (out[-1][0], float(edges[i + 1]), *lo_, *hi_)
+        else:
+            out.append((float(edges[i]), float(edges[i + 1]), *(float(v) for v in box)))
+    out[-1] = (*out[-1][:1], float(edges[-1]), *out[-1][2:])
+    return out
+
+
+def layers_of_points(points, step=0.05, max_layers=10, merge=0.005):
+    """Height layers of a point cloud (n, 3) in a prop's frame: [(z0, z1, x0, y0, x1, y1), ...]. The z range is cut into
+    slices of about `step` metres (at most `max_layers`) and every slice gets the plan bounding box of its points; empty
+    slices are skipped and neighbours whose boxes differ by less than `merge` are joined. Surfaces are better given as
+    triangles (layers_of_triangles): exact, and a post that spans several slices is in each of them."""
+    P = np.asarray(points, float).reshape(-1, 3)
+    if not len(P):
+        return []
+    edges, n = _slices(P[:, 2], step, max_layers)
+    idx = np.clip(np.searchsorted(edges, P[:, 2], side="right") - 1, 0, n - 1)
+    boxes = []
+    for i in range(n):
+        q = P[idx == i]
+        boxes.append((*q[:, :2].min(0), *q[:, :2].max(0)) if len(q) else None)
+    return _joined(edges, boxes, merge)
+
+
+ROLES = {"ballast": "subtle:gold:0.25", "ballast_dark": "muted:ink:0.45", "tie": "gold:muted:0.6", "grain": "gold:ink:0.7",
+         "rail": "muted:ink:0.35", "railhead": "subtle:paper:0.35", "rust": "love:gold:0.45", "spike": "ink:muted:0.35",
+         "plate": "muted:ink:0.5"}
+MATS = ("ballast", "tie", "rail", "railhead", "spike", "plate")       # material index -> material (roles mix inside)
+OPTIONS = {"length": 30.0, "radius": 0.0, "plates": False, "seed": 1, "laid": None}
+VARIANTS = 6
+TIE_TOP = BED_H - SINK + TIE_T              # the ties' top faces over the ground
+PLATE_T, PLATE_L, PLATE_W = 0.014, 0.19, 0.26        # a tie plate: thick, along the track, across
+RAIL_Y = GAUGE / 2 + HEAD_W / 2                # the rails' centre lines either side of the track's
+WEB_T, FOOT_EDGE, HEAD_D = 0.0135, 0.0085, 0.030     # the rail's web thickness, foot edge thickness, head depth
+SHANK, HEAD = 0.0159, (0.027, 0.0349, 0.0159)        # a cut spike: 5/8 in shank; head along x, toward the rail, high
+SPIKE_STAGGER = 0.045                                # spikes off the tie's middle along the track, one either way
+SPIKE_DEEP = 0.07                                    # how far a spike's shank is modelled into the tie
+SPIKE_DROP = 0.003                                   # the spikes' origin under the tie's top
+BAR_L, BAR_T, BAR_H = 0.508, 0.016, 0.040            # a fish plate: 20 in long, thick, high
+BOLTS = (-0.19, -0.065, 0.065, 0.19)                 # the bolts along a joint, from the joint
+BED_TOP_Y = TIE_L / 2 + BED_SHOULDER          # the bed's top half width
+BED_TOE_Y = BED_TOP_Y + SLOPE * BED_H          # its toe's
+BED_FLOOR = -0.02                                    # its underside, under the ground
+BED_DOME = 0.06                                      # a piece's end ramp bulges this far forward at its middle
+
+
+def options(slots=None):
+    """The build options of the `slots` of a [[prop]] (the colour roles are read by the builder): length (m), radius (m;
+    0 straight, > 0 left), plates (tie plates under the rails), seed (the ties' variety), laid (the starting `laid`;
+    default the whole track: `done`)."""
+    s = dict(slots or {})
+    out = dict(OPTIONS)
+    for k in OPTIONS:
+        if k in s:
+            out[k] = s[k]
+    for k in ("length", "radius"):
+        if isinstance(out[k], bool) or not isinstance(out[k], (int, float)):
+            raise ValueError(f"rail_track {k} = {out[k]!r}: a number (metres)")
+        out[k] = float(out[k])
+    if not isinstance(out["plates"], bool):
+        raise ValueError(f"rail_track plates = {out['plates']!r}: true or false")
+    if isinstance(out["seed"], bool) or not isinstance(out["seed"], int):
+        raise ValueError(f"rail_track seed = {out['seed']!r}: a whole number")
+    if out["laid"] is not None and (isinstance(out["laid"], bool) or not isinstance(out["laid"], (int, float))):
+        raise ValueError(f"rail_track laid = {out['laid']!r}: metres along the track")
+    try:
+        plan = Plan(out["length"], out["radius"])
+    except ValueError as e:
+        raise ValueError(f"rail_track: {e}") from None
+    out["laid"] = plan.done if out["laid"] is None else float(out["laid"])
+    return out, plan
+
+
+def seat_z(plates):
+    """The rails' seat (the underside of the foot) over the ground."""
+    return TIE_TOP + (PLATE_T if plates else 0.0)
+
+
+# ======================================================================================================== the bed
+def bed_profile():
+    """(y, z) of the bed's cross-section, an open polyline from the left toe (its slope carried on 2 cm into the ground)
+    over the top, its shoulders rounded and crowned 4 mm, down to the right toe: counter-clockwise when closed along the
+    bottom. The underside is never built: nobody sees it."""
+    under = SLOPE * -BED_FLOOR
+    pts = np.array([(BED_TOE_Y + under, BED_FLOOR), (BED_TOE_Y, 0.0), (BED_TOP_Y, BED_H), (0.0, BED_H + 0.004),
+                    (-BED_TOP_Y, BED_H), (-BED_TOE_Y, 0.0), (-BED_TOE_Y - under, BED_FLOOR)])
+    return geo.fillet(pts, [0.0, 0.0, 0.22, 0.0, 0.22, 0.0, 0.0], n=4)
+
+
+def _arc_point(k, u, y):
+    """(x, y) in a frame whose x runs along the track from its origin, curving with curvature k, at u along it and y to
+    its left."""
+    u, y = np.asarray(u, float), np.asarray(y, float)
+    if k == 0.0:
+        return u, y
+    a = k * u
+    return np.sin(a) / k - np.sin(a) * y, (1.0 - np.cos(a)) / k + np.cos(a) * y
+
+
+def bed_mesh(k, first=False, rings=5):
+    """One bed piece in its own frame (curvature k): the profile carried along one SPACING, the ends 1 : 1 ramps (the
+    toe at the piece's ends, the top a bed's height short of them), each a cap of its own (so the sides' smooth normals
+    carry on into the next piece without a seam) domed BED_DOME forward: a heap's rounded front at the laying front, and
+    the same surface for the next piece's start. The first piece's start ramps up from the track's start instead."""
+    prof = bed_profile()
+    y, z = prof[:, 0], prof[:, 1]
+    zc = np.clip(z, 0.0, BED_H)                               # a point's height over the toe (the floor's: the toe's)
+    u0 = zc if first else -zc                                    # the start: a ramp up (the track's start) or the last's
+    u1 = SPACING - zc                                         # the end: the toe at the piece's end, the top short of it
+    t = np.linspace(0.0, 1.0, rings)
+    U = u0[None, :] + t[:, None] * (u1 - u0)[None, :]
+    X, Y = _arc_point(k, U, np.broadcast_to(y, U.shape))
+    G = np.stack([X, Y, np.broadcast_to(z, U.shape)], -1)
+    side = geo.cage(G, closed=False, flip=False, mat=MATS.index("ballast"))     # (y, z, along) is right-handed: outward
+    caps = []
+    for end, ring_u in ((0, u0), (-1, u1)):
+        ring = G[end]
+        uc = float(ring_u.mean())
+        tangent = np.array([math.cos(k * uc), math.sin(k * uc), 0.0])
+        out = -1.0 if end == 0 else 1.0                          # away from the piece
+        c = ring.mean(0) + tangent * BED_DOME * (out if first and end == 0 else 1.0)
+        m = len(ring)
+        j = np.arange(m)
+        cap = geo.Mesh(np.vstack([ring, c]), T=np.stack([j, (j + 1) % m, np.full(m, m)], 1), mat=MATS.index("ballast"))
+        if cap.face_vectors()[1].sum(0) @ (tangent * out) < 0:
+            cap = cap.flip()
+        caps.append(cap)
+    return geo.merge([side] + caps)
+
+
+def layers(plan, plates=False, step=0.5):
+    """The card's height layers (core.place.layers_of_points: the plan box of each height slice) from the track's
+    outline: the bed narrowing up its shoulders, the ties' ends, the rails. What the props stage would measure, without
+    sampling every triangle."""
+    s = np.linspace(0.0, plan.length, max(2, math.ceil(plan.length / step) + 1))
+    prof = bed_profile()
+    pts = [plan.point(s, y=yy, z=zz) for yy, zz in prof if zz >= 0.0]
+    for zz in (BED_H - SINK, TIE_TOP):
+        pts += [plan.point(plan.ties, y=side * TIE_L / 2, z=zz) for side in (1.0, -1.0)]
+    for zz in (seat_z(plates), seat_z(plates) + RAIL_H):
+        pts += [plan.point(s, y=side * (RAIL_Y + FOOT_W / 2), z=zz) for side in (1.0, -1.0)]
+    return [[round(float(v), 4) for v in layer] for layer in layers_of_points(np.concatenate(pts), 0.05)]
+
+
+# ======================================================================================================== ties
+def _wobble(rng, y, scale, waves=3):
+    """A smooth random curve along y in -1..1-ish: a few sines of random wavelength and phase."""
+    out = np.zeros_like(y)
+    for _ in range(waves):
+        lam = rng.uniform(0.6, 2.4)
+        out += np.sin(2.0 * math.pi * y / lam + rng.uniform(0.0, 2.0 * math.pi)) / waves
+    return scale * out
+
+
+def tie_section(wt, wm, wb, t, rc, dz=0.0, x0=0.0):
+    """(x, z) of a hewn tie's section: the hewn top face (half width wt) at z = dz, the log's rounded sides bulging to wm
+    at mid depth, the bottom face (half width wb) at z = -t; the top corners rounded by rc (wider where the log's wane
+    shows), a closed counter-clockwise loop."""
+    pts = np.array([(wt, dz), (wm, -0.5 * t), (wb, -t), (-wb, -t), (-wm, -0.5 * t), (-wt, dz)])
+    pts[:, 0] += x0
+    return geo.fillet(pts, [rc, 0.07, 0.012, 0.012, 0.07, rc], n=3, closed=True)
+
+
+def tie_mesh(variant, seed=1, plates=False, step=0.07):
+    """Tie `variant` (0 .. VARIANTS - 1): ONE cage of hewn sections along its length (y), the ends' edges rounded and
+    capped; the top face at z = 0 at its highest. With `plates` the two tie plates lie on it under the rails."""
+    rng = np.random.default_rng([int(seed), 13, int(variant)])
+    half = TIE_L / 2 * (1.0 + rng.uniform(-0.012, 0.012))
+    inner = np.linspace(-half + 0.03, half - 0.03, max(4, round((2 * half - 0.06) / step) + 1))
+    ys = np.concatenate([[-half, -half + 0.008, -half + 0.02], inner, [half - 0.02, half - 0.008, half]])
+    shrink = np.ones(len(ys))
+    shrink[[0, -1]], shrink[[1, -2]] = 0.93, 0.985          # the end edges rolled over
+    wt = TIE_W / 2 + _wobble(rng, ys, 0.008)
+    wm = wt + 0.016 + _wobble(rng, ys, 0.006)
+    wb = wt - 0.006 + _wobble(rng, ys, 0.006)
+    t = TIE_T + _wobble(rng, ys, 0.005)
+    rc = 0.014 + np.maximum(_wobble(rng, ys, 0.03, waves=2), 0.0)                       # wane where it grows
+    adze = -0.0009 * (1.0 - np.cos(2.0 * math.pi * ys / rng.uniform(0.11, 0.16) + rng.uniform(0, 6.3)))
+    bow = _wobble(rng, ys, 0.004, waves=2)
+    rings = []
+    for i, y in enumerate(ys):
+        sec = tie_section(wt[i], wm[i], wb[i], t[i], rc[i], adze[i], bow[i])
+        c = np.array([bow[i], -0.5 * t[i]])
+        sec = c + (sec - c) * shrink[i]
+        rings.append(np.stack([sec[:, 0], np.full(len(sec), y), sec[:, 1]], 1))
+    body = geo.cage(np.array(rings), closed=True, caps=("fan", "fan"), cap_bulge=(0.002, 0.002), mat=MATS.index("tie"))
+    body.V[:, 2] -= body.V[:, 2].max()                     # the top's high points carry the rails at z = 0
+    if not plates:
+        return body
+    return geo.merge([body] + [plate_mesh().moved((0.0, side * RAIL_Y, -0.0005)) for side in (1.0, -1.0)])
+
+
+def plate_mesh():
+    """A tie plate under a rail (its middle at the origin, on z = 0): a rounded plate with two shoulders along the rail's
+    foot."""
+    plate = geo.rounded_panel(geo.rrect(PLATE_L, PLATE_W, 0.012, 3), PLATE_T, r_edge=0.003, mat=MATS.index("plate"))
+    ridges = [geo.rounded_box((PLATE_L - 0.02, 0.012, 0.009), (0.0, side * (FOOT_W / 2 + 0.007), PLATE_T + 0.0025),
+                            r=0.004, k=2, mat=MATS.index("plate")) for side in (1.0, -1.0)]
+    return geo.merge([plate] + ridges)
+
+
+# ======================================================================================================== spikes
+def spike_mesh(toward):
+    """One cut spike standing at the origin on its shank's axis, its head's underside at z = 0 and the head hooked
+    toward `toward` (+1: +y, -1: -y) over the rail foot."""
+    shank = geo.rounded_box((SHANK, SHANK, SPIKE_DEEP + 0.002), (0.0, 0.0, -SPIKE_DEEP / 2 + 0.001), r=0.002, k=1,
+                          mat=MATS.index("spike"))
+    hx, hy, hz = HEAD
+    head = geo.rounded_box((hx, hy, hz), (0.0, toward * (hy - SHANK) / 2, hz / 2), r=0.0045, k=2, mat=MATS.index("spike"))
+    return geo.merge([shank, head])
+
+
+def spikes_mesh(plates=False):
+    """The four spikes of a tie in the tie's frame, raised SPIKE_DROP (the object's origin is that far under the tie's
+    top): two a rail, gauge side and field side, staggered along the track, their heads on the foot's edge."""
+    z = SPIKE_DROP + (PLATE_T if plates else 0.0) + FOOT_EDGE
+    gap = 0.0005 + (0.012 if plates else 0.0)
+    out = []
+    for side in (1.0, -1.0):
+        for inward in (True, False):
+            y = side * (RAIL_Y + (-1.0 if inward else 1.0) * (FOOT_W / 2 + SHANK / 2 + gap))
+            x = SPIKE_STAGGER * side * (1.0 if inward else -1.0)
+            toward = side * (1.0 if inward else -1.0)             # the head hooks over the foot, toward the rail
+            out.append(spike_mesh(toward).moved((x, y, z)))
+    return geo.merge(out)
+
+
+# ======================================================================================================== rails
+def rail_section(n=3):
+    """(u, v) of the rail's section, u across (left +), v up from the seat, a closed counter-clockwise loop: the foot
+    with its sloped top, the web, the head with its sloped underside and a crowned running surface."""
+    fw, ww, hw, H = FOOT_W / 2, WEB_T / 2, HEAD_W / 2, RAIL_H
+    tan = math.tan(math.radians(13.0))
+    foot_top = FOOT_EDGE + (fw - ww) * tan
+    head_low = H - HEAD_D
+    under = head_low - (hw - ww) * tan
+    right = [(fw, 0.0), (fw, FOOT_EDGE), (ww, foot_top), (ww, under), (hw, head_low), (hw - 0.001, H - 0.0015)]
+    pts = [(0.0, 0.0)] + right + [(0.0, H)] + [(-u, v) for u, v in reversed(right)]
+    rad = [0.0, 0.0025, 0.002, 0.009, 0.008, 0.003, 0.008, 0.0, 0.008, 0.003, 0.008, 0.009, 0.002, 0.0025]
+    return geo.fillet(np.array(pts), rad, n=n, closed=True)
+
+
+def ear_clip(P):
+    """Triangles (k, 3) of a simple counter-clockwise polygon P (m, 2), by ear clipping (the caps of a section that is
+    not star-shaped: a T rail's end)."""
+    idx = list(range(len(P)))
+    out = []
+
+    def cross(a, b, c):
+        return (P[b, 0] - P[a, 0]) * (P[c, 1] - P[a, 1]) - (P[b, 1] - P[a, 1]) * (P[c, 0] - P[a, 0])
+
+    guard = 0
+    while len(idx) > 3 and guard < 10 * len(P) * len(P):
+        guard += 1
+        n = len(idx)
+        for k in range(n):
+            a, b, c = idx[k - 1], idx[k], idx[(k + 1) % n]
+            if cross(a, b, c) <= 1e-14:
+                continue                                            # a reflex (or flat) corner is no ear
+            inside = False
+            for q in idx:
+                if q in (a, b, c):
+                    continue
+                if cross(a, b, q) >= 0 and cross(b, c, q) >= 0 and cross(c, a, q) >= 0:
+                    inside = True
+                    break
+            if not inside:
+                out.append((a, b, c))
+                idx.pop(k)
+                break
+        else:
+            raise ValueError("ear_clip: no ear (the polygon crosses itself or runs clockwise)")
+    out.append(tuple(idx))
+    return np.array(out, np.int64)
+
+
+def along(plan, s, section, y0=0.0, z0=0.0, mat=0):
+    """A solid of the 2D `section` (u across to the left, v up; counter-clockwise) carried along the track at stations
+    s, `y0` left of the centre line and `z0` up: every ring exactly square to the track (on a curve: radial), the ends
+    capped flat by ear clipping."""
+    s = np.asarray(s, float)
+    sec = np.asarray(section, float)
+    m = len(sec)
+    rings = np.stack([plan.point(np.full(m, sk), y=y0 + sec[:, 0], z=z0 + sec[:, 1]) for sk in s])
+    body = geo.cage(rings, closed=True, caps=(None, None), flip=False, mat=mat)     # (u, v, forward) is right-handed:
+    tri = ear_clip(sec)                                                            # the quads face out, as do the caps
+    T = np.concatenate([tri[:, ::-1], tri + (len(s) - 1) * m])
+    mesh = geo.Mesh(body.V, body.Q, T, body.Qm, np.full(len(T), mat, np.int32))
+    return mesh if mesh.volume() >= 0 else mesh.flip()
+
+
+def _stations(plan, s0, s1, step):
+    return np.linspace(s0, s1, 2 if plan.k == 0.0 else max(2, math.ceil((s1 - s0) / step) + 1))
+
+
+def rail_mesh(plan, length, joint=False):
+    """A rail span from station 0 to `length` (span 0's place; the builder moves it): both rails, the running surface's
+    faces in the railhead material, and with `joint` the fish plates and bolts at its start (they reach back over the
+    last rail). Curved: about the circle's centre."""
+    sec = rail_section()
+    top = sec[:, 1] > RAIL_H - 0.004
+    m = len(sec)
+    parts = []
+    for side in (1.0, -1.0):
+        r = along(plan, _stations(plan, 0.0, length, 0.5), sec, side * RAIL_Y, mat=MATS.index("rail"))
+        j = np.arange(len(r.Q)) % m
+        r.Qm[top[j] & top[(j + 1) % m]] = MATS.index("railhead")
+        parts.append(r)
+        if joint:
+            parts += joint_meshes(plan, side)
+    out = geo.merge(parts)
+    if plan.k != 0.0:
+        out = out.moved((-plan.centre[0], -plan.centre[1], 0.0))
+    return out
+
+
+def joint_meshes(plan, side):
+    """The two fish plates of the rail at `side` (+1 left, -1 right) across the joint at station 0, and their four bolts."""
+    sec = geo.rrect(BAR_T, BAR_H, 0.004, 3)
+    v = (FOOT_EDGE + (FOOT_W / 2 - WEB_T / 2) * math.tan(math.radians(13.0)) + RAIL_H - HEAD_D) / 2
+    out = []
+    bolt = geo.lathe(geo.fillet(np.array([(0.0, 0.0), (0.0125, 0.0), (0.0125, 0.007), (0.0, 0.0105)]), [0, 0.0015, 0.004, 0],
+                            n=2), seg=6, mat=MATS.index("plate"))
+    for face in (1.0, -1.0):                                   # field and gauge side of the web
+        u = side * RAIL_Y + face * (WEB_T / 2 + BAR_T / 2 + 0.0004)
+        out.append(along(plan, _stations(plan, -BAR_L / 2, BAR_L / 2, 0.1), sec, u, v, MATS.index("plate")))
+        for ds in BOLTS:
+            x, y, h = (float(a) for a in plan.pose(float(ds)))
+            n = np.array([-math.sin(h), math.cos(h), 0.0])
+            base = np.array([x, y, v]) + n * (u + face * (BAR_T / 2 + 0.0003))
+            out.append(geo.place(bolt, base, n * face, up=(math.cos(h), math.sin(h), 0.0)))
+    return out
+
+
+# ======================================================================================================== card
+def bounds(plan):
+    """{min, max} of the whole track in the root's frame (the bed's toes along both edges, the rails' tops)."""
+    s = np.linspace(0.0, plan.length, max(2, int(plan.length / 1.0) + 1))
+    P = np.concatenate([plan.point(s, y=BED_TOE_Y), plan.point(s, y=-BED_TOE_Y)])
+    top = seat_z(True) + RAIL_H + 0.06
+    lo = np.array([P[:, 0].min() - 0.05, P[:, 1].min(), BED_FLOOR])
+    hi = np.array([P[:, 0].max() + 0.05, P[:, 1].max(), top])
+    return {"min": [round(float(v), 4) for v in lo], "max": [round(float(v), 4) for v in hi]}
+
+
+def card(name, plan, opts, roles):
+    """The prop card (docs/design.md: Prop card): the front's anchor (an empty that rides `laid`), the last tie's top for
+    a spike to stand in, the look points, the live `laid` and the track's numbers."""
+    rail_top = seat_z(opts["plates"]) + RAIL_H
+    end = plan.point([plan.length], z=rail_top)[0]
+    last = plan.point([plan.ties[-1]], z=TIE_TOP)[0]
+    r = lambda v: [round(float(a), 4) for a in v]
+    b = bounds(plan)
+    return {"size": [round(hi - lo, 4) for lo, hi in zip(b["min"], b["max"])], "origin": "start", "front": "-Y",
+            "bounds": b, "layers": layers(plan, opts["plates"]), "slots": dict(roles),
+            "params": {"laid": round(opts["laid"], 4)},
+            "use": {"anchor": [{"name": "front", "point": [0.0, 0.0, round(rail_top, 4)], "object": f"{name}_front",
+                                "dir": [1.0, 0.0, 0.0]},
+                               {"name": "last_tie", "point": r(last), "dir": [0.0, 0.0, 1.0]}],
+                    "look": [{"name": "start", "point": [0.0, 0.0, round(rail_top, 4)]},
+                             {"name": "end", "point": r(end)},
+                             {"name": "front", "point": [0.0, 0.0, round(rail_top, 4)], "object": f"{name}_front"}]},
+            "track": {"length": round(plan.length, 4), "radius": plan.radius, "gauge": GAUGE,
+                      "spacing": SPACING, "rail": round(RAIL, 4), "done": round(plan.done, 4),
+                      "ties": plan.n, "rails": len(plan.spans), "plates": bool(opts["plates"]),
+                      "tie_top": round(TIE_TOP, 4), "rail_top": round(rail_top, 4),
+                      "objects": {"bed": f"{name}_bed<k>", "ties": f"{name}_tie<i>", "spikes": f"{name}_spikes<i>",
+                                  "rails": f"{name}_rail<j>", "front": f"{name}_front"}}}
+
+
+def _drive(owner, path, expr, root, index=-1):
+    """A driver `expr` on owner.path[index] whose one variable `l` is the root's `laid`."""
+    kit.drive(owner, path, expr, index, ("l", root, '["laid"]'))
+
+
+def _object(name, data, root, loc=(0.0, 0.0, 0.0), rz=0.0):
+    return kit.object(name, data, root, loc, (0.0, 0.0, rz))
+
+
+# ======================================================================================================== builder
+
+
+name = kit.name
+root = kit.root
+try:
+    opts, plan = options(slots)
+except ValueError as e:
+    raise ValueError(f"prop {name!r}: {e}") from None
+K = kit.Kit(name, root, slots)
+kit.clear_drivers(root)
+K.prop("laid", opts["laid"], doc=f"metres of track laid (0 .. {plan.done:.2f}: all of it in place); key it")
+mats = kit.materials.rail_track.materials(K, {role: K.role(role, ROLES) for role in ROLES})
+mat_of = lambda i: mats[MATS[i]]
+
+beds = [kit.mesh_data(f"{name}_bed_first", bed_mesh(plan.k, first=True), mat_of)[0],
+        kit.mesh_data(f"{name}_bed", bed_mesh(plan.k), mat_of)[0]]
+for k in range(plan.n):
+    x, y, h = (float(v) for v in plan.pose(k * SPACING))
+    o = _object(f"{name}_bed{k}", beds[k > 0], root, (x, y, 0.0), h)
+    ex = bed_expr(plan, k)
+    _drive(o, "scale", ex["sx"], root, 0)
+    _drive(o, "scale", ex["syz"], root, 1)
+    _drive(o, "scale", ex["syz"], root, 2)
+
+ties = [kit.mesh_data(f"{name}_tie_v{v}", tie_mesh(v, opts["seed"], opts["plates"]), mat_of)[0]
+        for v in range(VARIANTS)]
+spikes = kit.mesh_data(f"{name}_spikes", spikes_mesh(opts["plates"]), mat_of)[0]
+for i, (v, dx, dy, yaw, tip) in enumerate(tie_variety(plan, opts["seed"], VARIANTS, opts["plates"])):
+    s = float(plan.ties[i])
+    p = plan.point([s + dx], y=dy)[0]
+    o = _object(f"{name}_tie{i}", ties[v], root, (p[0], p[1], TIE_TOP),
+                float(plan.pose(s + dx)[2]) + math.radians(yaw))
+    ex = tie_expr(plan, i, TIE_TOP, TILT * tip)
+    _drive(o, "location", ex["z"], root, 2)
+    _drive(o, "rotation_euler", ex["rx"], root, 0)
+    for c in range(3):
+        _drive(o, "scale", ex["s"], root, c)
+    x, y, h = (float(a) for a in plan.pose(s))
+    o = _object(f"{name}_spikes{i}", spikes, root, (x, y, TIE_TOP - SPIKE_DROP), h)
+    _drive(o, "scale", spike_expr(plan, i)["sz"], root, 2)
+
+rails = {}
+seat = seat_z(opts["plates"])
+for j, (r, e) in enumerate(plan.spans):
+    key = (round(e - r, 6), j > 0)
+    if key not in rails:
+        rails[key] = kit.mesh_data(f"{name}_rail_{e - r:.3f}{'_joint' if j else ''}",
+                                  rail_mesh(plan, e - r, joint=j > 0), mat_of)[0]
+    loc = (r, 0.0, seat) if plan.k == 0.0 else (plan.centre[0], plan.centre[1], seat)
+    o = _object(f"{name}_rail{j}", rails[key], root, loc)
+    ex = rail_expr(plan, j, seat)
+    if plan.k == 0.0:
+        _drive(o, "location", ex["slide"], root, 0)
+    else:
+        _drive(o, "rotation_euler", ex["slide"], root, 2)
+    _drive(o, "location", ex["z"], root, 2)
+    for c in range(3):
+        _drive(o, "scale", ex["s"], root, c)
+
+rail_top = seat + RAIL_H
+front = _object(f"{name}_front", None, root, (0.0, 0.0, rail_top))
+front.empty_display_type, front.empty_display_size = "SINGLE_ARROW", 0.5
+for ch, expr in front_expr(plan).items():
+    if ch == "rz":
+        _drive(front, "rotation_euler", expr, root, 2)
+    else:
+        _drive(front, "location", expr, root, "xy".index(ch))
+roles = {role: K.colors.hex(K.slots.get(role, ROLES[role])) for role in ROLES}
+kit.card(card(name, plan, opts, roles))

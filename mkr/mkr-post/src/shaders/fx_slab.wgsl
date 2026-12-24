@@ -1,4 +1,4 @@
-// mkmmd.framefx.slab_cover and FrameFx._slab: a slanted bar's coverage averaged over the n places it stands at over
+// framefx.slab_cover and FrameFx._slab: a slanted bar's coverage averaged over the n places it stands at over
 // its shutter, each counted only inside its box (x0..x1, y0..y1, as slab_cover's sums run), then the bar's colour mixed
 // in place by alpha * coverage. Per place: X = x - cx, Y = cy - y (y up), u = X ca + Y sa, v = -X sa + Y ca,
 // d = max(|v| - hh, (|u - v t| - hw) cs), clip(0.5 - d, 0, 1); each step in numpy's order and float32.

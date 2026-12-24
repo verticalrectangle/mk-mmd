@@ -1,0 +1,70 @@
+"""Things that happen in a night sky at a clip time: `meteor` (a shooting star) and `airplane` (an airliner's lights crossing
+high up). Both are keyed at build on the song's clock: clip seconds are scene frames through the scene's `mk_frame0` (the
+scene stage sets it) and fps, so nothing runs at render time but drivers for the strobe.
+
+    [[prop]]
+    name = "meteor1"
+    card = "library:meteor"
+    at = [0.0, -600.0, 0.0]                   # the point the sky is seen from (the middle of the action)
+    slots = { t = 29.4, dur = 0.7, from = [-60.0, 34.0], to = [-38.0, 22.0] }
+
+    [[prop]]
+    name = "plane1"
+    card = "library:airplane"
+    at = [0.0, -600.0, 0.0]
+    slots = { t0 = 19.0, t1 = 21.5, from = [-40.0, 18.0], to = [-10.0, 21.0] }
+
+Directions are [azimuth, elevation] in degrees seen from the root (azimuth from +X toward +Y, as night_sky's `moon`), at
+`distance` m (meteor 2500, airplane 3000).
+
+meteor slots: t (clip seconds the streak appears), dur (0.6), from / to ([az, el] of its head at the start / end), length (deg of
+sky its tail covers at the brightest, 7), color ("text"), strength (60), distance
+airplane slots: t0, t1 (clip seconds it flies from `from` to `to`), lights (size of the light spheres, m: 9), strobe (white
+strobe on 0.08 s of every 1.2 s), red, green, white (colours: love, foam, text), strength (40), distance"""
+import math
+
+import numpy as np
+
+
+def _colour(spec, slots):
+    palette = {k: v for k, v in slots.items() if isinstance(v, str) and (v.startswith("#") or k in kit.PALETTES["rose-pine"])}
+    return kit.linear(kit.resolve(spec, palette))
+
+
+def direction(az, el):
+    a, e = math.radians(az), math.radians(el)
+    return np.array([math.cos(e) * math.cos(a), math.cos(e) * math.sin(a), math.sin(e)])
+
+
+def _clip_frame(t):
+    return kit.clock.frame0 + float(t) * kit.clock.fps
+
+
+name = kit.name
+root = kit.root
+s = dict(slots or {})
+t0, t1 = float(s.get("t0", 0.0)), float(s.get("t1", 3.0))
+dist = float(s.get("distance", 3000.0))
+p0, p1 = direction(*s.get("from", [-40.0, 18.0])) * dist, direction(*s.get("to", [-10.0, 21.0])) * dist
+size, strength = float(s.get("lights", 9.0)), float(s.get("strength", 40.0))
+body = kit.empty(f"{name}_body", root, size=1.0)
+d = (p1 - p0) / max(np.linalg.norm(p1 - p0), 1e-9)
+body.rotation_euler = (0.0, 0.0, math.atan2(d[1], d[0]))
+lamp = geo.lathe([(0.0, -1.0), (0.7, -0.7), (1.0, 0.0), (0.7, 0.7), (0.0, 1.0)], seg=10)
+for key, slot, at, blink in (("red", "love", (0.0, 4.0 * size, 0.0), False), ("green", "foam", (0.0, -4.0 * size, 0.0), False),
+                             ("white", "text", (-3.0 * size, 0.0, 0.5 * size), True)):
+    fps = kit.clock.fps                                           # a strobe: on 0.08 s of every 1.2 s
+    strobe = {"expression": f"{strength * 3:.1f} if fmod(frame, {1.2 * fps:.2f}) < {0.08 * fps:.2f} else 0.0"} if blink else {}
+    now = strength if not blink else strength * 3 if kit.clock.frame % (1.2 * fps) < 0.08 * fps else 0.0
+    m = kit.materials.sky_events.emitter(f"{name}_{key}", _colour(s.get(key, slot), s), now, **strobe)
+    o = kit.mesh_object(f"{name}_{key}", lamp, body, lambda _r, m=m: m, loc=at)
+    o.scale = (size,) * 3
+    kit.exempt(o, "an aircraft light")
+t = min(max((kit.clock.frame - _clip_frame(t0)) / (_clip_frame(t1) - _clip_frame(t0)), 0.0), 1.0)
+body.location = tuple(p0 + (p1 - p0) * t)
+for i in range(3):
+    kit.set_fcurve(body, "location", i, [_clip_frame(t0), _clip_frame(t1)], [p0[i], p1[i]], interp="LINEAR", goes_on=True,
+                   action=f"{name}_bodyAction")
+lo, hi = np.minimum(p0, p1) - 8 * size, np.maximum(p0, p1) + 8 * size
+kit.card({"size": [round(float(v), 1) for v in hi - lo], "origin": "center", "front": "-Y", "blocks": False,
+        "bounds": {"min": [round(float(v), 1) for v in lo], "max": [round(float(v), 1) for v in hi]}, "layers": []})

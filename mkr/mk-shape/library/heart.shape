@@ -1,0 +1,213 @@
+"""heart: one big puffy heart that pounds on the beat ("ba-dump": a bump on the beat and a smaller one after it), with a ring
+of little hearts bursting out of it every few beats. Animated by drivers on the scene frame (no Python at render time) on the
+song's clock: `bpm` and a clip second `start` that falls on a beat (clip seconds are scene frames through the scene's
+`mk_frame0`, the frame of clip second 0). The heart a lovestruck character wears on her chest in a silhouette shot.
+
+    [[prop]]
+    name = "doki"
+    card = "library:heart"
+    attach = "reisen_love:upper_body2"            # rides her chest (offset / attach_rot in the bone's head frame)
+    slots = { size = 0.2, bpm = 127.05, start = 0.0, beat = 0.3, burst = 8, every = 4, reach = 0.45 }
+
+Objects: `<name>_heart` (the big heart) and `<name>_burst<i>` (the little ones). `accent = ["prop:mk_heart"]`, `keep =
+[..., "doki_*"]`.
+
+Options (the `slots`; the colour is a palette slot or hex):
+  heart        colour (love)                         glow         emission strength (0.4; 0 = lit by the scene)
+  size         width of the big heart, m (0.2)       puff         pillow thickness / width (0.42)
+  bpm          the song's tempo (120)                start        a clip second on a beat (0.0)
+  beat         how much the heart swells on the beat (0.25: 25 % wider; the after-beat bump is 60 % of it; 0 = still)
+  burst        little hearts in a burst (8; 0 = none)              every   beats from one burst to the next (4: a bar)
+  reach        how far they fly, m (0.45)            burst_size   their width as a share of the big heart's (0.32)
+  turn         degrees the ring is turned in its plane (0: the first heart flies straight up)
+The clock values are custom properties of the root (`bpm`, `start`, `beat`, `every`, `reach`), read by the drivers every
+frame: `[[key]] target = "doki", prop = "beat"` calms or quickens it.
+
+Frame: the root is the big heart's centre, its face looks along -Y. Card keys: size, bounds, front "-Y", params, `hearts`
+{objects, accent, tag}."""
+import math
+
+import numpy as np
+
+# ===================================================================================================================
+# the heart
+# ===================================================================================================================
+ROUNDING = 9.0               # harmonics kept by the Gaussian low-pass (smaller: rounder, blobbier)
+PUFF = 0.42                  # thickness of the pillow as a share of the heart's width
+
+
+def _resample_closed(P, n):
+    """n points evenly spaced by arc length on the closed polygon P (m, 2), starting at P[0]."""
+    Q = np.vstack([P, P[:1]])
+    s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(Q, axis=0), axis=1))])
+    u = np.linspace(0.0, s[-1], n, endpoint=False)
+    return np.stack([np.interp(u, s, Q[:, k]) for k in range(2)], 1)
+
+
+def area_centroid(P):
+    x, z = P[:, 0], P[:, 1]
+    x1, z1 = np.roll(x, -1), np.roll(z, -1)
+    cr = x * z1 - x1 * z
+    return np.array([((x + x1) * cr).sum(), ((z + z1) * cr).sum()]) / (3.0 * cr.sum())
+
+
+def heart_outline(n=96, rounding=ROUNDING):
+    """The heart's outline: (n, 2) points (x, z), unit width, centred on its area centroid (the origin), counter-clockwise
+    seen from the front starting at the tip, evenly spaced by arc length and exactly mirror symmetric (`n` is even: point
+    n / 2 is the bottom of the notch and point n - j mirrors point j)."""
+    if n % 2 or n < 16:
+        raise ValueError(f"heart_outline: n must be even and at least 16, got {n}")
+    t = np.linspace(0.0, 2.0 * math.pi, 4096, endpoint=False)
+    x = 16.0 * np.sin(t) ** 3
+    z = 13.0 * np.cos(t) - 5.0 * np.cos(2 * t) - 2.0 * np.cos(3 * t) - np.cos(4 * t)
+    P = _resample_closed(np.stack([-x, z], 1), 1024)          # from the cleft, down the left side: counter-clockwise
+    k = np.fft.fftfreq(len(P), 1.0 / len(P))
+    gain = np.exp(-(k / float(rounding)) ** 2)                 # the fine waves go: the cleft and the tip round off
+    P = np.stack([spectral(P[:, 0], gain), spectral(P[:, 1], gain)], 1)
+    P = np.roll(P, -int(np.argmin(P[:, 1])), axis=0)          # start at the tip; counter-clockwise goes right and up
+    Q = np.vstack([P, P[:1]])
+    s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(Q, axis=0), axis=1))])
+    u = np.linspace(0.0, 0.5 * s[-1], n // 2 + 1)             # by symmetry the notch is half the perimeter from the tip
+    R = np.stack([np.interp(u, s, Q[:, 0]), np.interp(u, s, Q[:, 1])], 1)          # the right half, tip .. notch
+    R[0, 0] = R[-1, 0] = 0.0
+    out = np.vstack([R, R[-2:0:-1] * (-1.0, 1.0)])
+    out /= 2.0 * out[:, 0].max()                              # unit width
+    out[:, 1] -= area_centroid(out)[1]                        # (the x of the centroid is 0 by symmetry)
+    return out
+
+
+def _smoothstep(a, b, x):
+    t = np.clip((np.asarray(x, float) - a) / (b - a), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def heart_mesh(puff=PUFF, n=96, rings=20, rounding=ROUNDING):
+    """The heart as a closed pillow (`pillow` of `heart_outline`): unit width, thickness `puff` (along y, the front pole
+    at y = -puff / 2 faces -Y), centred on the origin. `n` points round, `rings` (even) steps from pole to pole."""
+    return pillow(heart_outline(n, rounding), puff, rings)
+
+
+def pillow(O, puff=PUFF, rings=20):
+    """An outline inflated to a closed pillow (`core.shell.Mesh`, outward normals, smooth shading meant): `O` (n, 2) points
+    (x, z) counter-clockwise seen from the front round the origin, which every ray from it crosses once; thickness `puff`
+    along y (the front pole at y = -puff / 2 faces -Y). `rings` (even) steps from pole to pole; the rim, at the equator,
+    is the outline, and near the poles the rings round off into circles."""
+    if rings % 2 or rings < 6:
+        raise ValueError(f"pillow: rings must be even and at least 6, got {rings}")
+    O = np.asarray(O, float)
+    n = len(O)
+    r = np.linalg.norm(O, axis=1)
+    U = O / r[:, None]
+    rbar = float(r.mean())
+    T = 0.5 * float(puff)
+    V, ring_id = [], {}
+    for k in range(1, rings):
+        phi = math.pi * k / rings
+        s = math.sin(phi)
+        w = float(_smoothstep(0.0, 0.6, s))                   # near the poles the rings are circles, not small outlines
+        P = s * (w * O + (1.0 - w) * rbar * U)
+        ring_id[k] = len(V) + np.arange(n)
+        V.extend(np.column_stack([P[:, 0], np.full(n, -T * math.cos(phi)), P[:, 1]]))
+    front, back = len(V), len(V) + 1
+    V.extend([(0.0, -T, 0.0), (0.0, T, 0.0)])
+    j = np.arange(n)
+    j2 = (j + 1) % n
+    Q = [np.stack([ring_id[k][j], ring_id[k + 1][j], ring_id[k + 1][j2], ring_id[k][j2]], 1) for k in range(1, rings - 1)]
+    Tri = [np.stack([np.full(n, front), ring_id[1][j], ring_id[1][j2]], 1),
+           np.stack([np.full(n, back), ring_id[rings - 1][j2], ring_id[rings - 1][j]], 1)]
+    m = geo.Mesh(np.array(V), np.concatenate(Q), np.concatenate(Tri))
+    return m.flip() if m.volume() < 0 else m
+
+
+MIN_SCALE = 0.0005           # a heart is never exactly scale 0 (a singular matrix upsets everything that inverts one)
+
+
+# ============================================================================================ library:heart (one pounding heart)
+def beat_phase(per_beats=None):
+    """The song clock's phase, 0..1 over one beat (or over `per_beats` beats, the name of a root property), as a driver
+    expression of the frame and the heart root's properties f0 (frame of clip second 0), fps, start (a clip second on a beat)
+    and bpm."""
+    div = f"/{per_beats}" if per_beats else ""
+    return f"fmod(((frame-f0)/fps-start)*bpm/60{div}+1000,1)"
+
+
+def heartbeat_expressions(i, n, turn):
+    """Driver expressions of library:heart: the big heart's scale (`big`: a bump on the beat and one 60 % of it a quarter
+    beat later, by `beat`), and little heart `i` of `n` in the burst: x, z (it flies out along its spoke, `turn` degrees
+    round, easing out over `every` beats to `reach`) and its scale (`bk`: it pops in, then shrinks as it flies)."""
+    P, B = beat_phase(), beat_phase("every")
+    out = {"big": f"size*(1+beat*(max(0,1-abs({P}-0.03)/0.09)+0.6*max(0,1-abs({P}-0.27)/0.09)))"}
+    if n:
+        a = math.radians(turn) + 2.0 * math.pi * i / n
+        cx, cz = round(math.sin(a), 5), round(math.cos(a), 5)
+        out["x"] = f"{cx}*reach*(1-pow(1-{B},3))"
+        out["z"] = f"{cz}*reach*(1-pow(1-{B},3))"
+        out["s"] = f"max({MIN_SCALE},bk*min(1,{B}*12)*(1-{B}))"
+    return out
+
+
+def _colour(spec, slots):
+    palette = {k: v for k, v in slots.items() if isinstance(v, str) and (v.startswith("#") or k in kit.PALETTES["rose-pine"])}
+    return kit.linear(kit.resolve(spec, palette))
+
+
+LIVE = {"f0": "frame of clip second 0", "fps": "frames per second", "bpm": "tempo", "start": "a clip second on a beat",
+        "beat": "swell on the beat", "every": "beats between bursts", "reach": "how far the little hearts fly (m)",
+        "size": "width of the big heart (m)", "bk": "width of a little heart (m)"}
+
+
+def options(slots):
+    """The prop's numbers from its slots, checked."""
+    num = {"size": 0.2, "puff": PUFF, "glow": 0.4, "bpm": 120.0, "start": 0.0, "beat": 0.25, "every": 4.0, "reach": 0.45,
+           "burst_size": 0.32, "turn": 0.0}
+    o = {k: float(slots.get(k, v)) for k, v in num.items()}
+    o["burst"] = int(slots.get("burst", 8))
+    for k in ("size", "puff", "bpm", "every"):
+        if o[k] <= 0:
+            raise ValueError(f"heart: {k} must be > 0, got {o[k]}")
+    if o["burst"] < 0 or o["beat"] < 0 or o["reach"] < 0:
+        raise ValueError("heart: burst, beat and reach must be >= 0")
+    return o
+
+
+def _driver(owner, path, expr, root, index=-1):
+    """A driver on `owner[path]` that reads the root's properties by their names."""
+    kit.drive(owner, path, expr, index, root)
+
+
+name = kit.name
+root = kit.root
+slots = dict(slots or {})
+o = options(slots)
+clock = kit.clock
+colour = slots.get("heart", "love")
+mat = kit.materials.hearts.material(f"{name}_heart", _colour(colour, slots), o["glow"])
+me, _ = kit.mesh_data(f"{name}_heart", heart_mesh(o["puff"]), lambda _role: mat)
+kit.clear_drivers(root)
+values = {"f0": clock.frame0, "fps": clock.fps, "bpm": o["bpm"],
+          "start": o["start"], "beat": o["beat"], "every": o["every"], "reach": o["reach"], "size": o["size"],
+          "bk": o["size"] * o["burst_size"]}
+for k, v in values.items():
+    root[k] = float(v)
+big = kit.object(f"{name}_heart", me, root)
+big["mk_heart"] = True
+_driver(big, "scale", heartbeat_expressions(0, 0, 0.0)["big"], root)
+objs = [big]
+for i in range(o["burst"]):
+    ex = heartbeat_expressions(i, o["burst"], o["turn"])
+    b = kit.object(f"{name}_burst{i}", me, root)
+    b["mk_heart"] = True
+    b.location = (0.0, -0.01, 0.0)                       # just in front of the big heart
+    a = math.radians(o["turn"]) + 2.0 * math.pi * i / o["burst"]
+    b.rotation_euler = (0.0, -0.35 * math.sin(a), 0.0)  # leaning out the way it flies
+    _driver(b, "location", ex["x"], root, 0)
+    _driver(b, "location", ex["z"], root, 2)
+    _driver(b, "scale", ex["s"], root)
+    objs.append(b)
+half = 0.5 * o["size"] * (1 + 1.6 * o["beat"]) + (o["reach"] + 0.5 * o["size"] * o["burst_size"] if o["burst"] else 0.0)
+depth = 0.5 * o["puff"] * o["size"] * (1 + 1.6 * o["beat"])
+lo, hi = [-half, -depth - 0.01, -half], [half, depth, half]
+kit.card({"size": [round(h - l, 4) for l, h in zip(lo, hi)], "origin": "center", "front": "-Y", "blocks": False,
+        "bounds": {"min": [round(v, 4) for v in lo], "max": [round(v, 4) for v in hi]}, "layers": [],
+        "slots": {"heart": colour}, "params": {k: values[k] for k in ("bpm", "start", "beat", "every", "reach")},
+        "hearts": {"objects": [ob.name for ob in objs], "accent": f"{name}_*", "tag": "mk_heart"}})

@@ -1,5 +1,5 @@
 // needs sample.wgsl
-// mkmmd.remap.tunnel and level_cover: one level of a Droste tunnel drawn over its box (x0, y0, bw, bh) of `out`. The
+// remap.tunnel and level_cover: one level of a Droste tunnel drawn over its box (x0, y0, bw, bh) of `out`. The
 // level's picture: the pyramid's levels l0 (weight w0) and l1 (w1) warped by their float32 maps from the box's pixels
 // (cv2.warpAffine, INTER_LINEAR | WARP_INVERSE_MAP: x term fused, the rows' terms from the CPU as warp.wgsl takes
 // them), BORDER_REFLECT nested, BORDER_CONSTANT for a figure's queue; with `lined` its frame line in `col` laid in by

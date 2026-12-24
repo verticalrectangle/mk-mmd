@@ -1,0 +1,672 @@
+"""Bedroom decor props: `poster_80s`, `alarm_clock`, `bedroom_nightstand`, `wall_shelf`.
+
+Conventions. Metres, Z up, floor z = 0, front = local -Y (the side a person faces), everything named `<name>_<part>`,
+colours only from palette slots (blended in linear light; `paper` / `ink` = the brightest / darkest neutral slot of the
+palette), built deterministically (random choices come from the instance name or `seed`). Builder options are
+non-colour keys of `[[prop]] slots`. Hidden helpers are empties or objects flagged `mk_collider` (not rendered, not part
+of the card's `size`). Procedural materials only, no image files; for EEVEE.
+
+poster_80s - a printed paper poster on a wall. Frame: origin = the centre of the sheet on the wall plane (the wall is
+y = 0), the sheet faces -Y, +Z up, +X right as seen from the room ("wall_center", as cafe_poster). The sheet is slightly
+bowed paper whose mean plane stands ~3 mm off the wall (1.2 mm at a fixing, up to ~5 mm between). Options (slots):
+  style    sunset_grid (default) | memphis | trio | car | sunburst
+             sunset_grid  synthwave: striped sun behind faceted mountains with a neon ridge line, stars, a perspective
+                          neon grid floor (foam / iris), chrome logotype blocks, keyline
+             memphis      pale field with terrazzo specks and confetti, flat stickers with drop shadows and pattern
+                          fills (zigzags, hex dots, stripes, checker, triangle), squiggle, rainbow arcs
+             trio         a circle, a triangle and a square mixing light over concentric rings, sparkles, a chrome
+                          logotype and rows of small print (abstract blocks: no readable text anywhere)
+             car          a low wedge coupe in side view (dark body, lit roof edge, tinted glass, wheels, head and tail
+                          light) on a road against banded sunset stripes and a pale sun, chrome title
+             sunburst     banded sun on the horizon, rays, glints on the sea, two palm silhouettes (overlay)
+  width, height  sheet size in metres (default 0.50 x 0.70; 0.60 x 0.90 and 0.40 x 0.30 work: the layout adapts to the
+                 aspect)
+  margin   white paper margin around the print, metres (default 0)
+  mount    pins (default: four push-pins at the corners, `<name>_pin1..4`) | tape (two strips across the top corners,
+           `<name>_tape1..2`, the free end curls out) | none
+  folds    cross (default: one vertical and one horizontal crease, faint) | thirds (two letter folds) | none
+  torn     corners torn off: "TR", "TL,BR", ["BL"] ... (default none; pins / tape are left out at a torn corner)
+  variant  colourway: 0 as drawn, 1 warm <-> cool slots swapped, 2 rotated (a re-assignment of the accent slots)
+  seed     changes the random layout (mountain ridge, ...);   accent  slot name of the pins / tape (default by name)
+The print is shader-node maths (`bedroom_decor_prints`, compiled by `bedroom_decor_nodes`): resolution independent,
+anti-aliased, with a faint warm paper cast, fibre grain and bump, softly worn creases, and a printed-look sheen: the ink
+is a little glossier than the bare paper (no emission). The designs are mid-value with bright accents (checked on
+rose-pine-moon: nothing near-black, readable at 2-3 m under a weak light).
+  Objects: `<name>_print` (material `<name>_paper`), `<name>_pin1..4` (materials `_pin`, `_needle`) or
+  `<name>_tape1..2` (`_tape`), empties `<name>_TL / TR / BR / BL` (the sheet's corners on its front face).
+  Card: origin "wall_center", front "-Y"; use.anchor TL TR BR BL; use.surface `print` (centre = the sheet's centre on its
+  front face, normal [0, -1, 0], up [0, 0, 1], size [width, height]); use.look `print`; no colliders; extra keys `style`
+  and `printed` (size of the printed area).
+
+alarm_clock - a bedside digital alarm clock, 0.16 x 0.07 x 0.07 m. Frame: origin on the table under the centre of the
+footprint ("floor_center"), the display faces -Y (the face leans back 15 degrees). Options: `time` "HH:MM" or "H:MM"
+(default "02:47"; a one-digit hour leaves the first digit blank), `led` slot of the lit segments (default love; gold
+works), `light` watts of the small point light that spills the display's glow on the table (default 0.2, 0 = none).
+Objects: `_shell` (moulded pale case: the side profile with fillets of 3 / 9 / 11 / 5.5 mm, both ends rolled over by 10 mm,
+one cage from `bedroom_decor_soft.clock_shell`), `_plinth` (rolled slab, plan corners 14 mm), `_stripe`, `_feet` (domes),
+`_plate` and `_glass` (display plate and
+smoked pane) on the empty `_face`, `_seg_on` / `_seg_off` (lit segments are emissive meshes; unlit ones glow faintly),
+`_colon`, `_alarm_led`, `_btn1/2` (gold, iris), `_grille`, `_slot` / `_knob` (alarm slider), `_col_body` (collider), light
+`_light`. Custom properties on the root, all keyable: `glow` (gain of the display's emission and of the light, 0..4,
+default 1), `colon` (0/1, the colon's lit state: key it to blink), `alarm` (0/1: alarm LED and the slider knob, driven).
+Card: use.look `display` (a point 3.6 mm in front of the plate), use.surface `display` (centre, normal
+[0, -0.964, 0.266], up [0, 0.266, 0.964], size [0.132, 0.042]); one box collider (rnd 4 mm); extra keys `time` and
+`properties`.
+
+bedroom_nightstand - a small Memphis bedside cabinet, 0.40 x 0.35 x 0.55 m, origin on the floor under the centre
+("floor_center"), the drawer faces -Y. Moulded, not boxy (`form` score 0.02): every slab is a `bedroom_decor_soft.soft_slab`,
+a plan outline with large corner radii and both rims rolled over. Parts: `_top` (terrazzo laminate, 25 mm, plan corners
+45 mm, bullnose teal edge), `_body` (drawer carcass z 0.405-0.525, plan corners 50 mm, rims rolled 26 / 22 mm), `_reveal`,
+`_drawer` (a crowned pad, 4 mm crown, rolled rim; pink front with an iris triangle, gold zigzags and a foam dot patch: a
+procedural
+pattern in object metres), `_pull` (gold tube), `_legs` (four splayed teal tubes), `_feet` (metal caps), `_shelf` (iris
+board at z 0.20), colliders `_col_top` (the slab) and `_col_body` (the drawer unit). The drawer is fixed (closed).
+Card: use.rest `top` (plane, centre [0, 0, 0.55], normal +Z, size [0.40, 0.35]) and `shelf` (plane at z 0.209, size
+[0.304, 0.253]); use.look `top`; 2 box colliders (rnd 4 mm). No options. The pull stands 7 mm proud of the slab's front
+(visible size 0.40 x 0.357 x 0.55).
+
+wall_shelf - a floating wall shelf with things on it. Frame: origin = the centre of the board's top-back edge on the wall
+plane ("wall_center", the wall is y = 0): the board is x -0.40..0.40, y -0.20..0, z -0.03..0 (its top is z = 0), front
+-Y, +Z up. Option `seed` (default 0) varies the books. Parts: `_board` (pale lacquer, teal front edge, no visible
+brackets), `_books` (nine real books in one mesh at the LEFT end, x -0.37..-0.06, 15-27 cm tall: a round spine, boards
+a little larger than the page block, a bowed fore-edge, bands and a label printed on the curved spine, a few pulled out
+by up to 7 mm, the last one leaning on its neighbour), `_tapes` (four compact cassettes 100 x 63.5 x 12.5 mm lying flat
+in a stack, rounded shells, coloured printed spines, the top one with label, window and hubs; x about -0.04..0.07, 5 cm
+tall), `_ornament` (a Memphis totem: rounded cylinder, ball, soft-tipped cone, at x 0.345, 12 cm tall),
+colliders `_col_board`, `_col_books`. Card: use.rest `top` (the whole board: centre [0, -0.10, 0], size [0.80, 0.20]) and
+`free` (the stretch NOT taken by the books, tapes and totem, x 0.10..0.30: centre [0.20, -0.10, 0], size [0.20, 0.17]:
+put the clock or another small prop there); use.look `top`; 2 box colliders; extra key `zones` (x ranges of books, tapes,
+ornament, free). The books stand with their backs 12 mm in front of the wall."""
+import math
+
+import numpy as np
+
+# ================================================================= nightstand
+# Frame: origin on the floor under the centre, +Z up, the drawer faces -Y.
+NS_W, NS_D, NS_H = 0.40, 0.35, 0.55                 # top slab footprint and height
+NS_TOP_T = 0.025
+NS_BODY_Z = (0.405, 0.525)                          # the drawer unit
+NS_BODY_W, NS_BODY_D = 0.372, 0.322
+NS_SHELF_Z, NS_SHELF_T = 0.20, 0.018                # lower shelf board centre height and thickness
+
+
+def leg_points(sx, sy):
+    """Axis of the leg at the corner (sx, sy = +-1): from inside the drawer unit down to the floor, splayed outward."""
+    return (sx * 0.165, sy * 0.140, 0.43), (sx * 0.178, sy * 0.152, 0.0125)
+
+
+def leg_at(sx, sy, z):
+    """(x, y) of that leg's axis at height z."""
+    (x0, y0, z0), (x1, y1, z1) = leg_points(sx, sy)
+    t = (z0 - z) / (z0 - z1)
+    return x0 + (x1 - x0) * t, y0 + (y1 - y0) * t
+
+
+def slab_profile(thickness, r_top, r_bot=None, n=4):
+    """[(d, h)] for `offset_rings`: the outline moved d inward at height h from the bottom face's rim up a quarter-circle
+    roll (radius r_bot), a straight wall, and over the top roll (radius r_top) to the top face. The radii shrink together
+    when they do not fit in `thickness`."""
+    r_bot = r_top if r_bot is None else r_bot
+    s = min(1.0, 0.98 * thickness / max(r_top + r_bot, 1e-9))
+    rt, rb = r_top * s, r_bot * s
+    prof = [(rb * (1.0 - math.cos(p)), rb * (1.0 - math.sin(p))) for p in np.linspace(0.5 * math.pi, 0.0, n + 1)]
+    prof += [(rt * (1.0 - math.cos(p)), thickness - rt + rt * math.sin(p)) for p in np.linspace(0.0, 0.5 * math.pi, n + 1)]
+    out = [prof[0]]
+    for q in prof[1:]:
+        if abs(q[0] - out[-1][0]) > 1e-9 or abs(q[1] - out[-1][1]) > 1e-9:
+            out.append(q)
+    return out
+
+
+def soft_slab(outline, thickness, r_top, r_bot=None, n=4, dome=0.0, cap_rings=2, mat=0):
+    """A closed block with outward normals: the plan `outline` (m, 2) with both rims rolled over, bottom face at z = 0, top
+    face at z = thickness (crowned up by `dome` in the middle)."""
+    R = geo.offset_rings(outline, slab_profile(thickness, r_top, r_bot, n))
+    return geo.cage(R, closed=True, caps=("fan", "fan"), cap_axes=((0, 0, -1), (0, 0, 1)), cap_bulge=(0.0, dome),
+                   cap_rings=cap_rings, mat=mat)
+
+
+def set_roles(mesh, fn):
+    """Give every face the material index fn(centres (k, 3), unit normals (k, 3)) -> (k,) ints; returns the mesh."""
+    V = mesh.V
+    if len(mesh.Q):
+        P = V[mesh.Q]
+        n = np.cross(P[:, 2] - P[:, 0], P[:, 3] - P[:, 1])
+        mesh.Qm = np.asarray(fn(P.mean(1), n / (np.linalg.norm(n, axis=1, keepdims=True) + 1e-12)), np.int32)
+    if len(mesh.T):
+        P = V[mesh.T]
+        n = np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0])
+        mesh.Tm = np.asarray(fn(P.mean(1), n / (np.linalg.norm(n, axis=1, keepdims=True) + 1e-12)), np.int32)
+    return mesh
+
+
+_TABLE = {}                      # interning table: key -> Ex
+
+
+def Ex(kind, op, args, attrs, out):
+    """One interned expression node: kind 's' (scalar field) or 'c' (colour), op, argument expressions, constant
+    attributes and the output index of a multi-output op (xf: 0 = x, 1 = y)."""
+    self = record()
+    self.__slots__ = ('kind', 'op', 'args', 'attrs', 'out')
+
+    def __repr__():
+        return f"Ex({self.kind}:{self.op}{self.attrs if self.attrs else ''})"
+
+    def __add__(o):
+        return add(self, o)
+
+    def __radd__(o):
+        return add(o, self)
+
+    def __sub__(o):
+        return sub(self, o)
+
+    def __rsub__(o):
+        return sub(o, self)
+
+    def __mul__(o):
+        return mul(self, o)
+
+    def __rmul__(o):
+        return mul(o, self)
+
+    def __truediv__(o):
+        return div(self, o)
+
+    def __rtruediv__(o):
+        return div(o, self)
+
+    def __neg__():
+        return mul(self, -1.0)
+
+    def __abs__():
+        return fabs(self)
+
+    self.__repr__ = __repr__
+    self.__add__ = __add__
+    self.__radd__ = __radd__
+    self.__sub__ = __sub__
+    self.__rsub__ = __rsub__
+    self.__mul__ = __mul__
+    self.__rmul__ = __rmul__
+    self.__truediv__ = __truediv__
+    self.__rtruediv__ = __rtruediv__
+    self.__neg__ = __neg__
+    self.__abs__ = __abs__
+    self.kind, self.op, self.args, self.attrs, self.out = kind, op, args, attrs, out
+    return self
+
+
+def _mk(kind, op, args=(), attrs=(), out=0):
+    key = (kind, op, tuple(a.n for a in args), attrs, out)
+    e = _TABLE.get(key)
+    if e is None:
+        e = _TABLE[key] = Ex(kind, op, tuple(args), attrs, out)
+        e.n = len(_TABLE)                                         # which expression it is
+    return e
+
+
+def c(v):
+    """Scalar constant."""
+    return _mk("s", "const", (), (round(float(v), 9),))
+
+
+def _w(a):
+    return a if hasattr(a, "op") else c(a)
+
+
+def is_const(e):
+    return e.kind == "s" and e.op == "const"
+
+
+def cval(e):
+    return e.attrs[0]
+
+
+X = _mk("s", "x")
+Y = _mk("s", "y")
+
+
+# ------------------------------------------------------------------ scalar operations
+def _bin(op, a, b, fold, commutative=False):
+    a, b = _w(a), _w(b)
+    if is_const(a) and is_const(b):
+        return c(fold(cval(a), cval(b)))
+    if commutative and is_const(a):
+        a, b = b, a
+    return _mk("s", op, (a, b))
+
+
+def add(a, b):
+    a, b = _w(a), _w(b)
+    if is_const(b) and cval(b) == 0.0:
+        return a
+    if is_const(a) and cval(a) == 0.0:
+        return b
+    return _bin("add", a, b, lambda p, q: p + q, True)
+
+
+def sub(a, b):
+    a, b = _w(a), _w(b)
+    if is_const(b) and cval(b) == 0.0:
+        return a
+    return _bin("sub", a, b, lambda p, q: p - q)
+
+
+def mul(a, b):
+    a, b = _w(a), _w(b)
+    for p, q in ((a, b), (b, a)):
+        if is_const(p) and cval(p) == 1.0:
+            return q
+        if is_const(p) and cval(p) == 0.0:
+            return c(0.0)
+    return _bin("mul", a, b, lambda p, q: p * q, True)
+
+
+def div(a, b):
+    a, b = _w(a), _w(b)
+    if is_const(b) and cval(b) == 1.0:
+        return a
+    return _bin("div", a, b, lambda p, q: p / q if q else 0.0)
+
+
+def fmin(*xs):
+    out = _w(xs[0])
+    for x in xs[1:]:
+        out = _bin("min", out, x, min, True)
+    return out
+
+
+def fmax(*xs):
+    out = _w(xs[0])
+    for x in xs[1:]:
+        out = _bin("max", out, x, max, True)
+    return out
+
+
+def _un(op, a, fold):
+    a = _w(a)
+    if is_const(a):
+        return c(fold(cval(a)))
+    return _mk("s", op, (a,))
+
+
+def fabs(a):
+    return _un("abs", a, abs)
+
+
+def sin(a):
+    return _un("sin", a, math.sin)
+
+
+def fract(a):
+    return _un("fract", a, lambda v: v - math.floor(v))
+
+
+def floor(a):
+    return _un("floor", a, math.floor)
+
+
+def pingpong(a, scale):
+    """Triangle wave in [0, scale] with period 2 * scale."""
+    a = _w(a)
+    return _mk("s", "pingpong", (a,), (round(float(scale), 9),))
+
+
+def remap(a, f0, f1, t0=0.0, t1=1.0, smooth=False):
+    """Map Range with clamping: `f0 -> t0`, `f1 -> t1` (f0 > f1 allowed); smoothstep when `smooth`."""
+    return _mk("s", "remap", (_w(a),), tuple(round(float(v), 9) for v in (f0, f1, t0, t1)) + (bool(smooth),))
+
+
+def xf(ex, ey, loc=(0.0, 0.0), rot=0.0, scale=(1.0, 1.0)):
+    """The point (ex, ey) in the frame placed at `loc`, turned by `rot` (rad, anticlockwise) and scaled by `scale`
+    (texture-mapping convention): ((R^T (p - loc)) / scale). Returns (x, y)."""
+    if not isinstance(scale, (tuple, list)):
+        scale = (scale, scale)
+    at = (round(float(loc[0]), 9), round(float(loc[1]), 9), round(float(rot), 9), round(float(scale[0]), 9),
+          round(float(scale[1]), 9))
+    ex, ey = _w(ex), _w(ey)
+    return _mk("s", "xf", (ex, ey), at, 0), _mk("s", "xf", (ex, ey), at, 1)
+
+
+def len2(ex, ey):
+    """sqrt(ex^2 + ey^2)."""
+    return _mk("s", "len2", (_w(ex), _w(ey)))
+
+
+def dot2(ex, ey, nx, ny):
+    """ex * nx + ey * ny with constant (nx, ny)."""
+    return _mk("s", "dot2", (_w(ex), _w(ey)), (round(float(nx), 9), round(float(ny), 9)))
+
+
+# ------------------------------------------------------------------ colour expressions
+def bedroom_decor_field_col(k=1.0, hue=0.0, chroma=1.0, **w):
+    """Colour recipe: a blend of palette slots (and the roles `paper`, `ink`), as `Colors.blend`."""
+    return _mk("c", "const", (), (tuple(sorted((s, float(v)) for s, v in w.items())), float(k), float(hue),
+                                  float(chroma)))
+
+
+def _wc(a):
+    return a if hasattr(a, "op") else bedroom_decor_field_col(**{a: 1.0})
+
+
+def cmix(a, b, t):
+    """a * (1 - t) + b * t."""
+    t = _w(t)
+    if is_const(t) and cval(t) <= 0.0:
+        return _wc(a)
+    if is_const(t) and cval(t) >= 1.0:
+        return _wc(b)
+    return _mk("c", "mix", (_wc(a), _wc(b), t))
+
+
+def over(canvas, fill, mask):
+    """Paint `fill` (colour or recipe) through coverage `mask` over `canvas`."""
+    return cmix(canvas, fill, mask)
+
+
+# ------------------------------------------------------------------ palette roles
+NEUTRAL_LIGHT = ("text", "base", "surface", "overlay")
+NEUTRAL_DARK = ("base", "surface", "overlay", "text")
+
+
+def _lum(hexstr):
+    h = hexstr.lstrip("#")
+    lin = [(v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4)
+           for v in (int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4))]
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+
+def Palette(slots=None, colors=None):
+    """Resolves colour recipes to linear RGB. `slots` is {slot: '#hex'} (the project palette; slots it lacks come
+    from the Rose Pine Dawn defaults of the cafe kit), or pass `colors=` an existing `Colors` (a Kit's, so that the
+    card lists the slots used). `paper` is the brightest and `ink` the darkest of the neutral slots, whatever the
+    palette."""
+    self = record()
+
+    def my_rgb(attrs):
+        """attrs of a `col` expression -> (r, g, b) linear."""
+        weights, k, hue, chroma = attrs
+        w = {}
+        for s, v in weights:
+            s = self.roles.get(s, s)
+            w[s] = w.get(s, 0.0) + v
+        return tuple(self.colors.blend(k=k, hue=hue, chroma=chroma, **w)[:3])
+
+    def blend(k=1.0, hue=0.0, chroma=1.0, **w):
+        """Like `Colors.blend` (linear RGBA), with the roles `paper` and `ink` as weights."""
+        rgb = self.rgb((tuple(sorted(w.items())), float(k), float(hue), float(chroma)))
+        return (*rgb, 1.0)
+
+    def resolved():
+        return self.colors.resolved()
+
+    self.rgb = my_rgb
+    self.blend = blend
+    self.resolved = resolved
+    self.colors = colors or kit.Colors(slots)
+    p = self.colors.p
+    self.roles = {"paper": max(NEUTRAL_LIGHT, key=lambda s: _lum(p[s])),
+                  "ink": min(NEUTRAL_DARK, key=lambda s: _lum(p[s]))}
+    return self
+
+
+SOFT = 0.0008                       # width of an anti-aliased edge (printed heights)
+P0 = (X, Y)
+
+
+def cov(d, soft=SOFT):
+    """Coverage of the signed distance d (negative inside) with a soft edge `soft` wide."""
+    return remap(d, soft * 0.5, -soft * 0.5, 0.0, 1.0)
+
+
+def at(p, x=0.0, y=0.0, deg=0.0, scale=1.0):
+    """The point p in the frame placed at (x, y), turned `deg` degrees anticlockwise and scaled."""
+    return xf(p[0], p[1], (x, y), math.radians(deg), scale)
+
+
+# ------------------------------------------------------------------ signed distances
+def box_d(hw, hh, p=P0, rad=0.0):
+    """Signed distance to a box of half sizes (hw, hh) about the origin of p, corners rounded by `rad`."""
+    qx, qy = sub(fabs(p[0]), hw - rad), sub(fabs(p[1]), hh - rad)
+    if rad <= 0.0:
+        return fmax(qx, qy)
+    return sub(add(len2(fmax(qx, 0.0), fmax(qy, 0.0)), fmin(fmax(qx, qy), 0.0)), rad)
+
+
+def poly_d(pts, p=P0):
+    """Signed distance (max over edge half-planes: exact inside, a lower bound outside) of a convex polygon given
+    counter-clockwise."""
+    ds = []
+    n = len(pts)
+    for i in range(n):
+        (x0, y0), (x1, y1) = pts[i], pts[(i + 1) % n]
+        ex, ey = x1 - x0, y1 - y0
+        ln = math.hypot(ex, ey)
+        nx, ny = ey / ln, -ex / ln
+        ds.append(sub(dot2(p[0], p[1], nx, ny), nx * x0 + ny * y0))
+    return fmax(*ds)
+
+
+def D_box(hw, hh, rad=0.0):
+    return lambda p: box_d(hw, hh, p, rad)
+
+
+def D_poly(pts):
+    return lambda p: poly_d(pts, p)
+
+
+def D_tri(side, deg=0.0):
+    """Equilateral triangle of the given side, centred on its centroid, apex up, turned deg degrees."""
+    ci = side / (2.0 * math.sqrt(3.0))                       # inradius
+    r = 2.0 * ci                                               # circumradius
+    angs = [math.radians(90.0 + deg + 120.0 * k) for k in range(3)]
+    pts = [(r * math.cos(t), r * math.sin(t)) for t in angs]
+    return D_poly(pts)
+
+
+# ------------------------------------------------------------------ shapes
+def disc(r, p=P0):
+    return cov(sub(len2(*p), r))
+
+
+def band(f, lo, hi):
+    """lo < f < hi for any scalar expression f."""
+    return cov(fmax(sub(lo, f), sub(f, hi)))
+
+
+def tri_wave(f, period):
+    """Triangle wave of f in [0, 1] (0 at f = 0, period `period`)."""
+    return mul(pingpong(f, period * 0.5), 2.0 / period)
+
+
+def zigzag(p, period, amp, w):
+    """A zigzag stroke along x about the origin of p: peak-to-peak `2 amp`, w thick."""
+    y = sub(p[1], mul(sub(tri_wave(p[0], period), 0.5), 2.0 * amp))
+    return cov(sub(fabs(y), w * 0.5))
+
+
+def dots(p, period, r, deg=0.0, stagger=False):
+    """Lattice of discs of radius r (square, or hexagonal when stagger) turned `deg` degrees."""
+    q = at(p, 0.0, 0.0, deg)
+    if stagger:
+        row = floor(add(mul(q[1], 1.0 / period), 0.5))
+        shift = mul(sub(row, mul(floor(mul(row, 0.5)), 2.0)), 0.5)          # 0, .5, 0, .5 ...
+        lx = sub(fract(add(add(mul(q[0], 1.0 / period), 0.5), shift)), 0.5)
+    else:
+        lx = sub(fract(add(mul(q[0], 1.0 / period), 0.5)), 0.5)
+    ly = sub(fract(add(mul(q[1], 1.0 / period), 0.5)), 0.5)
+    return disc(r, (mul(lx, period), mul(ly, period)))
+
+
+def sprinkle(p, cell, r, keep=0.5, seed=0, shape="disc", jitter=0.30, grow=0.45):
+    """Scattered shapes, one candidate per `cell` of a square lattice: deterministic pseudo-random offset, size
+    (r * (1 - grow .. 1)) and presence (`keep` = the fraction of cells that have one) from sines of the cell index.
+    shape: disc | plus | diamond | ring. The shape stays inside its cell while r <= (0.5 - jitter) * cell."""
+    gx, gy = mul(p[0], 1.0 / cell), mul(p[1], 1.0 / cell)
+    ix, iy = floor(gx), floor(gy)
+
+    def rnd(a, b, ph):                                                     # smooth hash of the cell index, -1 .. 1
+        return sin(add(add(mul(ix, a), mul(iy, b)), ph + seed * 1.7))
+
+    jx, jy = mul(rnd(2.399963, 5.531327, 0.3), jitter), mul(rnd(4.168453, 1.870923, 1.1), jitter)
+    lx = mul(sub(sub(sub(gx, ix), 0.5), jx), cell)
+    ly = mul(sub(sub(sub(gy, iy), 0.5), jy), cell)
+    size = mul(add(rnd(3.713101, 6.047739, 2.3), 1.0), 0.5 * grow)          # 0 .. grow
+    size = mul(sub(1.0, size), r)
+    thr = math.cos(math.pi * keep)                                          # sin > thr for a fraction `keep`
+    present = remap(rnd(5.281643, 3.162774, 0.7), thr, thr + 0.12, 0.0, 1.0)
+    q = (lx, ly)
+    if shape == "disc":
+        m = cov(sub(len2(*q), size))
+    elif shape == "ring":
+        m = cov(sub(fabs(sub(len2(*q), mul(size, 0.8))), mul(size, 0.2)))
+    elif shape == "diamond":
+        m = cov(sub(add(fabs(lx), fabs(ly)), size))
+    elif shape == "plus":
+        arm = mul(size, 0.28)
+        m = fmax(cov(fmax(sub(fabs(lx), size), sub(fabs(ly), arm))), cov(fmax(sub(fabs(lx), arm), sub(fabs(ly), size))))
+    else:
+        raise ValueError(shape)
+    return mul(m, present)
+
+
+_PERM = {}
+
+
+def col(k=1.0, hue=0.0, chroma=1.0, fixed=False, **w):
+    """`bedroom_decor_field.col` with the slots of the current colourway (`fixed`: the slots as written)."""
+    out = {}
+    for s, v in w.items():
+        s = s if fixed else _PERM.get(s, s)
+        out[s] = out.get(s, 0.0) + v
+    return bedroom_decor_field_col(k=k, hue=hue, chroma=chroma, **out)
+
+
+def stick(img, d, x, y, deg, fill, outline=None, ow=0.0035, shadow=None, off=(0.008, -0.008)):
+    """A sticker: the signed-distance shape `d` placed at (x, y) turned `deg`, with an optional drop shadow and
+    outline, filled with the colour expression `fill` (build patterned fills on the same frame, `at(P0, x, y, deg)`)."""
+    p = at(P0, x, y, deg)
+    if shadow is not None:
+        img = over(img, shadow, cov(d(at(P0, x + off[0], y + off[1], deg))))
+    if outline is not None:
+        img = over(img, outline, cov(sub(d(p), ow)))
+    return over(img, fill, cov(d(p)))
+
+
+# ================================================================= surface patterns of the furniture (object metres)
+def drawer_panel(hw, hh):
+    """Memphis drawer front for a panel 2 hw x 2 hh m about the origin of the object's (x, z): a pink field, an iris
+    triangle, a gold zigzag band, foam dots and a few chips. Colour expression over (X, Y) = the panel's (x, z)."""
+    INK = col(ink=.85, pine=.15)
+    img = col(love=.74, rose=.26)
+    img = over(img, col(paper=1.0), mul(sprinkle(P0, 0.034, 0.0034, keep=0.5, seed=5, jitter=0.28, grow=0.6), 0.9))
+    img = over(img, col(gold=.92, rose=.08), mul(zigzag(at(P0, 0.01 * hw, -0.003), 0.052, 0.0125, 0.0105),
+                                               band(X, -0.30 * hw, 0.50 * hw)))
+    img = over(img, INK, mul(zigzag(at(P0, 0.01 * hw, 0.025), 0.052, 0.0125, 0.0042), band(X, -0.30 * hw, 0.50 * hw)))
+    img = stick(img, D_tri(0.082, 0.0), -0.64 * hw, -0.002, 0.0, col(iris=1.0), outline=INK, ow=0.0025,
+                shadow=INK, off=(0.0035, -0.0035))
+    m = cov(D_box(0.17 * hw, 0.74 * hh, 0.007)(at(P0, 0.72 * hw, 0.0)))
+    img = over(img, col(foam=.85, paper=.15), m)
+    img = over(img, INK, mul(dots(at(P0, 0.72 * hw, 0.0), 0.0165, 0.0046, 0.0, True), m))
+    return img
+
+
+def bedroom_decor_prints_laminate():
+    """Pale terrazzo laminate for a table top (object metres x, y): chips of four sizes and colours."""
+    img = col(paper=.80, rose=.13, iris=.07)
+    for cell, r, cc, seed, shape in ((0.021, 0.0040, col(pine=.9, ink=.1), 1, "disc"), (0.033, 0.0050, col(love=1.0), 2, "disc"),
+                                     (0.028, 0.0034, col(gold=1.0), 3, "diamond"), (0.043, 0.0060, col(iris=1.0), 4, "disc"),
+                                     (0.019, 0.0030, col(ink=1.0), 6, "disc")):
+        img = over(img, cc, sprinkle(P0, cell, r, keep=0.42, seed=seed, shape=shape, jitter=0.28, grow=0.8))
+    return img
+
+
+def _lacquer(K, base, colour, rough=0.32, coat=0.35):
+    return K.simple_mat(base, colour, rough=rough, coat=coat, spec=0.5)
+
+
+# ================================================================= nightstand
+def build_nightstand(name, root, slots=None):
+    K = kit.Kit(name, root, slots)
+    pal = Palette(colors=K.colors)
+    z0, z1 = NS_BODY_Z
+    zc = (z0 + z1) / 2
+
+    # ---- top slab: terrazzo laminate on top, a teal bullnose edge; plan corners 45 mm, both rims rolled over
+    laminate = kit.materials.bedroom_decor_nodes.pattern_material(K, "laminate", pal, bedroom_decor_prints_laminate(), "xy", rough=0.34, coat=0.25, spec=0.5, bump=0.03)
+    edge = _lacquer(K, "edge", K.blend(pine=.9, foam=.1))
+    top_t = NS_TOP_T
+    slab = soft_slab(geo.rrect(NS_W, NS_D, 0.045, 6), top_t, 0.011, 0.006)
+    set_roles(slab, lambda c, n: ((n[:, 2] > 0.3) & (c[:, 2] > top_t - 0.0125)).astype(int) ^ 1)
+    kit.mesh_object(K.oname("top"), slab, root, lambda r: (laminate, edge)[r], loc=(0.0, 0.0, NS_H - top_t))
+
+    # ---- the drawer unit: a pale moulded carcass (plan corners 50 mm, top and bottom rims rolled over 26 / 22 mm), a dark
+    # reveal, the Memphis drawer front (a crowned pad with a rolled rim), a tubular pull
+    body_m = _lacquer(K, "body", pal.blend(paper=.78, subtle=.14, rose=.08), rough=0.42, coat=0.15)
+    kit.mesh_object(K.oname("body"), soft_slab(geo.rrect(NS_BODY_W, NS_BODY_D, 0.05, 6), z1 - z0, 0.026, 0.022, 5),
+                root, lambda r: body_m, loc=(0.0, 0.0, z0))
+    fw, fh = 0.340, 0.098
+    face_y = -NS_BODY_D / 2
+    face = geo.rot_matrix(rx=90.0)                                       # a pad built face-up (+z) turned to face -y
+    reveal_m = K.simple_mat("reveal", K.blend(base=.85, overlay=.15), rough=0.6)
+    reveal = soft_slab(geo.rrect(fw + 0.008, fh + 0.008, 0.034, 6), 0.002, 0.0007, 0.0007, 2).apply(face)
+    kit.mesh_object(K.oname("reveal"), reveal, root, lambda r: reveal_m, loc=(0.0, face_y + 0.0005, zc))
+    drawer_m = kit.materials.bedroom_decor_nodes.pattern_material(K, "drawer", pal, drawer_panel(fw / 2, fh / 2), "xz", rough=0.30, coat=0.35, spec=0.5)
+    plain_m = _lacquer(K, "drawer_edge", K.blend(love=.75, rose=.25))
+    pad_t, crown = 0.012, 0.004
+    pad = soft_slab(geo.rrect(fw, fh, 0.03, 6), pad_t, 0.005, 0.003, 4, dome=crown, cap_rings=3)
+    set_roles(pad, lambda c, n: ((n[:, 2] > 0.3) & (c[:, 2] > pad_t - 0.0055)).astype(int) ^ 1)
+    kit.mesh_object(K.oname("drawer"), pad.apply(face), root, lambda r: (drawer_m, plain_m)[r],
+                loc=(0.0, face_y + 0.0075, zc))                         # crown apex at face_y - 8.5 mm: the old front plane
+    pull_m = K.simple_mat("pull", K.blend(gold=.85, rose=.15), rough=0.28, metal=0.7, spec=0.6)
+    bm = geo.Poly()
+    py = face_y - 0.0085
+    geo.bm_tube(bm, [geo.vec((-0.062, py - 0.0078, zc)), geo.vec((0.0, py - 0.0078, zc)), geo.vec((0.062, py - 0.0078, zc))], 0.0045,
+            sides=14, cap="round")
+    for sx in (-1, 1):
+        geo.bm_tube(bm, [geo.vec((sx * 0.052, py, zc)), geo.vec((sx * 0.052, py - 0.0078, zc))], 0.0034, sides=10, cap="none")
+    K.to_obj("pull", bm, [pull_m])
+
+    # ---- tubular legs, a lower shelf (plan corners r = 15 mm), metal feet
+    leg_m = _lacquer(K, "leg", K.blend(pine=.9, foam=.1), rough=0.30, coat=0.4)
+    foot_m = K.simple_mat("foot", K.blend(subtle=.6, text=.4), rough=0.3, metal=0.9, spec=0.6)
+    bm, fm = geo.Poly(), geo.Poly()
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            top, bot = (geo.vec(p) for p in leg_points(sx, sy))
+            mid = (top + bot) * 0.5
+            geo.bm_tube(bm, [top, mid, bot], lambda t: 0.0115 - 0.0020 * t, sides=16, cap=("none", "flat"))
+            geo.bm_lathe(fm, [(0.0, 0.0), (0.0090, 0.0), (0.0108, 0.0016), (0.0114, 0.0040), (0.0114, 0.0100), (0.0098, 0.0125),
+                          (0.0, 0.0125)], segs=20, center=(bot.x, bot.y, 0.0))
+    K.to_obj("legs", bm, [leg_m])
+    K.to_obj("feet", fm, [foot_m])
+    shelf_m = _lacquer(K, "shelf", K.blend(iris=.85, text=.15))
+    sx_, sy_ = leg_at(1, 1, NS_SHELF_Z)
+    shelf_t = NS_SHELF_T                                            # a board with both rims rolled, plan corners 40 mm
+    kit.mesh_object(K.oname("shelf"), soft_slab(geo.rrect(2 * sx_, 2 * sy_, 0.04, 6), shelf_t, 0.006, 0.004), root,
+                lambda r: shelf_m, loc=(0.0, 0.0, NS_SHELF_Z - shelf_t / 2))
+
+    # ---- hidden collision boxes: the top slab and the drawer unit
+    bm = geo.Poly()
+    geo.bm_box(bm, (NS_W, NS_D, NS_TOP_T), (0.0, 0.0, NS_H - NS_TOP_T / 2))
+    col_top = K.collider(K.to_obj("col_top", bm, []))
+    bm = geo.Poly()
+    geo.bm_box(bm, (NS_BODY_W, NS_BODY_D + 0.02, z1 - z0), (0.0, -0.01, zc))
+    col_body = K.collider(K.to_obj("col_body", bm, []))
+
+    top_z = NS_H
+    shelf_top = NS_SHELF_Z + NS_SHELF_T / 2
+    use = {"rest": [{"name": "top", "type": "plane", "center": [0.0, 0.0, top_z], "normal": [0, 0, 1],
+                     "size": [NS_W, NS_D]},
+                    {"name": "shelf", "type": "plane", "center": [0.0, 0.0, round(shelf_top, 4)], "normal": [0, 0, 1],
+                     "size": [round(2 * sx_ - 0.04, 3), round(2 * sy_ - 0.04, 3)]}],
+           "look": [{"name": "top", "point": [0.0, 0.0, top_z]}]}
+    colliders = [{"type": "box", "object": col_top.name, "rnd": 0.004, "tag": name},
+                 {"type": "box", "object": col_body.name, "rnd": 0.004, "tag": name}]
+    return K.card(use=use, colliders=colliders, origin="floor_center", front="-Y")
+
+
+name = kit.name
+root = kit.root
+kit.card(build_nightstand(name, root, slots))

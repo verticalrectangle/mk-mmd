@@ -1,0 +1,218 @@
+"""Table-top props of the rainy cafe: an iPod classic, a ceramic bud vase with a silver-dollar eucalyptus sprig, and a
+pair of white wired earbuds whose cord runs from the table's near edge into the iPod's headphone socket.
+
+    cafe_ipod      the iPod lying screen up. Origin = centre of the bottom face (the contact point on the table top),
+                   +X right, +Y the top edge (headphone socket side), +Z out of the screen. ONE mesh with 5 materials
+                   (acrylic, chrome, screen, click wheel, recessed slots) and the vertex colour layer `ipcol` that the
+                   screen and wheel materials read (the now-playing screen and the wheel marks are painted decals).
+    cafe_vase      the ceramic bud vase. Origin = centre of the foot on the table top, +Z up. Its child `sprig` is the
+                   eucalyptus (one mesh, 2 materials, vertex colour layer `ipleaf`), origin = centre of the vase mouth.
+    cafe_earbuds   the earbuds, built in the WORLD-ALIGNED cafe frame: place the root at the origin with yaw 0.
+
+Colours are blends of the palette slots (Kit.blend), fitted on Rose Pine Dawn; meshes, UV layers, vertex colours and the
+procedural materials reproduce the reference props."""
+import math
+
+import numpy as np
+
+# =============================================================================================================== vase
+VASE_H = 0.085                                   # height of the vase (foot to lip)
+VASE_MOUTH = (0.0012, 0.0006, VASE_H)            # centre of the mouth in vase coordinates (handmade lean)
+SPRIG_SEED = 11
+
+
+def _vase_colors(K):
+    b = K.blend
+    return record(
+        # glaze: mid / light body tones, pooled bead, dark and pale speckles, thin glaze over the rim; raw clay foot
+        g_mid=b(iris=0.9, hl_high=0.1, k=1.25), g_light=b(iris=0.8, hl_high=0.2, k=1.4),
+        g_pool=b(iris=1.0, chroma=0.9, k=1.25), g_dark=b(iris=0.6, subtle=0.4, k=0.85),
+        g_pale=b(base=0.5, iris=0.5, hue=-20, chroma=1.25, k=1.3), g_rim=b(surface=0.6, iris=0.4),
+        clay0=b(hl_med=0.7, gold=0.3), clay1=b(overlay=0.75, gold=0.25),
+        # eucalyptus stem (dusty rose-brown) and leaves (sage, silvery bloom, paler rim and veins, greener underside)
+        stem0=b(rose=1.0, hue=10, chroma=0.6, k=0.9), stem1=b(rose=1.0, hue=10, chroma=0.5),
+        stem2=b(rose=1.0, hue=10, chroma=0.7, k=0.7),
+        sage0=b(foam=0.7, overlay=0.3, hue=-30, chroma=1.5, k=0.9),
+        sage1=b(foam=0.6, overlay=0.4, hue=-30, chroma=1.5, k=1.05),
+        bloom=b(foam=0.6, overlay=0.4, hue=-30, chroma=0.9, k=1.35),
+        rim=b(foam=0.6, overlay=0.4, hue=-30, chroma=1.25, k=1.25),
+        vein=b(foam=0.6, surface=0.4, hue=-30, chroma=0.8, k=1.35),
+        under=b(foam=0.9, gold=0.1, hue=-30, chroma=1.1, k=1.35),
+        sheen=b(surface=0.8, foam=0.2))
+
+
+def _vase_profile():
+    """(r, z) profile: outside bottom->top, over the rolled lip, down the inside; hard crease at the foot edge."""
+    pts = [(0.0198, 0.0004), (0.0208, 0.0042), (0.0226, 0.0092), (0.0272, 0.0145), (0.0306, 0.0205),
+           (0.0320, 0.0258), (0.0308, 0.0322), (0.0266, 0.0385), (0.0200, 0.0443), (0.0140, 0.0498),
+           (0.0106, 0.0550), (0.0095, 0.0610), (0.0094, 0.0665), (0.0102, 0.0725), (0.0118, 0.0785),
+           (0.0128, 0.0818)]
+    outer = [(v.x, v.y) for v in geo.catmull([(r, z, 0.0) for r, z in pts], 5)]
+    lip_c = (0.0109, VASE_H - 0.0021)
+    lip = [(lip_c[0] + 0.0021 * math.cos(math.radians(a)), lip_c[1] + 0.0021 * math.sin(math.radians(a)))
+           for a in range(0, 181, 20)]
+    ins = [(0.0088, 0.0818), (0.0084, 0.0790), (0.0075, 0.0730), (0.0066, 0.0670), (0.0064, 0.0610), (0.0072, 0.0555),
+           (0.0105, 0.0500), (0.0160, 0.0442), (0.0222, 0.0385), (0.0268, 0.0322), (0.0288, 0.0258), (0.0276, 0.0195),
+           (0.0240, 0.0145), (0.0190, 0.0112), (0.0110, 0.0094)]
+    inner = [(v.x, v.y) for v in geo.catmull([(r, z, 0.0) for r, z in ins], 5)]
+    return [(0.0, 0.0), (0.0192, 0.0), (0.0192, 0.0)] + outer + lip[1:] + inner[1:] + [(0.0, 0.0090)]
+
+
+def _vase_mesh():
+    bm = geo.Poly()
+    geo.bm_lathe(bm, _vase_profile(), segs=72, mat=0)
+    # hand-thrown irregularity: slightly oval, wobbling, leaning neck
+    V = bm.V
+    x, y, z = V.T
+    th = np.arctan2(y, x)
+    k = (1.0 + 0.0060 * np.sin(th + 0.6 + 14.0 * z) + 0.0040 * np.sin(2 * th + 1.9 - 9.0 * z)
+         + 0.0025 * np.sin(3 * th + 0.2 + 25.0 * z))
+    t = z / VASE_H
+    moved = np.stack([x * k + VASE_MOUTH[0] * t * t, y * k + VASE_MOUTH[1] * t * t, z], 1)
+    bm.V = np.where((np.hypot(x, y) < 1e-6)[:, None], V, moved)
+    return bm
+
+
+# ------------------------------------------------------------------------------------------------ eucalyptus sprig
+def _frames(pts):
+    """Tangents + parallel-transported normals/binormals along a dense polyline."""
+    n = len(pts)
+    T = [(pts[min(i + 1, n - 1)] - pts[max(i - 1, 0)]).normalized() for i in range(n)]
+    N0 = geo.vec((1, 0, 0))
+    N0 = (N0 - T[0] * N0.dot(T[0])).normalized()
+    Ns = [N0]
+    for i in range(1, n):
+        p = Ns[-1] - T[i] * Ns[-1].dot(T[i])
+        Ns.append(p.normalized())
+    return T, Ns, [T[i].cross(Ns[i]) for i in range(n)]
+
+
+def _leaf(bm, P, a, w, nrm, r, rnd, tint, mat=1, segs=32):
+    """One round, cupped, slightly wavy coin leaf.  Base edge touches P; long axis a, width axis w, upper-face
+    normal nrm. Its corners' colours (`ipleaf`)."""
+    rings = (0.0, 0.26, 0.52, 0.76, 0.92, 1.0)
+    p1, p2, p3 = rnd.uniform(0, 6.283), rnd.uniform(0, 6.283), rnd.uniform(0, 6.283)
+    bowl, fold, curl = 0.20 + rnd.uniform(-0.05, 0.06), 0.05 + rnd.uniform(-0.02, 0.03), 0.14 + rnd.uniform(-0.05, 0.09)
+    info = {}                                           # a vertex's uv
+
+    def mk(rho, th):
+        g = 1.0 + 0.035 * math.sin(3 * th + p1) + 0.022 * math.sin(5 * th + p2) + 0.012 * math.sin(2 * th + p3)
+        lx, ly = rho * g * math.cos(th), rho * g * math.sin(th)
+        h = (bowl * (lx * lx + ly * ly) + fold * abs(ly) - curl * max(lx, 0.0) ** 2
+             + 0.012 * rho ** 3 * math.sin(7 * th + p1))
+        v = bm.vert(P + a * (r * (0.93 + lx)) + w * (r * ly) + nrm * (r * h))
+        info[v] = (0.5 + 0.5 * rho * math.sin(th), 0.5 + 0.5 * rho * math.cos(th))
+        return v
+    centre = mk(0.0, 0.0)
+    grid = [[centre]] + [[mk(rho, 2 * math.pi * j / segs) for j in range(segs)] for rho in rings[1:]]
+
+    def face(ids):                                      # wound to look along nrm
+        bm.face(ids, mat, True, [info[i] for i in ids], nrm)
+        return len(ids)
+
+    corners = 0
+    for j in range(segs):
+        j1 = (j + 1) % segs
+        corners += face((centre, grid[1][j], grid[1][j1]))
+        for k in range(1, len(rings) - 1):
+            corners += face((grid[k][j], grid[k][j1], grid[k + 1][j1], grid[k + 1][j]))
+    return [(tint, rnd.random(), rnd.random(), 1.0)] * corners
+
+
+_STEMS = (
+    # control points (sprig-local, origin = mouth centre), nodes, first node above mouth, leaf radius at base, phase
+    dict(ctrl=[(0.001, 0.001, -0.045), (0.002, 0.0015, 0.0), (0.001, -0.001, 0.04), (-0.007, -0.006, 0.10),
+               (-0.020, -0.011, 0.165), (-0.034, -0.013, 0.222), (-0.044, -0.011, 0.262)],
+         nodes=9, h0=0.050, rbase=0.0172, phase=0.3),
+    dict(ctrl=[(-0.002, 0.002, -0.045), (-0.001, 0.001, 0.0), (0.006, 0.004, 0.035), (0.020, 0.009, 0.090),
+               (0.036, 0.012, 0.145), (0.048, 0.010, 0.190), (0.054, 0.006, 0.222)],
+         nodes=6, h0=0.056, rbase=0.0158, phase=2.1),
+    dict(ctrl=[(0.002, -0.001, -0.045), (0.001, -0.002, 0.0), (0.001, -0.010, 0.030), (-0.003, -0.026, 0.070),
+               (-0.007, -0.040, 0.115), (-0.009, -0.047, 0.155), (-0.009, -0.050, 0.175)],
+         nodes=4, h0=0.060, rbase=0.0145, phase=4.0),
+)
+
+
+def _sprig_mesh(seed=SPRIG_SEED):
+    rnd = random.Random(seed)
+    bm = geo.Poly()
+    colour, leaves = [], 0                              # per corner: a leaf's own three numbers, 1 on the stems
+    for st in _STEMS:
+        pts = geo.catmull(st["ctrl"], 14)
+        T, Ns, _bs = _frames(pts)
+        S = [0.0]
+        for i in range(1, len(pts)):
+            S.append(S[-1] + (pts[i] - pts[i - 1]).length)
+        tot = S[-1]
+        i_m = next(i for i in range(len(pts)) if pts[i].z >= 0.0)
+        s_m = S[i_m]
+
+        def at(s):
+            i = max(1, min(next((k for k in range(len(S)) if S[k] >= s), len(S) - 1), len(S) - 1))
+            u = (s - S[i - 1]) / max(S[i] - S[i - 1], 1e-9)
+            P = pts[i - 1].lerp(pts[i], u)
+            Tt = T[i - 1].lerp(T[i], u).normalized()
+            Nn = Ns[i - 1].lerp(Ns[i], u)
+            Nn = (Nn - Tt * Nn.dot(Tt)).normalized()
+            return P, Tt, Nn, Tt.cross(Nn)
+        geo.bm_tube(bm, pts, lambda t: 0.0019 - 0.0011 * t, sides=7, mat=0, cap=("none", "round"), up=(1, 0, 0))
+        colour += [(1.0, 1.0, 1.0, 1.0)] * (sum(len(f) for f in bm.faces) - len(colour))
+        s_first = s_m + st["h0"]
+        s_last = tot - 0.014
+        m = st["nodes"]
+        phi = st["phase"]
+        for i in range(m):
+            t = i / (m - 1)
+            s = s_first + (s_last - s_first) * t ** 0.92
+            P, Tt, Nn, Bn = at(s)
+            phi += math.pi / 2 + rnd.uniform(-0.25, 0.25)
+            alpha = math.radians(66.0 - 34.0 * t + rnd.uniform(-6, 6))
+            for side in (0, 1):
+                ph = phi + side * math.pi
+                o = Nn * math.cos(ph) + Bn * math.sin(ph)
+                wt = -Nn * math.sin(ph) + Bn * math.cos(ph)
+                r = st["rbase"] * (1.0 - 0.47 * t ** 0.95) * rnd.uniform(0.93, 1.07)
+                a = Tt * math.cos(alpha + rnd.uniform(-0.08, 0.08)) + o * math.sin(alpha)
+                delta = (0.50 * (1.0 - t) ** 1.2 + 0.10) * rnd.uniform(0.7, 1.25) * (r / 0.016)
+                down = geo.vec((0, 0, -1))
+                dp = down - a * down.dot(a)
+                if dp.length > 1e-6:
+                    a = (a * math.cos(delta) + dp.normalized() * math.sin(delta)).normalized()
+                w = (wt - a * wt.dot(a)).normalized()
+                nrm = a.cross(w)
+                ref = geo.vec((0, 0, 0.5)) + Tt * 0.5 - o * 0.6
+                if nrm.dot(ref) < 0:
+                    nrm = -nrm
+                colour += _leaf(bm, P, a, w, nrm, r, rnd, rnd.random())
+                leaves += 1
+    bm.layer("ipleaf", colour, "corner")
+    return bm, leaves
+
+
+# the vase body as stacked vertical cylinders (name, radius, z from, z to): belly, shoulder, upper shoulder, neck
+_VASE_COLLIDERS = (("col_belly", 0.0330, 0.0, 0.0340), ("col_shoulder", 0.0305, 0.0340, 0.0410),
+                   ("col_upper", 0.0255, 0.0410, 0.0470), ("col_neck", 0.0170, 0.0470, VASE_H + 0.0002))
+
+
+name = kit.name
+root = kit.root
+K = kit.Kit(name, root, slots)
+c = _vase_colors(K)
+pot = K.to_obj("pot", _vase_mesh(), [kit.materials.cafe_ipod.glaze_mat(K, c)])
+bm, nleaves = _sprig_mesh()
+tip = bm.V[np.argmax(bm.V[:, 2])]          # highest point of the sprig (sprig frame)
+sprig = K.to_obj("sprig", bm, list(kit.materials.cafe_ipod.euc_materials(K, c)), loc=VASE_MOUTH, parent=pot)
+sprig["leaf_count"] = nleaves
+mx, my, mz = VASE_MOUTH
+cols = []
+for base, R, z0, z1 in _VASE_COLLIDERS:
+    b = geo.cone(24, R, R, z1 - z0)
+    o = K.collider(K.to_obj(base, b, loc=(0.0, 0.0, (z0 + z1) / 2)))
+    cols.append({"type": "cylinder", "object": o.name, "R": R, "half_h": (z1 - z0) / 2, "rnd": 0.002, "tag": name})
+use = {
+    "look": [{"name": "sprig", "point": [round(mx + tip.x, 4), round(my + tip.y, 4), round(mz + tip.z, 4)]},
+             {"name": "mouth", "point": [mx, my, mz]}],
+    "rest": [{"name": "lip", "type": "edge", "a": [mx - 0.0109, my, mz], "b": [mx + 0.0109, my, mz],
+              "normal": [0.0, 0.0, 1.0]}],
+}
+kit.card(K.card(use=use, colliders=cols, origin="table_top", front="-Y"))

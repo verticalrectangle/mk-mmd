@@ -1,5 +1,5 @@
 // needs sample.wgsl
-// camcorder (mkmmd.picturefx.tape; the stamp is laid after by fx_inks.wgsl): a picture as a home video tape plays it,
+// camcorder (picturefx.tape; the stamp is laid after by fx_inks.wgsl): a picture as a home video tape plays it,
 // in float32 as OpenCV and numpy work it out. `split` takes it to YCrCb (cv2.COLOR_RGB2YCrCb, the colour less its
 // half); the luma's softness and the colour's Gaussian are fx_figure.wgsl's blurs, `bleed` the colour's box along the
 // rows (cv2.blur, BORDER_REFLECT_101), `shift` moves it right (cv2.warpAffine of a two-channel picture, which OpenCV 5

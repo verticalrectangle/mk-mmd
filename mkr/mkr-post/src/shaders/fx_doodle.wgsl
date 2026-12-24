@@ -1,4 +1,4 @@
-// doodle (mkmmd.picturefx.draw_strokes; PictureFx._doodle): pen strokes over the picture, their masks drawn by Python
+// doodle (picturefx.draw_strokes; PictureFx._doodle): pen strokes over the picture, their masks drawn by Python
 // with OpenCV's antialiased lines in the box they cover (`masks`: rim, ink as v / 255): the white rim, then the ink.
 
 struct Params {

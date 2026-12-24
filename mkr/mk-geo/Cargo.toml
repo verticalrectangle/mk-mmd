@@ -1,0 +1,12 @@
+[package]
+name = "mk-geo"
+description = "Shell geometry for props and models: sweeps, lofts, lathes, panels, subdivision, bevels, cuts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+glam.workspace = true
+rayon.workspace = true

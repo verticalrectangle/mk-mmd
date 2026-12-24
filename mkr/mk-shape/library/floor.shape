@@ -1,0 +1,158 @@
+"""    [[prop]]
+    name = "tightrope"
+    card = "library:line"
+    at = [-2.0, 0.0, 0.0]
+    slots = { length = 40, ticks = 0.6, bar = 4, ripples = [[3.79, 4.5, -0.04]] }   # [t, x, amp]
+    [[key]]                                   # the line retracts into its +X end and shoots back out
+    target = "tightrope"
+    prop = "extent"
+    keys = [[17.36, 1.0], [17.42, 0.0], [17.83, 0.0], [17.86, 1.0]]
+
+    [[prop]]
+    name = "bh"
+    card = "library:hole"                     # a black sphere: root property `breathe` scales it
+    at = [38.0, 0.0, 0.0]
+    slots = { radius = 1.6 }
+
+    [[prop]]
+    name = "board"
+    card = "library:round_board"              # rings `board_r<i>` turn by omega_i * `phase`; overlays `board_hot_r<i>s<j>`
+    at = [38.0, 0.0, 0.0]
+    slots = { inner = 2.4, width = 0.9, rings = 6, sectors = 16 }
+
+    [[prop]]
+    name = "knight1"
+    card = "library:chess"
+    parent = "board_r3"                       # it rides the ring
+    slots = { piece = "knight", height = 2.2, color = "#F4F6FF", metal = 0.6 }
+
+    [[prop]]
+    name = "sky"
+    card = "library:stars"                    # flat stars facing -Y: [x, z, size, t] in the root's frame
+    at = [0.0, 3.0, 0.0]
+    slots = { points = [[1.0, 2.2, 1.0, 0.0], [1.6, 2.6, 0.8, 0.38]], lines = true }
+
+    [[prop]]
+    name = "ground"
+    card = "library:floor"                    # to the horizon: mirror | chess | grid | asphalt
+    slots = { kind = "chess", cell = 2.0, color = "text", fade = [40, 220] }   # fade_to = "clear": the world beyond
+
+    [[prop]]
+    name = "warp"
+    card = "library:starfield"                # streaks along -X past the root, two tiles leapfrogging
+    slots = { speed = 14, streak = 1.2, surge = [[11.0, 0.0], [12.2, 90.0]] }
+
+    [[prop]]
+    name = "accretion"
+    card = "library:disc"                     # a glowing ring round the hole, its streaks orbiting (Kepler)
+    at = [38.0, 0.0, 0.0]
+    rot = [12.0, 0.0, 0.0]
+    slots = { inner = 2.0, outer = 7.5, color = "iris", spin = 0.3 }
+
+Objects: line `<name>_seg<k>` (k from the anchor) and `<name>_tick<j>` (tagged `mk_line`), hole `<name>_shadow` (tagged
+`mk_hole` = its radius), board `<name>_r<i>` and `<name>_hot_r<i>s<j>` (hidden: a [[key]] on `hide_render` shows an
+attacked square), chess `<name>_piece`, stars `<name>_star<i>` and `<name>_line<i>` (from star i to i + 1), floor
+`<name>_floor`, starfield `<name>_tile0` / `<name>_tile1`, disc `<name>_disc`.
+Materials `<name>_line`, `<name>_shadow`, `<name>_light` / `<name>_dark` / `<name>_hot`, `<name>_piece`, `<name>_star`,
+`<name>_floor`, `<name>_disc`: a vector look's `[vector] materials` rules give them tones by these names."""
+import math
+
+import numpy as np
+
+FLOOR_KINDS = ("mirror", "chess", "grid", "asphalt")
+FLOOR = {"kind": "mirror", "size": 400.0, "cell": 2.0, "line": 0.04, "color": None, "dark": None, "glow": 3.0,
+         "rough": None, "metal": 0.0, "fade": [40.0, 220.0], "fade_to": "dark", "wet": 0.0, "puddles": 0.0,
+         "puddle_size": 1.5, "cracks": 0.3, "seed": 1}
+FLOOR_ROUGH = {"mirror": 0.03, "chess": 0.12, "grid": 0.08, "asphalt": 0.8}   # its roughness unless `rough` says
+FLOOR_COLOURS = {"asphalt": ("#a3a19c", "#4a4946")}   # (color, dark) unless given; the other kinds ("text", black)
+FADES_TO = ("dark", "clear")
+# The levels of Blender's 2D Noise Texture (detail 3, roughness 0.55) that shares 0, 0.05, .., 1 of a floor lie above
+# (where the asphalt's puddles and cracks are): measured in Blender 4.2 (Cycles, 2048 x 2048 point samples over 400 x 400
+# features; mean 0.5, sd 0.094)
+NOISE_LEVELS = (0.87347, 0.65631, 0.62361, 0.60022, 0.58115, 0.56464, 0.54979, 0.53625, 0.52356, 0.5115, 0.49998,
+                0.48846, 0.47641, 0.46374, 0.45022, 0.43538, 0.41881, 0.39975, 0.37637, 0.3437, 0.12178)
+
+
+def options(defaults, slots, what):
+    """The prop's options: `defaults` with the `slots` given laid over them. A slot that is no option and no palette
+    colour override (`#hex` under a palette slot's name) is a SpaceError listing the options."""
+    out = {k: (dict(v) if isinstance(v, dict) else list(v) if isinstance(v, list) else v) for k, v in defaults.items()}
+    colours = set(kit.PALETTES["rose-pine"])
+    for k, v in (slots or {}).items():
+        if k in out:
+            out[k] = v
+        elif not (k in colours and isinstance(v, str)):
+            raise ValueError(f"{what}: unknown option {k!r} (options: {', '.join(sorted(defaults))})")
+    return out
+
+
+def _positive(o, keys, what):
+    for k in keys:
+        if not isinstance(o[k], (int, float)) or o[k] <= 0:
+            raise ValueError(f"{what}: {k} must be a positive number, not {o[k]!r}")
+
+
+# ================================================================================================================ floor
+def floor_options(slots):
+    o = options(FLOOR, slots, "floor")
+    if o["kind"] not in FLOOR_KINDS:
+        raise ValueError(f"floor: kind is one of {', '.join(FLOOR_KINDS)}, not {o['kind']!r}")
+    _positive(o, ("size", "cell", "line", "puddle_size"), "floor")
+    if o["rough"] is None:
+        o["rough"] = FLOOR_ROUGH[o["kind"]]
+    colour, dark = FLOOR_COLOURS.get(o["kind"], ("text", "#000000"))
+    o["color"] = colour if o["color"] is None else o["color"]
+    o["dark"] = dark if o["dark"] is None else o["dark"]
+    for k in ("rough", "metal", "wet", "puddles", "cracks"):
+        if not isinstance(o[k], (int, float)) or isinstance(o[k], bool) or not 0.0 <= o[k] <= 1.0:
+            raise ValueError(f"floor: {k} is 0 .. 1, not {o[k]!r}")
+    if not isinstance(o["glow"], (int, float)) or o["glow"] < 0:
+        raise ValueError(f"floor: glow is a number, at least 0, not {o['glow']!r}")
+    f = o["fade"]
+    if not (isinstance(f, (list, tuple)) and len(f) == 2 and all(isinstance(v, (int, float)) for v in f) and 0 <= f[0] < f[1]):
+        raise ValueError(f"floor: fade is [near, far] metres from the camera, near < far, not {f!r}")
+    if o["fade_to"] not in FADES_TO:
+        raise ValueError(f"floor: fade_to is {' or '.join(repr(v) for v in FADES_TO)}, not {o['fade_to']!r}")
+    if o["line"] >= o["cell"]:
+        raise ValueError("floor: a grid's line must be thinner than its cell")
+    if not isinstance(o["seed"], int) or isinstance(o["seed"], bool):
+        raise ValueError(f"floor: seed is a whole number, not {o['seed']!r}")
+    return o
+
+
+def noise_level(share):
+    """The level of the asphalt's noise (NOISE_LEVELS) that `share` (0..1) of the floor lies above: under water for the
+    puddles, a crack shown for the cracks."""
+    return float(np.interp(float(share), np.linspace(0.0, 1.0, len(NOISE_LEVELS)), NOISE_LEVELS))
+
+
+def seed_offset(seed):
+    """Where a floor's seed moves its noises (x, y in noise units): another seed, other puddles, cracks and grain."""
+    return tuple(float(v) for v in np.random.default_rng(int(seed)).uniform(-500.0, 500.0, 2))
+
+
+def _colour(spec, slots):
+    palette = {k: v for k, v in slots.items() if isinstance(v, str) and (v.startswith("#") or k in kit.PALETTES["rose-pine"])}
+    return kit.linear(kit.resolve(spec, palette))
+
+
+def _bounds(lo, hi):
+    return {"min": [round(float(v), 4) for v in lo], "max": [round(float(v), 4) for v in hi]}
+
+
+name = kit.name
+root = kit.root
+o = floor_options(slots)
+R = float(o["size"])
+mat = kit.materials.space.floor_material(f"{name}_floor", o, _colour(o["color"], slots or {}), _colour(o["dark"], slots or {}),
+                                seed_offset(o["seed"]), {k: noise_level(o[k]) for k in ("cracks", "puddles")})
+plane = geo.Mesh([[-R, -R, 0.0], [R, -R, 0.0], [R, R, 0.0], [-R, R, 0.0]], [[0, 1, 2, 3]])
+ob = kit.mesh_object(f"{name}_floor", plane, root, lambda _r: mat)
+kit.exempt(ob, "a floor to the horizon")
+# what the camera sees is mirrored in it: EEVEE Next's screen-space tracing
+for k, v in (("use_raytracing", True), ("ray_tracing_method", "SCREEN"), ("ray_tracing_options.resolution_scale", "1"),
+             ("ray_tracing_options.use_denoise", True), ("ray_tracing_options.trace_max_roughness", 0.5)):
+    kit.render_setting("eevee." + k, v)
+kit.card({"size": [2 * R, 2 * R, 0.0], "origin": "center", "front": "-Y", "blocks": False, "layers": [],
+        "bounds": _bounds((-R, -R, 0.0), (R, R, 0.0)), "floor": {"kind": o["kind"], "object": ob.name},
+        "use": {"rest": [{"name": "top", "type": "plane", "center": [0.0, 0.0, 0.0], "size": [2 * R, 2 * R]}]}})

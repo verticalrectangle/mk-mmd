@@ -1,0 +1,303 @@
+"""Nothing moves on it: a `[[key]]` on the root, `attach` or `wear` moves it.
+
+    [[prop]]
+    name = "board"
+    card = "library:paper_surfboard"
+    at = [0.0, 0.0, 0.0]
+    slots = { deck = "gold", stripe = "love" }
+
+    [pose.her]
+    feet = "board:deck"
+
+It lies flat in its own frame: the bottom at z = 0, the deck at z = 0.04, the nose toward -Y, the tail toward +Y, the
+origin under the middle of the deck. Anchors (the card): use.feet `deck` (standing on it), use.rest `deck` with
+use.anchor `head` and `hips` (lying along it, head to the nose), use.grip `carry` and use.anchor `carry` (the balance
+point on the right rail: under an arm), use.anchor `tail` (stood upright on its tail: turn +Y down) and use.grip
+`upright` (one hand on the rail about 1.2 m up from the tail), use.anchor `nose`, use.surface `deck`.
+
+Objects `<name>_board` (one mesh, a material per role: `<name>_<role>`) and `<name>_col_deck` (a hidden box under the
+deck's middle, its top on the deck: the card's collider, which her hair and clothes lie on). Flat card on purpose: the
+board is tagged `mk_form_exempt`."""
+import math
+
+import numpy as np
+
+LENGTH = 2.1                    # nose to tail
+WIDTH = 0.54                    # at the widest
+THICK = 0.04                    # the card's thickness: the deck's height over the bottom
+WIDEST = 0.48                   # where the board is widest, a share of the length from the nose
+NOSE_P = 0.45                   # how round the nose is (1: a straight point; smaller is rounder)
+TAIL = 0.42                     # the squash tail's width over the widest
+TAIL_R = 0.035                  # the radius of the tail's two corners
+STRIPE = {"half": 0.045, "from": 0.14, "to": 0.10, "share": 0.45, "thick": 0.0025}   # its half width, its ends in
+#                                 from the nose and the tail, at most this share of the board's half width
+FIN = {"at": 0.12, "profile": ((0.0, 0.0), (0.05, -0.06), (0.11, -0.13), (0.17, -0.175), (0.205, -0.17),
+                               (0.218, -0.12), (0.205, -0.05), (0.21, 0.0)), "thick": 0.008}   # its trailing edge
+#                                 `at` from the tail; the profile (along toward the tail, down) from its leading edge
+STEP = 0.01                     # the drawn outlines' point spacing
+MATS = ("deck", "rail", "bottom", "stripe", "fin")          # material index -> material (= its colour role)
+MI = {k: i for i, k in enumerate(MATS)}
+ROLES = {"deck": "gold", "rail": "gold:text:0.2", "bottom": "rose", "stripe": "love", "fin": "pine"}
+# where things are on it (the prop's frame)
+STANCE = (-0.27, 0.29)          # the ankles along the length (front foot toward the nose)
+LIE = {"head": -0.55, "hips": 0.08}      # lying along it: the middle of her head and of her hips
+UPRIGHT = -0.15                 # stood on its tail, the hand on the rail this far toward the nose from the middle
+
+
+def options(slots):
+    """The prop's options from its `slots`, checked: {fin} (true: the fin under the tail), {stripe_to} (metres from the
+    nose tip where the stripe ends; None: near the tail, its full length)."""
+    slots = slots or {}
+    v = slots.get("fin", True)
+    if not isinstance(v, bool):
+        raise ValueError(f"paper_surfboard: fin is true or false (got {v!r})")
+    to = slots.get("stripe_to")
+    lo, hi = STRIPE["from"] + 0.1, LENGTH - STRIPE["to"]
+    if to is not None and (isinstance(to, bool) or not isinstance(to, (int, float)) or not lo <= to <= hi):
+        raise ValueError(f"paper_surfboard: stripe_to is metres from the nose tip, {lo:.2f} .. {hi:.2f} (got {to!r})")
+    return {"fin": v, "stripe_to": None if to is None else float(to)}
+
+
+def half_width(u):
+    """The board's half width at `u` metres from the nose tip (0 .. LENGTH)."""
+    s = np.clip(np.asarray(u, float) / LENGTH, 0.0, 1.0)
+    front = np.sin(0.5 * math.pi * np.minimum(s, WIDEST) / WIDEST) ** NOSE_P
+    t = np.clip((s - WIDEST) / (1.0 - WIDEST), 0.0, 1.0)
+    back = 1.0 - (1.0 - TAIL) * t ** 2.0
+    return 0.5 * WIDTH * np.where(s <= WIDEST, front, back)
+
+
+def outline():
+    """The board's outline as drawn, counter-clockwise (n, 2) of (x, y) in the prop's frame: a round pointed nose, the
+    widest a little ahead of the middle, a squash tail cut straight across with rounded corners."""
+    end = 0.5 * WIDTH * TAIL
+    u = np.linspace(0.0, LENGTH - TAIL_R, round((LENGTH - TAIL_R) / STEP) + 1)
+    right = np.column_stack([half_width(u), u])
+    right[-1, 0] = end
+    a = np.linspace(0.0, 0.5 * math.pi, 9)[1:]
+    corner = np.column_stack([end - TAIL_R + TAIL_R * np.cos(a), LENGTH - TAIL_R + TAIL_R * np.sin(a)])
+    half = np.concatenate([right, corner])
+    left = half[::-1] * [-1.0, 1.0]
+    P = np.concatenate([half, left[1:-1]])
+    P[:, 1] -= 0.5 * LENGTH
+    return _ccw(P)
+
+
+def paper_surfboard_stripe(to=None):
+    """The stripe's outline as drawn, counter-clockwise (x, y): down the middle, pointed where the board narrows; from
+    near the nose to `to` metres from the nose tip (None: near the tail)."""
+    u = np.linspace(STRIPE["from"], LENGTH - STRIPE["to"] if to is None else to, 120)
+    hw = np.minimum(STRIPE["half"], STRIPE["share"] * half_width(u))
+    hw[0] = hw[-1] = 0.0
+    right = np.column_stack([hw, u])
+    left = right[::-1] * [-1.0, 1.0]
+    P = np.concatenate([right[:-1], left[:-1]])
+    P[:, 1] -= 0.5 * LENGTH
+    return _ccw(P)
+
+
+def fin_outline():
+    """The fin's outline as drawn (y along the board, z down from the bottom), counter-clockwise."""
+    prof = np.asarray(FIN["profile"], float)
+    y0 = 0.5 * LENGTH - FIN["at"] - prof[-1, 0]
+    return _ccw(np.column_stack([prof[:, 0] + y0, prof[:, 1]]))
+
+
+def _ccw(P):
+    x, y = P[:, 0], P[:, 1]
+    area = 0.5 * float(np.sum(x * np.roll(y, -1) - np.roll(x, -1) * y))
+    return P if area > 0.0 else P[::-1].copy()
+
+
+def objects(name):
+    """The objects the builder makes: the board (deck, rail, bottom, stripe and fin in one mesh) and the hidden box
+    her hair and clothes lie on (the card's collider)."""
+    return {"board": f"{name}_board", "col_deck": f"{name}_col_deck"}
+
+
+COL = {"inset": 0.03, "depth": 0.03, "rnd": 0.01}     # the deck's collider: in from the rail, down from the deck
+
+
+def collider_box():
+    """The deck's collider box: (centre, size) in the prop's frame, its top on the deck, the length of the board's
+    middle where it is at least 0.8 of its widest."""
+    u = np.linspace(0.0, LENGTH, 421)
+    wide = u[half_width(u) >= 0.4 * WIDTH]
+    y0, y1 = float(wide[0]) - 0.5 * LENGTH, float(wide[-1]) - 0.5 * LENGTH
+    size = (WIDTH * 0.8 - 2.0 * COL["inset"], y1 - y0, COL["depth"])
+    return (0.0, 0.5 * (y0 + y1), THICK - 0.5 * COL["depth"]), size
+
+
+def card(name, O, roles):
+    """The card (every point in the prop's frame, the board lying flat, nose -Y):
+
+    - use.feet `deck`: standing on the deck, the front foot toward the nose (her left), the ankles on its middle line;
+    - use.rest `deck` (a plane on the deck) and use.anchor `head` and `hips`: lying along it, head toward the nose;
+    - use.grip `carry` and use.anchor `carry`: the balance point on the right rail (+X), carried under an arm;
+    - use.anchor `tail` (pointing out of the tail): stood upright on its tail, +Y down; use.grip `upright`: one
+      hand on the right rail about 1.2 m up from the tail;
+    - use.anchor `nose`; use.surface `deck`; use.look `board`."""
+    ob = objects(name)
+    r5 = lambda v: round(float(v), 5)
+    P = outline()
+    lo = [P[:, 0].min(), P[:, 1].min(), FIN["profile"][3][1] if O["fin"] else 0.0]
+    hi = [P[:, 0].max(), P[:, 1].max(), THICK + STRIPE["thick"]]
+    mid = 0.5 * THICK
+    w_up = float(half_width(0.5 * LENGTH + UPRIGHT))
+    w_mid = float(half_width(0.5 * LENGTH))
+    pinch = lambda nm, y, w: {"name": nm, "type": "pinch", "point": [r5(w), r5(y), r5(mid)],
+                              "center": [r5(w), r5(y), r5(mid)], "axis": [0.0, 1.0, 0.0], "normal": [1.0, 0.0, 0.0],
+                              "dir": [0.0, 1.0, 0.0], "palm": [-1.0, 0.0, 0.0], "width": THICK}
+    (cx, cy, cz), size = collider_box()
+    use = {"feet": [{"name": "deck", "L": [0.0, STANCE[0], None], "R": [0.0, STANCE[1], None], "floor_z": THICK}],
+           "rest": [{"name": "deck", "type": "plane", "center": [0.0, 0.0, THICK], "size": [r5(0.8 * WIDTH),
+                                                                                         r5(0.85 * LENGTH)]}],
+           "surface": [{"name": "deck", "center": [0.0, 0.0, THICK], "normal": [0.0, 0.0, 1.0], "up": [0.0, -1.0, 0.0],
+                        "size": [WIDTH, LENGTH]}],
+           "grip": [pinch("carry", 0.0, w_mid), pinch("upright", UPRIGHT, w_up)],
+           "anchor": [{"name": "tail", "point": [0.0, r5(0.5 * LENGTH), r5(mid)], "dir": [0.0, 1.0, 0.0]},
+                      {"name": "nose", "point": [0.0, r5(-0.5 * LENGTH), r5(mid)], "dir": [0.0, -1.0, 0.0]},
+                      {"name": "carry", "point": [r5(w_mid), 0.0, r5(mid)], "dir": [1.0, 0.0, 0.0]},
+                      {"name": "head", "point": [0.0, LIE["head"], THICK], "dir": [0.0, 0.0, 1.0]},
+                      {"name": "hips", "point": [0.0, LIE["hips"], THICK], "dir": [0.0, 0.0, 1.0]}],
+           "look": [{"name": "board", "point": [0.0, 0.0, THICK]}]}
+    return {"size": [r5(h - l) for l, h in zip(lo, hi)], "origin": "keep", "front": "-Y", "blocks": False,
+            "bounds": {"min": [r5(v) for v in lo], "max": [r5(v) for v in hi]}, "layers": [],
+            "colliders": [{"type": "box", "object": ob["col_deck"], "rnd": COL["rnd"], "tag": name}],
+            "slots": dict(roles), "use": use,
+            "surfboard": {"length": LENGTH, "width": WIDTH, "thick": THICK, "fin": O["fin"], "objects": ob,
+                          "collider": {"center": [r5(cx), r5(cy), r5(cz)], "size": [r5(v) for v in size]}}}
+
+
+# ===================================================================================================================
+# outlines (closed polygons (n, 2) of (x, z))
+# ===================================================================================================================
+def normals(P):
+    """Outward unit normals at the vertices of the counter-clockwise closed polygon P."""
+    a = np.roll(P, -1, 0) - P
+    b = P - np.roll(P, 1, 0)
+    t = a / np.maximum(np.linalg.norm(a, axis=1), 1e-12)[:, None] + b / np.maximum(np.linalg.norm(b, axis=1), 1e-12)[:, None]
+    t = t / np.maximum(np.linalg.norm(t, axis=1), 1e-12)[:, None]
+    return np.stack([t[:, 1], -t[:, 0]], 1)
+
+
+def resample(P, step):
+    """Points every `step` metres along the closed polygon P (from its first point)."""
+    P = np.asarray(P, float)
+    Q = np.vstack([P, P[:1]])
+    s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(Q, axis=0), axis=1))])
+    n = max(int(round(s[-1] / step)), 8)
+    q = np.linspace(0.0, s[-1], n + 1)[:-1]
+    return np.stack([np.interp(q, s, Q[:, 0]), np.interp(q, s, Q[:, 1])], 1)
+
+
+def subdivide(P, step):
+    """The closed polygon P with every edge cut into pieces no longer than `step` (its vertices kept)."""
+    P = np.asarray(P, float)
+    E = np.roll(P, -1, 0) - P
+    k = np.maximum(np.ceil(np.linalg.norm(E, axis=1) / step).astype(int), 1)
+    return np.concatenate([P[i] + E[i] * (np.arange(k[i])[:, None] / k[i]) for i in range(len(P))])
+
+
+def scissor(P, seed, step, snip=0.08, turn=7.0, wobble=0.0016, least=0.004, sag=0.00025):
+    """The smooth closed outline P as scissors cut it: straight snips at most `snip` long (varying) that turn at most `turn`
+    degrees of the curve (none shorter than `least`), their joints up to `wobble` off the line (less on short snips), cut
+    into pieces no longer than `step`; the points inside a snip sag in by `sag` (no three ring points in a line: the face's
+    Delaunay fill keeps every edge of a slightly concave run)."""
+    P = geo.ccw(resample(P, 0.003))
+    e = np.roll(P, -1, 0) - P
+    ang = np.arctan2(e[:, 1], e[:, 0])
+    bend = np.degrees(np.abs((np.diff(np.concatenate([ang, ang[:1]])) + math.pi) % (2.0 * math.pi) - math.pi))
+    seg = np.linalg.norm(e, axis=1)
+    rng = np.random.default_rng(seed)
+    keep, s, b = [0], 0.0, 0.0
+    lim = snip * rng.uniform(0.6, 1.3)
+    for i in range(1, len(P)):
+        s += seg[i - 1]
+        b += bend[i - 1]
+        if s >= least and (s >= lim or b >= turn):
+            keep.append(i)
+            s, b = 0.0, 0.0
+            lim = snip * rng.uniform(0.6, 1.3)
+    if len(keep) > 3 and np.linalg.norm(P[keep[-1]] - P[0]) < least:
+        keep.pop()
+    Q = P[keep]
+    ln = np.linalg.norm(np.roll(Q, -1, 0) - Q, axis=1)
+    short = np.minimum(ln, np.roll(ln, 1))
+    Q = Q + normals(Q) * (rng.uniform(-wobble, wobble, len(Q)) * np.clip(short / 0.02, 0.0, 1.0))[:, None]
+    k = np.maximum(np.ceil(np.linalg.norm(np.roll(Q, -1, 0) - Q, axis=1) / step).astype(int), 1)
+    out = subdivide(Q, step)
+    inner = np.ones(len(out), bool)
+    inner[np.concatenate([[0], np.cumsum(k)[:-1]])] = False             # the snips' joints stay where they are
+    out[inner] -= sag * normals(out)[inner]
+    return out
+
+
+def cut(P, seed, spec, hole=False):
+    """The outline P as scissors cut it, `spec` (snip, wobble, step) (None: as drawn, counter-clockwise). The points
+    inside a snip sag a hair into the paper (a hole's: away from the hole), so the face's fill keeps every edge."""
+    if spec is None:
+        return geo.ccw(np.asarray(P, float))
+    snip, wobble, step = spec
+    return scissor(P, seed, step, snip=snip, wobble=wobble, least=min(0.004, 0.25 * snip),
+                       sag=(-1.0 if hole else 1.0) * min(0.00025, 0.04 * step))
+
+
+SNIP = {"board": (0.06, 0.0012, 0.008), "stripe": (0.04, 0.0008, 0.006), "fin": (0.03, 0.0006, 0.004)}
+SPACING = {"board": 0.03, "stripe": 0.02}
+paper_surfboard_FLAT = (-90.0, 0.0, 0.0)         # the x-z plane drawn in -> the deck's plane (its front face, -y, turns up)
+FIN_PLANE = np.array([[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])   # the fin's panel (x along, y down, its
+
+
+def _flat(y):
+    return lambda x, z: np.full(np.shape(x), float(y))
+
+
+def _plate(ring, y0, y1, mats, spacing):
+    front, wall, back = mats
+    return geo.slab(ring, _flat(y0), _flat(y1), r=0.35 * (y1 - y0), n=2, wall=1, spacing=spacing, mat=front,
+                    mat_wall=wall, mat_back=back)
+
+
+def paper_surfboard_board(fin=True, stripe_to=None):
+    """The whole board in the prop's frame (deck up, nose -Y); the stripe ends `stripe_to` m from the nose tip (None:
+    near the tail)."""
+    seed = kit.seed_of("paper_surfboard")
+    T = THICK
+    deck = _plate(cut(outline(), seed, SNIP["board"]), -T, 0.0,
+                  (MI["deck"], MI["rail"], MI["bottom"]), SPACING["board"]).rot(*paper_surfboard_FLAT)
+    st = STRIPE["thick"]
+    stripe = _plate(cut(paper_surfboard_stripe(stripe_to), seed + 1, SNIP["stripe"]), -T - st, -T + 0.0005,
+                    (MI["stripe"],) * 3, SPACING["stripe"]).rot(*paper_surfboard_FLAT)
+    parts = [deck, stripe]
+    if fin:
+        t = FIN["thick"]
+        fin = geo.rounded_panel(cut(fin_outline(), seed + 2, SNIP["fin"]), t, r_edge=0.3 * t, n=2, r_back=0.3 * t,
+                              mat=MI["fin"])
+        parts.append(fin.apply(FIN_PLANE, (-0.5 * t, 0.0, 0.0)))
+    return geo.merge(parts)
+
+
+FLAT = "flat card: a surfboard cut from card (its stripe and its fin)"
+
+
+def paper_surfboard(name, root, slots=None):
+    slots = dict(slots or {})
+    O = options(slots)
+    roles = kit.roles(slots, ROLES, "paper_surfboard")
+    mats = {}
+    for key in MATS:
+        c = kit.rgb(roles[key], slots, f"paper_surfboard: {key}")
+        mats[key] = kit.materials.parent_cutout_mats.paper(f"{name}_{key}", c, tuple(min(1.0, 1.12 * v + 0.02) for v in c))
+    ob = objects(name)
+    board = kit.mesh_object(ob["board"], paper_surfboard_board(O["fin"], O["stripe_to"]), root, lambda i: mats[MATS[i]])
+    kit.exempt(board, FLAT)
+    (cx, cy, cz), size = collider_box()
+    box = kit.mesh_object(ob["col_deck"], geo.rounded_box(tuple(size), r=COL["rnd"]), root,
+                         lambda i: mats["bottom"], loc=(cx, cy, cz))
+    kit.as_collider(box)
+    kit.exempt(box, "a collider: the deck under her, never rendered")
+    return card(name, O, roles)
+
+
+kit.card(paper_surfboard(kit.name, kit.root, slots))

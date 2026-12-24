@@ -1,5 +1,5 @@
 // needs sample.wgsl
-// mkmmd.framefx.shock: rings running out from (cx, cy). Per wave (R, A, s): u = (r - R) / width pushes the picture
+// framefx.shock: rings running out from (cx, cy). Per wave (R, A, s): u = (r - R) / width pushes the picture
 // out ahead of the front and pulls it in behind, disp += A * u * exp(-u * u), and lights the front, rim += s *
 // exp(-(u / rim_k)^2); the pixel shows the picture at p - disp * d / r (cv2.remap, INTER_LINEAR, BORDER_REFLECT), then
 // with a glow clip(out + glow * rim * colour, 0, 1). Each step in numpy's order and float32.

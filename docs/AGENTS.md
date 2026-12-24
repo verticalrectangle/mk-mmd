@@ -1,10 +1,10 @@
 # Playbook: making a video with mk
 
 For agents (and people) driving `mk`. Every command prints JSON; exit codes are 0 ok, 1 a check, gate or verification failed, 2 usage,
-3 Blender or runtime error. [design.md](design.md) is the reference for the contracts and every `mk.toml` key behind what follows;
+3 runtime error. [design.md](design.md) is the reference for the contracts and every `mk.toml` key behind what follows;
 [modelling.md](modelling.md) is how props are modelled. A video in a house look starts from the look's guide
 ([look_paper_dawn.md](look_paper_dawn.md): its rules and the checklist for every worker's brief) and takes the look's settings
-with `[project] include`. Times in `mk.toml` are clip seconds, frames are Blender frame numbers.
+with `[project] include`. Times in `mk.toml` are clip seconds, frames are scene frame numbers.
 
 ## Rules that never bend
 
@@ -210,13 +210,13 @@ ideas were theirs. Put the plan in comments of `mk.toml` or a local file, never 
   `hands_up`, `stank` ...) or on clip seconds of their own (`hits = [...]`: a `bonk` on the snares; `flung` throws both arms up on its
   time, as a reaction does, where other moves set off early to arrive on it), and `{name = "rest", hand = "R", place = "mic"}` keeps a mic hand at the mouth between them (a two-hand move then
   plays with the free hand only; `place = "dainty"` rests a hand lightly on the front of a skirt, elbows in); they compile to the pose's hand keys (riding the chest) and perform's lean, twitches and faces.
-  The gag moves of a kids' show (`mkmmd/core/gags.py`): `bounce` (an EDM bounce, knees pumping on `hits = { lane = "sub" }`, fists up
+  The gag moves of a kids' show: `bounce` (an EDM bounce, knees pumping on `hits = { lane = "sub" }`, fists up
   and a hop on `accents`), `run_in_place` (knees up, fists pumping; on a treadmill prop stand her on its `run` feet), `yawn` (a
   stretch, or hugging a pillow with `prop`), `chomp` (a held carrot bitten on its hits, its `bite<k>` fired), `brush` (a toothbrush on
   the teeth), `wag`, `wink_point` and mimed `chores` (`chore = "sweep" | "stir" | "water"`); a held prop is placed by the move (no
   `attach` of its own: key its `scale` to show it). `[perform.<cast>] squash = { lane = "sub" }` squashes and stretches the whole body
   on a lane's hits, keeping its volume.
-  The mosh moves of a pit (`mkmmd/core/mosh.py`): `pound` (a mallet, `library:spike_mallet`, in both fists, swung down on the
+  The mosh moves of a pit: `pound` (a mallet, `library:spike_mallet`, in both fists, swung down on the
   hits onto `target`, a stake or a bowl; start it a little before the first hit and key the mallet's `scale` to show it; a
   target out of reach is refused with where the face can land), `headbang` (`depth`, `hands = "hips"`; list the hair in
   `[sim.<cast>]` so it whips), `pogo` (a jump on every hit, as high as the time allows; `bounce` only hops on accents),
@@ -233,8 +233,7 @@ ideas were theirs. Put the plan in comments of `mk.toml` or a local file, never 
   and the build refuses a move it cannot reach in time (it says how long the trip takes): a few gestures, each held, read better
   than one on every word. Draw a pose sheet of every move, front and 3/4, and look at it closely before building the shots, then
   watch the moves in motion: a sheet does not show how a hand gets from one place to the next.
-- **Sim** ([Sim](design.md#sim)): hair, ears, tails, skirts and the chains under a garment's sleeves (`sleeve`) are solved outside Blender
-  and baked. List the families, give the colliders (the seat, the car, the fingers, the floor), and `wind = { carrier = "car", ... }` in a
+- **Sim** ([Sim](design.md#sim)): hair, ears, tails, skirts and the chains under a garment's sleeves (`sleeve`) are solved and baked. List the families, give the colliders (the seat, the car, the fingers, the floor), and `wind = { carrier = "car", ... }` in a
   moving vehicle. A simulated skirt with a hand resting on it (`place = "dainty"`) wants `bend_max = 30`, one on a dancer who whips
   round faster than cloth could follow wants `inertia = 0.5`, and one whose figure sits down in the take (her thighs rising level into
   it) wants `shear = 0.5`, or it turns round her waist and folds up there (`[sim.<cast>.params.skirt]`). An mk-built sweater's sleeves want
@@ -245,8 +244,7 @@ ideas were theirs. Put the plan in comments of `mk.toml` or a local file, never 
   is the fast loop for poses and performance.
 - **Folds** ([Folds](design.md#folds)): a model whose rig.json has fold shapes (an mk-built garment's crook of the elbow, the knit bunching
   as she leans or twists) gets them keyed from her pose with no table; `[folds.<cast>] depth` scales them, `enabled = false` turns them off.
-- **Cloth** ([Cloth](design.md#cloth)): a model whose rig.json has a cloth copy (an mk-built garment: the sweater's knit) is simulated with
-  Blender's cloth when the scene says `[cloth.<cast>]` (an empty table will do), and then its fold shapes and the chains it replaces are left
+- **Cloth** ([Cloth](design.md#cloth)): a model whose rig.json has a cloth copy (an mk-built garment: the sweater's knit) is simulated when the scene says `[cloth.<cast>]` (an empty table will do), and then its fold shapes and the chains it replaces are left
   to it (take `sleeve` out of the sim's families). It costs about 0.1 s a frame for the sweater, once: a rebuild of the same motion reuses
   it. Read the report's `pen_mm` (how deep the cloth went into her and on which frame) and `lag_mm`, and look at that frame; `hold` keeps
   the cloth closer to its shape when a move is too fast for it, `mk build --skip cloth` is the fast loop for everything else.
@@ -306,7 +304,7 @@ ideas were theirs. Put the plan in comments of `mk.toml` or a local file, never 
   and `step_from` so it changes pose with the theatre, and a `gaze` at `"<prop>:head"` makes her follow it. Watch a
   dart and a circle frame by frame: the wire bends round her head and must never cross her face. `library:paper_planet`
   is a paper ball on a skewer with a toothpick flag: `up` brings it into place on its time, `land` makes it sink, bob and
-  settle (key what lands on it to `mkmmd.core.paper_planet.top`). `library:paper_scissors` is a child's card scissors on
+  settle (key what lands on it to `paper_planet.top`). `library:paper_scissors` is a child's card scissors on
   a brass split pin: `attach` it to her hand (it then steps with her `[[stepped]]` window), key its `open` (0 shut .. 1 a
   V of 60 degrees) so the blades shut ON the snip, run the thread through `"<prop>:cut"` (the blades close over it below
   open 0.27), and step through the snip frame by frame in the shot's camera.
@@ -365,7 +363,7 @@ ideas were theirs. Put the plan in comments of `mk.toml` or a local file, never 
   points; the chunks fly and fall on their own), `record_treadmill` (stand the cast at [-0.45, 0, 0.16] with `feet = "<name>:run"`, key
   `rpm`), `parent_cutout` (`figure` father / mother; key the father's `wag` or `wagging`), `sandbox_piano` (`sit = "<name>:bench"`, hands on
   `"<name>:keys"`), `chalkboard` (`[[text]] on = "<name>:board"`, `drawing = "noughts"`), `carrot_plush`, `dinner_plate` (`veggies =
-  false` empties it) and `colorbar_card` (`style`: the bars of `mkmmd.core.colorbars`). Light a cut-out against a backdrop: its drop
+  false` empties it) and `colorbar_card` (`style`: the bars of `core.colorbars`). Light a cut-out against a backdrop: its drop
   shadow is a printed layer behind it.
 
 Hands. `grip = "car:wheel"` (or `"rest"` with `rest = "car:sill_R"`) in `[pose.<cast>.hands.L]` solves the fingers on the model's own skin
@@ -378,7 +376,7 @@ fingertip bone's `.tail` and the prop.
   wrapped round her, a `neon` `swoop` hoop for the lens to fly through; `draw = [t0, t1]`, `retract` or `chase`, `pulse = { lane =
   "kick" }`. Each is pushed clear of the cast's bodies; read `clear.least_gap_mm` in the report and add a `ribbon_clear` check (it
   measures the scene after the sim). `library:toothbrush` is the giant brush (`use.grip` `hold`, `use.anchor` `brush`).
-- **Line capitals** ([Line capitals](design.md#line-capitals)): `mkmmd/core/linecaps.py` sets words (from the timeline, never
+- **Line capitals** ([Line capitals](design.md#line-capitals)): `linecaps` sets words (from the timeline, never
   printed) as single-stroke capitals in rows and times them in the wake of a pass, a word whole on its pass's last moment;
   a project script turns the pieces into `[[ribbon]]` `swoop`s with `draw` windows (one material `group` with the surface).
 - **Dust** ([Dust](design.md#dust-a-floor-written-in-with-a-foot)): `[[fx]] kind = "dust"` (mkr-post only): boards under a
@@ -425,7 +423,7 @@ fingertip bone's `.tail` and the prop.
   `sprites` on its rim, TikTok chrome lens rings). `kind = "page"` turns the frame over like a picture book's page onto the next shot; put one at
   the clip's end (`at = [project] duration`) and it is the loop's wrap onto frame 0 as it finally looks, its `[[fx]]` and type on (nothing needs
   keeping off frame 0). The physical cuts: `kind = "peel"` pulls the picture off the next one as a sticker from a corner (a hand's pinch, pull
-  and flick; `mkmmd.core.peel.corner` is where the pinched corner is, for a hand to ride), `"shatter"` breaks it like plastic (`material =
+  and flick; `peel.corner` is where the pinched corner is, for a hand to ride), `"shatter"` breaks it like plastic (`material =
   "paper" | "glass"`) and throws the shards at the lens, `"tear"` rips it down a jagged line and swings the halves off (`tear.grips` for two
   hands). Their first window frame is the impact, the pinch or the rip: put `at` a `dur` after the beat. Preview a frame inside one with `mk look`.
   A transition carries off only the cut's picture: mark the `[[fx]]` that make the picture (a sheet, the smears on it) `under = true` and
@@ -438,6 +436,8 @@ fingertip bone's `.tail` and the prop.
   Drawn by mkr-post only (`mk post` on the GPU).
 - **Glitches** ([Glitches](design.md#glitches)): `[[glitch]] {from, to, objects}` makes a character (its meshes, `"Rin_*"`, and what it holds) break up in
   jumping slices and colour ghosts and vanish by `to`; the build keeps it hidden after that. Start it on a hit; `seed` gives another take.
+- **An effect mk does not have** ([Formulas](design.md#formulas-an-effect-of-your-own-as-a-file)): `[[fx]] kind = "formula"`, a WGSL file
+  of the project with its own values and the pictures it reads. Write that before asking for a new kind.
 - **Frame effects** ([Frame effects](design.md#frame-effects)): `[[fx]]` bends, smears and draws over the finished pictures: `lens` (a black hole's
   lensing about a scene point), `echo` (figure trails), `slitscan` (time smeared across the frame), `push` (zoom into a pupil that shows the
   first frame as the effects before the push finish it: the seam of a loop, so put it last in the table), `scope` (a stem as an
@@ -534,8 +534,7 @@ fingertip bone's `.tail` and the prop.
   close and wide, stepped jumps with `ease = "step"`; `track` keeps her where she lies), and a `punch` into the cup onto the shot
   cut in under the table; a hand cutout rides it with `at = {table = [x, y]}` and leaves the frame as the view closes in. A
   table's figure sits on a seat its clip's camera moves with `pin` ([Pinned
-  stickers](design.md#pinned-stickers-a-figure-sitting-on-a-seat-the-clips-camera-moves)): the seat's track from `python -m
-  mkmmd.pintrack` (look at its `--sheet`), contact `shadow`s cut to the seat's outline, `front` pieces of the clip laid over
+  stickers](design.md#pinned-stickers-a-figure-sitting-on-a-seat-the-clips-camera-moves)): the seat's track from `mk pintrack` (look at its `--sheet`), contact `shadow`s cut to the seat's outline, `front` pieces of the clip laid over
   her (a luma `key` for a wire); step through her contact frame by frame at full size. A `kaleido` or
   `tunnel` after a table remaps all of it, without a mask: to keep her clean, lay her after it as a sheet of her own (`paper = false`,
   her plate `shot`, moved by `keys`). A background of real footage behind her is a `sky` ([Skies](design.md#skies-clip-after-clip-smeared-melting)):
@@ -549,8 +548,7 @@ fingertip bone's `.tail` and the prop.
   at the bottom of a 9:16 frame) and a cursor that picks its tools: `stamps` pop googly-eyed sprites on the hits, `bucket` floods a
   colour region round a point (pin it with `{point}` on the set when the camera moves), `undo` takes the last one back, and an `eraser`
   rubs out (`wipe`) or blows into confetti the outgoing picture across a cut. It is flash-safe by itself (at most three fills or
-  erasers a second); keep `ui = false` for the paint alone. With `grid = 4` the app itself is pixel art on that grid, drawn by
-  `mk post --gpu` alone ([The pixel style](design.md#the-pixel-style-grid)): a column of nine toy tools on the left, a tray
+  erasers a second); keep `ui = false` for the paint alone. With `grid = 4` the app itself is pixel art on that grid, ([The pixel style](design.md#the-pixel-style-grid)): a column of nine toy tools on the left, a tray
   with a sticker `chart` filling ON its times, a white glove carrying the tool in hand, drawn stamps (`shape`) that `double`
   ON their times until they tile the canvas, patterned fills, a `pencil` that wobbles, wacky `brush` trails on a `{point}`,
   the firecracker (`eraser` `mode = "boom"`: set down `fuse` s before, blowing the held picture toward the lens ON `at`,
@@ -560,7 +558,7 @@ fingertip bone's `.tail` and the prop.
   ([Pixels and screens](design.md#pixels-and-screens-the-canvass-pixel-look)): the picture on a grid of `grid` px at 1080, every
   cell one flat colour, her (a sheet's live sticker, `sheet = "<name>"`) outlined in `text` with a checker shadow and landing as a
   stamp ON `pop`'s times, footage behind her in the palette's dither (`ground = "dither"`); `screens` doubles a wall of toy
-  televisions ON `times`, a clip on each screen (both `mk post --gpu` only). The era looks ([Era looks](design.md#era-looks-digicam-chrome-gradmap-invert-test-card-cards))
+  televisions ON `times`, a clip on each screen. The era looks ([Era looks](design.md#era-looks-digicam-chrome-gradmap-invert-test-card-cards))
   hop the picture through pop's eras, one key each: `film` with `era = "1967"` (a Technicolor print), `camcorder` with `era = "1985"`
   (VHS), `digicam` (2005: noise, oversharpening, JPEG blocks, purple fringes, an orange date stamp) and `chrome` (now: iridescent chrome on
   her with `mask = "figure"`, sparkles, bubbles); `gradmap` regrades through a list of maps, the next on every cut (give an odd number when
@@ -654,7 +652,7 @@ fingertip bone's `.tail` and the prop.
 
 ## 7. Checks
 
-A project's `[[check]]` entries define done; `mk check` runs them all in one Blender pass and exits 1 if one fails. Worth having in every project:
+A project's `[[check]]` entries define done; `mk check` runs them all in one pass over the scene and exits 1 if one fails. Worth having in every project:
 
 | Want | Check |
 |---|---|
@@ -718,27 +716,23 @@ plan and the result should agree to a few pixels. A point in a marks file can be
 ### Asking questions of a scene
 
 ```sh
-mk q scene.blend --list bones                         # names: Blender, PMX and semantic
+mk q --list bones                                     # names: the scene's, PMX and semantic
 mk q 'bone("head").head' --frames 181:280             # any expression, frame by frame
-mk q 'dist(bone("index_tip.R").head, obj("Pen").loc)' --frames all --summary
-mk serve scene.blend &                                # big scene: keep it loaded, q / check / grip answer in < 1 s
+mk q 'dist(bone("index_tip.R").head, obj("Pen").loc)'  --frames all --summary
 ```
 
-Bones can be named by their semantic name (`head`, `wrist.R`, `index2.L`, see `mkmmd/core/bonemap.py`), their Blender name (`手首.R`) or their PMX name (`右手首`).
+Bones can be named by their semantic name (`head`, `wrist.R`, `index2.L`, [Model description](design.md#model-description-rigjson)), their name in the scene (`手首.R`) or their PMX name (`右手首`).
 The expression language is listed under [Expressions](design.md#expressions).
 
 ## 9. Render and post
 
-`mk render --preset draft --jobs 2` renders every output (frames are claimed, so a stopped render resumes and `--jobs` share the work); `--output 9x16 --frames t=0:5` renders a
-part. A project whose shots are vector looks renders several times faster with `[render] engine = "mk"` (or `--engine mk` for one run): mk draws those shots on the GPU
-from the bake (`mk build --bake` after saving the .blend by hand), as Blender would to a few pixels in a thousand, and Blender the rest; the report's `shots` says which
-engine drew each and why. `mk post --preset draft` grades and encodes `out/<name>_<output>_draft.mp4` with the song; `mk render ... --post` runs it beside the render, each video finished as its frames come (its minutes inside the render's, not after them: a 22 s show's final took six to post on its own). Review the draft (`mk play` opens it in the player of the `player` setting, with the shots as chapters), fix, render `--preset preview` for motion blur, then `final`. A missing
+`mk render --preset draft` renders every output (a stopped render resumes, and after a rebuild only what changed is drawn); `--output 9x16 --frames t=0:5` renders a part. `mk post --preset draft` grades and encodes `out/<name>_<output>_draft.mp4` with the song; `mk render ... --post` does both in one go and keeps no frames. Review the draft (`mk play` opens it in the player of the `player` setting, with the shots as chapters), fix, render `--preset preview` for motion blur, then `final`. A missing
 layer or frame is an error unless `--allow-gaps`; after changing text, delete the preset's frames. `mk post --to DIR` copies the videos. A loop for a feed or a
 teaser is an `[[excerpt]] {name, from, to, outputs, loop}` ([Excerpts](design.md#excerpts)): `mk post` writes that span beside each output as it encodes it. The grade is `[post]`
 ([Rendering and post](design.md#rendering-and-post)): check `min_luma` in the report if you care about black. A clip of two scenes that want
 different pictures (a room at night, then a bright collage) gives a part of it its own: `[[look.span]] {from, to, exposure, contrast, gamma}`
 for what the renderer sees it through ([Lights and the look](design.md#lights-and-the-look)) and `[[post.span]] {from, to, fade, ...}` for its
-grade; both switch on the frame a cut written with the same seconds does, and a project with post spans is graded on the CPU. A video watched on phones
+grade; both switch on the frame a cut written with the same seconds does. A video watched on phones
 wants `[audio.master]` when its beat lives in the bass (808s, kicks: a phone's speakers play little below 250 Hz): it gives the
 booms of a hits lane overtones a phone can play, and the report's `boom_phone_db` says how far they stand out there, before and after.
 
@@ -753,6 +747,21 @@ moving there on the steps between; a hand that presses stops at the surface it p
 floats joined to nothing; a face is not crossed on a sung word. A simulated thing (hair, cloth, a strap) that misbehaves on a fast move is calmed for that take (wind, low
 inertia, pinned keys) or keyed instead. Then someone who made none of it steps through the encoded file the same way and lists every fault by frame with a crop, graded by
 whether it shows at speed, when stepping, or only enlarged; the video goes out when the first two grades are empty.
+
+Flashes are measured, and this outside step-through is done, on the full-size encode, never on a draft. One film's half-size
+draft read 3.0 flashes a second where the full film had 4.0, and it hid missing hair, ears and eyes. Half size errs the other
+way too (3.5 where the full film had 3.0): any one second may read up to one and a half flashes off. The commands
+([Measuring an encoded video](design.md#measuring-an-encoded-video)):
+
+```sh
+mk video flashes out/film.mp4                                            # exit code 1 when a second has more than 3
+mk video flashes out/film.mp4 --at 549                                   # where on the picture a change it names lies
+mk video stills out/film.mp4 --frames 540:570 --out step.jpg             # every frame of a stretch, numbered
+mk video stills out/film.mp4 --frames 540:570 --crop 300,900,700,1300 --width 400 --out hand.jpg    # a part at full size
+mk video loop out/film.mp4 --rounds 1                                    # a loop's sound, its end against its start
+```
+
+Passing the flash measure does not make a video safe for a photosensitive viewer; say so when you hand it over.
 
 ## 10. Credits
 
@@ -775,7 +784,7 @@ not call a prop done before step 6:
 2. **Real dimensions.** Write down the true size and the proportions that matter (length, width, height, wheelbase, seat and sill heights; a mug's height against its width) before the first
    vertex. A data sheet or the Wikipedia page beats a guess; the photo decides what the data sheet cannot say (the slope of the hood, the radius of a fender).
 3. **Build forms from profiles, lofts and subdivision with creases.** Draw a section, pull it along a path or between stations, let the Subdivision Surface round it, and put a crease only
-   where the real part has a line. The toolkit is `mkmmd/core/shell.py` (`loft`, `cage`, `sweep`, `lathe`, `rounded_panel`, ...); the rules and recipes are in [modelling.md](modelling.md).
+   where the real part has a line. The toolkit is `shell` (`loft`, `cage`, `sweep`, `lathe`, `rounded_panel`, ...); the rules and recipes are in [modelling.md](modelling.md).
 4. **Bevel every visible hard edge; never stack cuboids for visible forms.** Real surfaces have radii, and the highlights live on them. A box, a slab or a plate with a 1 mm bevel is still a
    box: round it, crown it, or build it as a loft. Parts that really are flat graphic layers (a label, a display) are tagged `mk_form_exempt` (`shell.exempt(obj)`).
 5. **Measure with `form`.** A `[[check]]` per hero prop, run after every build:
@@ -794,19 +803,14 @@ not call a prop done before step 6:
    barriers are `exempt = ["wall*"]` (measured and listed, not scored) or `exclude`d. Do not raise `max` to make a hero prop pass. `mk build` runs the same maths on every library prop it places
    and logs `WARNING prop 'car': form 0.51 > 0.25 (car_body part 25: a box: ...)` when one is over its limit. A prop's card says what is fair for it: `form_max` (its limit; a boombox says 0.7; 1
    switches the guard off) and `form_exempt` (object names or patterns that are architecture or graphic layers), from the builder's card or the project's `[[prop]] card_extra`.
-6. **Compare side by side and look.** `mk look build/scene.blend --frames 1 --view 35:12,90:8 --target 'obj("car").matrix @ Vector((0, 0, 0.6))' --dist 7.5 --ref refs/dodge600/front_left.jpg,refs/dodge600/side.jpg`
+6. **Compare side by side and look.** `mk look --frames 1 --view 35:12,90:8 --target 'obj("car").matrix @ Vector((0, 0, 0.6))' --dist 7.5 --ref refs/dodge600/front_left.jpg,refs/dodge600/side.jpg`
    writes `ref.jpg`: photo i beside view i at the same height. Choose `yaw:elev` to match the photo's angle (the photo's horizon and perspective tell you), then compare silhouette and
    proportion first (wheelbase, hood length, roofline, stance), surface detail second. Open the image. A passing `form` number means no boxes, not the right car.
 
 ## Debugging
 
-- `MK_KEEP_JOBS=1 mk ...` keeps `~/.cache/mk/jobs/<id>/` (job, result, Blender log) even on success.
-- `mk check --keep-sample` keeps the sampled `.npz` and its JSON reply in `~/.cache/mk/samples/` for your own numpy.
-- A failing Blender job prints `error`, `log` (path) and `trace`; read the log before retrying.
-- `mk build --until STAGE` and `--skip STAGE` bisect a build; `mk doctor` checks the environment (`--fix` restores mmd_tools' wheels).
-- `mk build` builds natively (no Blender, seconds to a minute) unless the project asks for something only Blender does,
-  which it says in one line; `mk check`, `mk q`, `mk grip`, `mk look` and `mk render` read that build. `mk build
-  --blender` when you need the .blend: a Blender engine (`--engine eevee`, `cycles`, `workbench`), `mk serve`.
+- `mk build --until STAGE` and `--skip STAGE` bisect a build; `mk doctor` checks the environment.
+- `mk q 'EXPR' --frames A:B` prints any value of the built scene; `mk shape FILE` says what is wrong with a prop before a build.
 
 ## Pitfalls
 
@@ -815,7 +819,7 @@ Models and rigs:
 - mmd_tools gives bones without a tail target a 0.08 m tail; never use bone tails as physical lengths.
 - mmd_tools adds `_dummy_` / `_shadow_` helper bones and non-bone vertex groups (`mmd_edge_scale`, `mmd_vertex_order`); rig.json marks the former and quirks list the latter.
 - Many PMX hair joints are fully locked (zero angular range): Bullet swings such chains as rigid sticks. That is why a cast member's chains are solved by the sim stage instead (`physics = "mk"`).
-- A Blender started with `--factory-startup` can delete mmd_tools' bundled wheels and break PMX import everywhere; run `mk doctor --fix`.
+
 - MMD models hide their drawn expressions (star and heart eyes, a blush, tears, `><`) a hair behind the skin and bring them out with a morph: a camera that starts at 2 cm shows them all at once through the face from a couple of metres away. The clip stage starts every shot camera at half the depth of the nearest thing it sees on each frame, and `mk look`'s orbit views do the same ([Clip ranges](design.md#clip-ranges)); `mk build --skip clip` brings the bug back.
 
 The build:
@@ -824,19 +828,16 @@ The build:
   built (`look = "camera"` in `[perform.<cast>]` fails). Aim at a bone or a point instead.
 - An empty `[pose.rin]` table does nothing, and a standing pose needs explicit feet targets (`{cast = "rin", point = [x, y, 0]}`): `feet = "floor"` or `"seat"` without a `sit` fails.
 - `mk look` removes the timeline markers for debug views (they switch cameras every frame) and keeps them for the cut; its orbit camera clips at 100 m and cuts far skylines away.
-- A silhouette, vector or reflection shot is a finished flat frame on disk (composed inside the render job): `--no-styles` shows the lit scene instead, in `mk look` and `mk render`.
+- A silhouette, vector or reflection shot is a finished flat frame on disk (composed inside the render job): `--no-styles` shows the lit scene instead, in `mk look`.
 - After editing a `[[transition]]` or `[[insert]]` run `mk build` again (the cameras of the shots that lend frames are keyed at build; `mk render` tells you when they are not).
-- A scripted driver is an animation that needs no Python only while its expression is a Blender *simple expression*, and Blender stores at most 255 characters of it (a longer one is silently cut there and then fails).
-  `%`, `**`, `sign` and `copysign` are not simple (`fmod`, `pow`, `floor`, `clamp`, `smoothstep`, `lerp`, `min`, `max`, `abs`, `sin`, `cos`, `radians`, `sqrt`, `if ... else`, `and`, `or` are); check
-  `driver.is_simple_expression` and `is_valid`, and split a long formula over driven custom properties of the object (the hearts prop's `age`, `u` and `pin`).
-- A prop over 600 000 triangles is not measured by the form guard; a pmx or appended `.blend` prop is never measured.
-- `mk serve` keeps the scene it loaded: re-run it after the file changes on disk. Only `q`, `check` and `grip` use it.
+- A driver's expression is a *simple expression* of at most 255 characters. `%`, `**`, `sign` and `copysign` are not simple (`fmod`, `pow`, `floor`, `clamp`, `smoothstep`, `lerp`, `min`, `max`, `abs`, `sin`, `cos`, `radians`, `sqrt`, `if ... else`, `and`, `or` are); split a long formula over driven custom properties of the object (the hearts prop's `age`, `u` and `pin`).
+- A prop over 600 000 triangles is not measured by the form guard; a pmx or glTF prop and a packed part are never measured.
 
 Renders and post:
 
 - Frames and layers are claimed with an empty file, so a stopped render resumes. After a `mk build`, `mk render` draws again every frame and layer that is older than the scene (the report's `stale`; `--keep` takes them as they are): a video is never old frames under a new sound track. An mkr render keeps the frames the build left as they were (the report's `reused`: each frame's key in `keys.json` says what it shows): after a change to one character's motion it draws her frames from the change on, not the scenes without her; a change to a material, a mesh or the cut is part of every frame. So fix a shot, build, render, and only that much is drawn. A change that does not go through the build is not seen that way: delete `renders/<preset>` then.
 - When one clip holds several scenes (takes), each with its own cast, show each member only during her own scene: `[[cast]] shows = [[from, to]]`, her scene's clip seconds. Then a change to her motion draws her own scene's frames again and none of the others'; without it her hair keeps moving in the scenes she is not in, and all of them are drawn again. Out of view she only ever reached the other scenes through their lights' shadows (on a two-scene show 60 m apart, hiding her changed no pixel). Placing the scenes far apart does not do it: a character out of view and beyond the lights' reach still counts in their shadows.
-- Use static fonts: Blender reads a variable font's default instance (`python -m mkmmd.fontinst` pins the axes).
+- A variable font is set at its default unless its axes stand behind its name: `font = "fraunces@wght=640"`.
 - A fast move (a spin, a windmill, a kick, a step) is judged from every one of its frames at full size, in the shot's own camera, before anyone is shown it: a sheet of small tiles hides an arm across a face, a hand flipped over for three frames, a foot in the floor. A draft has no motion blur, so anything that travels more than a hand's width a frame strobes.
 - `strum`'s `windmill` keeps the hand in the plane of the strings: its circle lies in front of the player, not beside her as a real one does. On a small player or a guitar worn high it crosses her chest and her face; the build warns (`head_cm` in the report) and it is better left out there.
 

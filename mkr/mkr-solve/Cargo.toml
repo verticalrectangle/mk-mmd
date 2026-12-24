@@ -1,6 +1,6 @@
 [package]
 name = "mkr-solve"
-description = "mk-mmd's hair and cloth solver (mkmmd.solvers.strands) on the GPU: wgpu compute, one workgroup per solve"
+description = "mk's solvers: hair and skirts, cords, straps and grips on the processor"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,17 +9,10 @@ publish.workspace = true
 [lib]
 path = "src/lib.rs"
 
-[[bin]]
-name = "mkr-solve"
-path = "src/main.rs"
-
 [dependencies]
 anyhow.workspace = true
-bytemuck.workspace = true
-mkr-gpulock.workspace = true
-pollster.workspace = true
+mk-base.workspace = true
+serde.workspace = true
+glam.workspace = true
+rayon.workspace = true
 serde_json.workspace = true
-wgpu.workspace = true
-
-[dev-dependencies]
-naga.workspace = true

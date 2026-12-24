@@ -1,4 +1,4 @@
-//! camcorder: a home video tape (mkmmd.picturefx.tape) with its stamp (picturefx.stamp_inks, laid as fx/inks.rs lays a
+//! camcorder: a home video tape (picturefx.tape) with its stamp (picturefx.stamp_inks, laid as fx/inks.rs lays a
 //! label's), mixed in by the strength (shaders/fx_camcorder.wgsl). Python draws the tape's random parts as
 //! picturefx.tape_draws draws them (the noise before it is stretched over the picture, each line's tear, the tracking
 //! band's snow) and works out each line's wash and scanline; mkr-post plays the tape as OpenCV does: YCrCb, the soft

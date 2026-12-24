@@ -1,7 +1,8 @@
 //! The pencil look finished on the GPU (sketch.rs says from what; shaders/sketch.wgsl draws it): a vector job's passes
 //! handed over where they are drawn (`hand_ids`, `hand_pixels`, `hand_type`), then in one submission the masks
-//! (`_vector_slots`' lines, `_lit`, the dense graphite's page), each stroke's grain and ink, the box down to the frame
-//! with the type laid over it; the frame's 8-bit RGBA read back.
+//! (`_vector_slots`' lines, `_lit`, the dense graphite's page), each stroke's grain, then the strokes laid on, boxed
+//! down to the frame with the type over it; the frame's 8-bit RGBA read back. A sketch's random fields hold for as long
+//! as its drawing does (its `step`: five frames of a 60 fps clip drawn on twelves): kept from job to job.
 
 use anyhow::{Context, Result, bail};
 use bytemuck::{Pod, Zeroable};
@@ -14,22 +15,24 @@ use crate::sketch::{self, CELL, Finish, Widths};
 const WGSL: &str = include_str!("shaders/sketch.wgsl");
 const BINDINGS: u32 = 19;
 const UNIFORM: u32 = 0;
-const READ_ONLY: [u32; 9] = [5, 9, 10, 11, 13, 15, 16, 17, 18];
+const READ_ONLY: [u32; 10] = [5, 7, 9, 10, 11, 13, 15, 16, 17, 18];
 
-// sketch.wgsl's bits
-const COVER: u32 = 1;
-const EOUT: u32 = 2;
-const EIN: u32 = 4;
-const LIT0: u32 = 8;
-const OPEN1: u32 = 256;
-const OPEN2: u32 = 512;
-const CLOSE1: u32 = 1024;
-const LIT: u32 = 2048;
-const DIN: u32 = 4096;
-const DCOV: u32 = 8192;
-const DOUT: u32 = 16384;
-const LINES: u32 = 32768;
-const DLINES: u32 = 65536;
+// sketch.wgsl's masks, a plane of bits each
+const COVER: u32 = 0;
+const EOUT: u32 = 1;
+const EIN: u32 = 2;
+const LIT0: u32 = 3;
+const OPEN1: u32 = 6;
+const OPEN2: u32 = 7;
+const CLOSE1: u32 = 8;
+const LIT: u32 = 9;
+const DIN: u32 = 10;
+const DCOV: u32 = 11;
+const DOUT: u32 = 12;
+const LINES: u32 = 13;
+const DLINES: u32 = 14;
+/// Its planes, and a sheet's after them (sheet_gpu.rs).
+const PLANES: u64 = 20;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable, Default)]
@@ -51,11 +54,55 @@ struct FrameGpu {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable, Default)]
-struct Op {
-    a: [u32; 4],
-    b: [u32; 4],
-    f: [f32; 4],
-    c: [u32; 4],
+pub(crate) struct Op {
+    pub a: [u32; 4],
+    pub b: [u32; 4],
+    pub f: [f32; 4],
+    pub c: [u32; 4],
+}
+
+/// A stroke as sketch.wgsl reads it (`Stroke`: laid out as an Op).
+type StrokeGpu = Op;
+
+/// A stroke drawn: its number, whether it is dense, its grids (dy, dx, pressure) in `Fields::grids`, its grain's first
+/// run in `Fields::states` and how many, its generator's increment.
+struct Stroke {
+    number: u32,
+    dense: bool,
+    grids: [u32; 3],
+    states: u32,
+    runs: u32,
+    inc: [u32; 4],
+}
+
+/// The random fields of a sketch's drawing (`sketch::fields`, stroke by stroke as _sketch draws them), and whether its
+/// grain is in the kit's buffer.
+struct Fields {
+    /// Seed, step, strokes, dense strokes, whether there is grain, the passes' size.
+    key: (u64, u64, u32, u32, bool, usize, usize),
+    grids: wgpu::Buffer,
+    states: wgpu::Buffer,
+    strokes: Vec<Stroke>,
+    grained: bool,
+}
+
+impl Fields {
+    fn new(device: &wgpu::Device, key: (u64, u64, u32, u32, bool, usize, usize), sk: &sketch::Pencil) -> Fields {
+        let (_, _, plain, dense, _, w, h) = key;
+        let (mut grids, mut states, mut strokes) = (Vec::<f32>::new(), Vec::<[u32; 4]>::new(), Vec::new());
+        for (number, dense) in (0..plain).map(|s| (s, false)).chain((0..dense).map(|s| (s, true))) {
+            let f = sketch::fields(sk, number, dense, w, h);
+            let (at, n) = (grids.len(), f.dy.len());
+            strokes.push(Stroke { number, dense, grids: [at as u32, (at + n) as u32, (at + 2 * n) as u32],
+                                  states: states.len() as u32, runs: f.grain.len() as u32, inc: f.inc });
+            grids.extend_from_slice(&f.dy);
+            grids.extend_from_slice(&f.dx);
+            grids.extend_from_slice(&f.pressure);
+            states.extend_from_slice(&f.grain);
+        }
+        Fields { key, grids: upload(device, "sketch grids", bytemuck::cast_slice(&grids)),
+                 states: upload(device, "sketch states", bytemuck::cast_slice(&states)), strokes, grained: false }
+    }
 }
 
 struct Pipes {
@@ -65,8 +112,6 @@ struct Pipes {
     marks: wgpu::ComputePipeline,
     dense_marks: wgpu::ComputePipeline,
     grain: wgpu::ComputePipeline,
-    stroke: wgpu::ComputePipeline,
-    dense: wgpu::ComputePipeline,
     finish: wgpu::ComputePipeline,
 }
 
@@ -80,8 +125,6 @@ struct Bufs {
     typeb: wgpu::Buffer,
     texb: wgpu::Buffer,
     flags: wgpu::Buffer,
-    ink: wgpu::Buffer,
-    grain: wgpu::Buffer,
     out8: wgpu::Buffer,
     read: wgpu::Buffer,
 }
@@ -102,6 +145,11 @@ pub struct SketchKit {
     found: wgpu::Buffer,
     bufs: Option<Bufs>,
     axes: Option<Axes>,
+    /// The sketch drawn last's random fields, and its strokes' grain (a float32 a pixel each, one after the other).
+    fields: Option<Fields>,
+    grain: wgpu::Buffer,
+    /// GPU timestamps of its parts with MKR_LOOK_TIMES=1 (`sketch.masks`, `sketch.grain`, `sketch.frame`).
+    pub(crate) times: Option<crate::looks_gpu::LookTimes>,
     /// A drawn tone's step tables, by its step's bits (cutout.rs Palette).
     step_tables: std::collections::BTreeMap<u64, Vec<u32>>,
     /// Whether this job's texture pass was handed over.
@@ -141,13 +189,18 @@ fn colour(c: [f64; 3]) -> [f32; 3] {
     c.map(|v| v as f32)
 }
 
-fn dispatch(pass: &mut wgpu::ComputePass, pipe: &wgpu::ComputePipeline, op: &Op, x: u32, y: u32) {
+pub(crate) fn dispatch(pass: &mut wgpu::ComputePass, pipe: &wgpu::ComputePipeline, op: &Op, x: u32, y: u32) {
     pass.set_pipeline(pipe);
     pass.set_immediates(0, bytemuck::bytes_of(op));
     pass.dispatch_workgroups(x, y, 1);
 }
 
 impl SketchKit {
+    /// The GPU milliseconds of its parts so far, summed, with MKR_LOOK_TIMES=1.
+    pub fn gpu_ms(&self) -> std::collections::BTreeMap<String, f64> {
+        self.times.as_ref().map(|t| t.ms.clone()).unwrap_or_default()
+    }
+
     pub fn new(gpu: &Gpu) -> Result<SketchKit> {
         let device = &gpu.device;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("sketch"), source: wgpu::ShaderSource::Wgsl(WGSL.into()) });
@@ -174,7 +227,7 @@ impl SketchKit {
             cache: gpu.cache.as_ref(),
         });
         let pipes = Pipes { take, prep: p("prep"), dilate: p("dilate"), marks: p("marks"), dense_marks: p("dense_marks"),
-                            grain: p("grain_fill"), stroke: p("stroke"), dense: p("dense"), finish: p("finish") };
+                            grain: p("grain_fill"), finish: p("finish") };
         let frame = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("sketch frame"),
             size: std::mem::size_of::<FrameGpu>() as u64,
@@ -184,16 +237,26 @@ impl SketchKit {
         let units: Vec<f32> = (0..256).map(unit).collect();
         let units = upload(device, "sketch units", bytemuck::cast_slice(&units));
         let found = buffer(device, "sketch found", 16, wgpu::BufferUsages::empty());
-        Ok(SketchKit { bgl, tbgl, pipes, frame, units, found, bufs: None, axes: None, step_tables: Default::default(), has_tex: false, w: 0, h: 0, fw: 0, fh: 0, has_type: false })
+        let grain = buffer(device, "sketch grain", 16, wgpu::BufferUsages::empty());
+        Ok(SketchKit { bgl, tbgl, pipes, frame, units, found, bufs: None, axes: None, fields: None, grain, times: crate::looks_gpu::LookTimes::new(gpu), step_tables: Default::default(), has_tex: false, w: 0, h: 0, fw: 0, fh: 0, has_type: false })
     }
 
     /// Take a job of passes `w` x `h` (twice the frame's size), with type laid over it or not: room for its passes.
     pub fn begin(&mut self, gpu: &Gpu, w: usize, h: usize, has_type: bool) {
+        self.room(gpu, [w, h], [w / crate::cutout::SCALE, h / crate::cutout::SCALE], has_type);
+    }
+
+    /// Take a job of a `fw` x `fh` frame and no passes of a drawing.
+    pub(crate) fn begin_bare(&mut self, gpu: &Gpu, fw: usize, fh: usize) {
+        self.room(gpu, [2, 2], [fw, fh], false);
+    }
+
+    fn room(&mut self, gpu: &Gpu, [w, h]: [usize; 2], [fw, fh]: [usize; 2], has_type: bool) {
         let device = &gpu.device;
-        let (fw, fh) = (w / crate::cutout::SCALE, h / crate::cutout::SCALE);
         let pixels = (w * h) as u64;
         let frame_pixels = (fw * fh) as u64;
-        if self.bufs.as_ref().is_none_or(|b| b.pixels < pixels || b.frame_pixels < frame_pixels) {
+        let words = PLANES * 4 * (w.div_ceil(32) * h) as u64;
+        if self.bufs.as_ref().is_none_or(|b| b.pixels < pixels || b.frame_pixels < frame_pixels || b.flags.size() < words) {
             let none = wgpu::BufferUsages::empty();
             self.bufs = Some(Bufs {
                 pixels,
@@ -203,9 +266,7 @@ impl SketchKit {
                 shadeb: buffer(device, "sketch shade", 4 * pixels, none),
                 typeb: buffer(device, "sketch type", 4 * frame_pixels, none),
                 texb: buffer(device, "sketch tex", 4 * pixels, none),
-                flags: buffer(device, "sketch flags", 8 * pixels, none),
-                ink: buffer(device, "sketch ink", 4 * pixels, none),
-                grain: buffer(device, "sketch grain", 4 * pixels, none),
+                flags: buffer(device, "sketch flags", PLANES * 4 * (w.div_ceil(32) * h) as u64, none),
                 out8: buffer(device, "sketch out", 4 * frame_pixels, wgpu::BufferUsages::COPY_SRC),
                 read: device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("sketch read"),
@@ -252,6 +313,87 @@ impl SketchKit {
         self.bufs.as_ref().expect("sketch begun")
     }
 
+    pub(crate) fn layout(&self) -> &wgpu::BindGroupLayout {
+        &self.bgl
+    }
+
+    /// The size of the passes begun last.
+    pub(crate) fn size(&self) -> (usize, usize) {
+        (self.w, self.h)
+    }
+
+    /// The buffer a frame is read back from (`hand_out`).
+    pub(crate) fn read(&self) -> &wgpu::Buffer {
+        &self.bufs().read
+    }
+
+    pub(crate) fn step_tables(&mut self) -> &mut std::collections::BTreeMap<u64, Vec<u32>> {
+        &mut self.step_tables
+    }
+
+    /// sketch.wgsl's bindings for a drawing without a pencil: its ids and tones.
+    pub(crate) fn group_of(&self, device: &wgpu::Device, pal: &Palette) -> wgpu::BindGroup {
+        let ids = upload(device, "sketch ids", bytemuck::cast_slice(&pal.ids));
+        // the shader has no word for a list of none
+        let none = [[0u32; 8]];
+        let tones = upload(device, "sketch tones", bytemuck::cast_slice(if pal.tones.is_empty() { &none } else { &pal.tones }));
+        let colors = upload(device, "sketch colors", bytemuck::cast_slice(&pal.colors));
+        let steps = upload(device, "sketch steps", bytemuck::cast_slice(&pal.steps));
+        let strokes = upload(device, "sketch strokes", bytemuck::bytes_of(&StrokeGpu::default()));
+        self.main_group(device, &ids, &strokes, &self.units, &self.units, [&tones, &colors, &steps])
+    }
+
+    /// What every drawing's shaders read of the job begun last.
+    fn frame_of(&self, shade_level: u32, ids: usize) -> FrameGpu {
+        let (step, rel) = (sketch::split(sketch::BREAK_STEP), sketch::split(sketch::BREAK_REL));
+        FrameGpu {
+            size: [self.w as u32, self.h as u32, self.fw as u32, self.fh as u32],
+            misc: [shade_level, ids as u32, self.has_type as u32, 0],
+            mult: sketch::words(crate::nprng::PCG_MULT),
+            depth: [step[0], step[1], rel[0], rel[1]],
+            fill: [0, self.has_tex as u32, 0, 0],
+            ..Default::default()
+        }
+    }
+
+    pub(crate) fn write_frame(&self, gpu: &Gpu, shade_level: u32, ids: usize) {
+        gpu.queue.write_buffer(&self.frame, 0, bytemuck::bytes_of(&self.frame_of(shade_level, ids)));
+    }
+
+    /// The frame drawn, recorded for who takes it on the GPU, else into the buffer it is read back from.
+    pub(crate) fn hand_out(&self, device: &wgpu::Device, enc: &mut wgpu::CommandEncoder, writer: Option<&crate::output::Writer>)
+                           -> Option<crate::output::Handed> {
+        let b = self.bufs();
+        let handed = writer.and_then(|to| to.hand(device, enc, &b.out8, self.fw as u32, self.fh as u32, crate::output::Layout::Rgbx));
+        if handed.is_none() {
+            enc.copy_buffer_to_buffer(&b.out8, 0, &b.read, 0, 4 * (self.fw * self.fh) as u64);
+        }
+        handed
+    }
+
+    /// Plane `src` (inverted or not) dilated into plane `dst` (inverted or not): a thread a word, 8 x 8 of them a group.
+    pub(crate) fn dilate(&self, pass: &mut wgpu::ComputePass, [src, dst]: [u32; 2], inv: [bool; 2], r: Round) {
+        let op = Op { a: [src, dst, 0, 0], b: [inv[0] as u32, inv[1] as u32, r.square, r.steps], ..Default::default() };
+        dispatch(pass, &self.pipes.dilate, &op, (self.w as u32).div_ceil(32 * 8), (self.h as u32).div_ceil(8));
+    }
+
+    /// The masks of a drawing's lines, and with `lit` of where its light reaches.
+    pub(crate) fn masks(&self, pass: &mut wgpu::ComputePass, widths: &Widths, lit: bool) {
+        let (x, y) = ((self.w as u32).div_ceil(32 * 8), (self.h as u32).div_ceil(8));
+        dispatch(pass, &self.pipes.prep, &Op::default(), (self.w as u32).div_ceil(32), y);
+        if lit {
+            // _lit: opened (no lit slivers), then closed (no shadow pinholes)
+            self.dilate(pass, [LIT0, OPEN1], [true, false], widths.lit);
+            self.dilate(pass, [OPEN1, OPEN2], [true, false], widths.lit);
+            self.dilate(pass, [OPEN2, CLOSE1], [false, false], widths.lit);
+            self.dilate(pass, [CLOSE1, LIT], [true, true], widths.lit);
+        }
+        self.dilate(pass, [EIN, DIN], [false; 2], widths.inner);
+        self.dilate(pass, [COVER, DCOV], [false; 2], widths.cover);
+        self.dilate(pass, [EOUT, DOUT], [false; 2], widths.outline);
+        dispatch(pass, &self.pipes.marks, &Op::default(), x, y);
+    }
+
     /// The id pass's targets (an R32Uint id and an R32Float planar depth per pixel, `begin`'s size) taken as the pass
     /// file holds them, recorded into `enc`.
     pub fn hand_ids(&self, device: &wgpu::Device, enc: &mut wgpu::CommandEncoder, ids: &wgpu::TextureView, depth: &wgpu::TextureView) {
@@ -262,7 +404,7 @@ impl SketchKit {
                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(depth) }],
         });
         let u = &self.units;
-        let bg = self.main_group(device, u, u, u, [u, u, u]);
+        let bg = self.main_group(device, u, u, u, u, [u, u, u]);
         let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("sketch take"), timestamp_writes: None });
         pass.set_bind_group(0, &bg, &[]);
         pass.set_bind_group(1, &tg, &[]);
@@ -283,13 +425,14 @@ impl SketchKit {
         enc.copy_buffer_to_buffer(pixels, 0, &self.bufs().typeb, 0, 4 * (self.fw * self.fh) as u64);
     }
 
-    /// sketch.wgsl's bindings with this job's tables: its ids' groups and hatch, the random grids, the grain's states.
-    fn main_group(&self, device: &wgpu::Device, idinfo: &wgpu::Buffer, grids: &wgpu::Buffer, states: &wgpu::Buffer,
+    /// sketch.wgsl's bindings with this job's tables: its ids' groups and hatch, its strokes, the random grids, the
+    /// grain's states.
+    fn main_group(&self, device: &wgpu::Device, idinfo: &wgpu::Buffer, strokes: &wgpu::Buffer, grids: &wgpu::Buffer, states: &wgpu::Buffer,
                   fill: [&wgpu::Buffer; 3]) -> wgpu::BindGroup {
         let b = self.bufs();
         let axes = &self.axes.as_ref().expect("sketch begun").buf;
         let bufs: [&wgpu::Buffer; BINDINGS as usize] = [&self.frame, &b.idb, &b.depthb, &b.shadeb, &b.typeb, idinfo, &b.flags,
-                                                         &b.ink, &b.grain, grids, axes, states, &b.out8, &self.units, &self.found,
+                                                         strokes, &self.grain, grids, axes, states, &b.out8, &self.units, &self.found,
                                                          &b.texb, fill[0], fill[1], fill[2]];
         let entries: Vec<wgpu::BindGroupEntry> = bufs.iter().enumerate()
             .map(|(i, buf)| wgpu::BindGroupEntry { binding: i as u32, resource: buf.as_entire_binding() }).collect();
@@ -299,11 +442,22 @@ impl SketchKit {
     /// Draw the job begun last (`begin`, its passes handed over) as `fin` says, and read its frame back: (width,
     /// height, RGBA rows).
     pub fn finish(&mut self, gpu: &Gpu, fin: &Finish, counts: &mut crate::looks_gpu::LookCounts) -> Result<(u32, u32, Vec<u8>)> {
+        let (index, _) = self.draw(gpu, fin, None, counts)?;
+        let t = std::time::Instant::now();
+        let out = map_read_from(gpu, &self.bufs().read, 4 * (self.fw * self.fh) as u64, Some(index))?;
+        counts.time("sketch_out", t);
+        Ok((self.fw as u32, self.fh as u32, out))
+    }
+
+    /// The job begun last drawn as `fin` says, submitted: its frame in the readback buffer, or handed to a `writer`
+    /// whose pictures are taken on the GPU.
+    pub fn draw(&mut self, gpu: &Gpu, fin: &Finish, writer: Option<&crate::output::Writer>,
+                counts: &mut crate::looks_gpu::LookCounts) -> Result<(wgpu::SubmissionIndex, Option<crate::output::Handed>)> {
         let t = std::time::Instant::now();
         let device = &gpu.device;
         let (w, h) = (self.w, self.h);
         let px = sketch::px_of(w, h);
-        let widths = Widths::of(fin, w, h);
+        let widths = Widths::of(&fin.lines, w, h);
         let (pencil, fill) = match (&fin.sketch, &fin.fill) {
             (Some(p), None) => (Some(p), None),
             (None, Some(f)) => (None, Some(f)),
@@ -311,25 +465,39 @@ impl SketchKit {
         };
         let hatch = pencil.is_some_and(|p| p.hatch > 0.0);
         let dense = pencil.is_some() && fin.ids.iter().any(|i| i[1] == 1);
-        // the random fields, stroke by stroke as _sketch draws them
-        let mut grids: Vec<f32> = Vec::new();
-        let mut states: Vec<[u32; 4]> = Vec::new();
-        let mut strokes = Vec::new();
+        let ax = self.axes.as_ref().context("no sketch axes")?.at;
+        let cols = |cell: f64| sketch::grid_shape(w, h, cell).1 as u32;
+        let (gw, gwp) = (cols(CELL * px), cols(4.0 * CELL * px));
+        let mut laid: Vec<StrokeGpu> = Vec::new();
         if let Some(sk) = pencil {
-            for (count, is_dense) in [(sk.strokes, false), (if dense { sk.dense_strokes } else { 0 }, true)] {
-                for s in 0..count {
-                    let f = sketch::fields(sk, s, is_dense, w, h);
-                    let at = [grids.len() as u32, (grids.len() + f.dy.len()) as u32, (grids.len() + 2 * f.dy.len()) as u32,
-                              states.len() as u32];
-                    grids.extend_from_slice(&f.dy);
-                    grids.extend_from_slice(&f.dx);
-                    grids.extend_from_slice(&f.pressure);
-                    let runs = f.grain.len() as u32;
-                    states.extend_from_slice(&f.grain);
-                    strokes.push((s, is_dense, at, runs, f.inc));
-                }
+            let key = (sk.seed, sk.step, sk.strokes, if dense { sk.dense_strokes } else { 0 }, sk.grain > 0.0, w, h);
+            if self.fields.as_ref().is_none_or(|f| f.key != key) {
+                self.fields = Some(Fields::new(device, key, sk));
+            }
+            let fields = self.fields.as_mut().context("no sketch fields")?;
+            let grain = 4 * (w * h * fields.strokes.len()) as u64;
+            if sk.grain > 0.0 && self.grain.size() < grain {
+                self.grain = buffer(device, "sketch grain", grain, wgpu::BufferUsages::empty());
+                fields.grained = false;
+            }
+            for (slot, s) in fields.strokes.iter().enumerate() {
+                let grain = if s.runs > 0 { 1 + slot as u32 } else { 0 };
+                let [dy, dx, pressure] = s.grids;
+                laid.push(if s.dense {
+                    let t = sk.turns.get(s.number as usize)
+                        .with_context(|| format!("sketch: no turn for dense stroke {}", s.number))?;
+                    StrokeGpu { a: [s.number, dy, dx, 0], b: [0, grain, 1, 0], f: [t[0], t[1], 0.0, 0.0], c: [gw, ax[0], ax[1], 0] }
+                } else {
+                    StrokeGpu { a: [s.number, dy, dx, ax[2]], b: [pressure, grain, 0, ax[3]], f: [0.0; 4],
+                                c: [gw, ax[0], ax[1], gwp] }
+                });
             }
         }
+        let count = laid.len() as u32;
+        if laid.is_empty() {
+            laid.push(StrokeGpu::default());
+        }
+        let strokeb = upload(device, "sketch strokes", bytemuck::cast_slice(&laid));
         let (ids, pal) = match fill {
             Some(f) => {
                 let pal = Palette::of(&fin.ids, &f.tones, &mut self.step_tables)?;
@@ -339,8 +507,6 @@ impl SketchKit {
         };
         let ids = if ids.is_empty() { vec![[0, 0]] } else { ids };
         let idinfo = upload(device, "sketch ids", bytemuck::cast_slice(&ids));
-        let gridb = upload(device, "sketch grids", bytemuck::cast_slice(&grids));
-        let stateb = upload(device, "sketch states", bytemuck::cast_slice(&states));
         let (toneb, colorb, stepb) = match &pal {
             Some(p) => (upload(device, "sketch tones", bytemuck::cast_slice(&p.tones)),
                         upload(device, "sketch colors", bytemuck::cast_slice(&p.colors)),
@@ -348,74 +514,51 @@ impl SketchKit {
             None => (upload(device, "sketch tones", &[0; 32]), upload(device, "sketch colors", &[0; 16]),
                      upload(device, "sketch steps", &[0; 16])),
         };
-        let bg = self.main_group(device, &idinfo, &gridb, &stateb, [&toneb, &colorb, &stepb]);
-        let b = self.bufs();
-        let ax = self.axes.as_ref().context("no sketch axes")?.at;
-        let cols = |cell: f64| sketch::grid_shape(w, h, cell).1 as u32;
-        let (gw, gwp) = (cols(CELL * px), cols(4.0 * CELL * px));
+        let (gridb, stateb) = match (&self.fields, pencil) {
+            (Some(f), Some(_)) => (&f.grids, &f.states),
+            _ => (&self.units, &self.units),
+        };
+        let bg = self.main_group(device, &idinfo, &strokeb, gridb, stateb, [&toneb, &colorb, &stepb]);
+        let mut times = self.times.take();
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("sketch") });
-        enc.clear_buffer(&b.ink, 0, Some(4 * (w * h) as u64));
         enc.clear_buffer(&self.found, 0, None);
-        let mut half = 0u32;
+        if let Some(t) = times.as_mut() {
+            t.mark(&mut enc, "sketch.masks");
+        }
         {
-            let (x, y) = ((w as u32).div_ceil(16), (h as u32).div_ceil(16));
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("sketch"), timestamp_writes: None });
             pass.set_bind_group(0, &bg, &[]);
-            dispatch(&mut pass, &self.pipes.prep, &Op::default(), x, y);
-            let pipe = &self.pipes.dilate;
-            // bit `src` (inverted or not) of the half the masks are in dilated into bit `dst` (inverted or not) of the other
-            let dil = |pass: &mut wgpu::ComputePass, half: &mut u32, src: u32, inv_src: bool, dst: u32, inv_dst: bool, r: Round| {
-                let op = Op { a: [src, dst, *half, 0], b: [inv_src as u32, inv_dst as u32, r.square, r.steps], ..Default::default() };
-                dispatch(pass, pipe, &op, x, y);
-                *half ^= 1;
-            };
-            if hatch || fill.is_some() {
-                // _lit: opened (no lit slivers), then closed (no shadow pinholes)
-                dil(&mut pass, &mut half, LIT0, true, OPEN1, false, widths.lit);
-                dil(&mut pass, &mut half, OPEN1, true, OPEN2, false, widths.lit);
-                dil(&mut pass, &mut half, OPEN2, false, CLOSE1, false, widths.lit);
-                dil(&mut pass, &mut half, CLOSE1, true, LIT, true, widths.lit);
-            }
-            dil(&mut pass, &mut half, EIN, false, DIN, false, widths.inner);
-            dil(&mut pass, &mut half, COVER, false, DCOV, false, widths.cover);
-            dil(&mut pass, &mut half, EOUT, false, DOUT, false, widths.outline);
-            let marks = Op { a: [0, 0, half, 0], ..Default::default() };
-            dispatch(&mut pass, &self.pipes.marks, &marks, x, y);
+            self.masks(&mut pass, &widths, hatch || fill.is_some());
             if dense {
-                dil(&mut pass, &mut half, LINES, false, DLINES, false, widths.dense);
-                let marks = Op { a: [0, 0, half, 0], ..Default::default() };
-                dispatch(&mut pass, &self.pipes.dense_marks, &marks, x, y);
+                self.dilate(&mut pass, [LINES, DLINES], [false; 2], widths.dense);
+                dispatch(&mut pass, &self.pipes.dense_marks, &Op::default(), (w as u32).div_ceil(32 * 8), (h as u32).div_ceil(8));
             }
-            for &(s, is_dense, at, runs, inc) in &strokes {
-                let grain = runs > 0;
-                if grain {
-                    let op = Op { a: [at[3], 0, 0, 0], c: inc, ..Default::default() };
-                    dispatch(&mut pass, &self.pipes.grain, &op, runs.div_ceil(64), 1);
-                }
-                if is_dense {
-                    let turns = &pencil.context("no pencil")?.turns;
-                    let t = turns.get(s as usize).with_context(|| format!("sketch: no turn for dense stroke {s}"))?;
-                    let op = Op { a: [s, at[0], at[1], 0], b: [0, grain as u32, half, 0], f: [t[0], t[1], 0.0, 0.0],
-                                  c: [gw, ax[0], ax[1], 0] };
-                    dispatch(&mut pass, &self.pipes.dense, &op, x, y);
-                } else {
-                    let op = Op { a: [s, at[0], at[1], ax[2]], b: [at[2], grain as u32, half, ax[3]], f: [0.0; 4],
-                                  c: [gw, ax[0], ax[1], gwp] };
-                    dispatch(&mut pass, &self.pipes.stroke, &op, x, y);
-                }
-            }
-            dispatch(&mut pass, &self.pipes.finish, &Op::default(), (self.fw as u32).div_ceil(16), (self.fh as u32).div_ceil(16));
         }
-        let (step, rel) = (sketch::split(sketch::BREAK_STEP), sketch::split(sketch::BREAK_REL));
+        if let Some(t) = times.as_mut() {
+            t.mark(&mut enc, "sketch.grain");
+        }
+        if let (Some(f), Some(_)) = (&self.fields, pencil) {
+            if !f.grained {
+                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("sketch grain"), timestamp_writes: None });
+                pass.set_bind_group(0, &bg, &[]);
+                for (slot, s) in f.strokes.iter().enumerate().filter(|(_, s)| s.runs > 0) {
+                    let op = Op { a: [s.states, slot as u32, 0, 0], c: s.inc, ..Default::default() };
+                    dispatch(&mut pass, &self.pipes.grain, &op, s.runs.div_ceil(64), 1);
+                }
+            }
+        }
+        if let Some(t) = times.as_mut() {
+            t.mark(&mut enc, "sketch.frame");
+        }
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("sketch frame"), timestamp_writes: None });
+            pass.set_bind_group(0, &bg, &[]);
+            let op = Op { a: [count, 0, 0, 0], ..Default::default() };
+            dispatch(&mut pass, &self.pipes.finish, &op, (self.fw as u32).div_ceil(16), (self.fh as u32).div_ceil(16));
+        }
         let rgba = |c: [f64; 3]| [c[0] as f32, c[1] as f32, c[2] as f32, 0.0];
-        let mut fr = FrameGpu {
-            size: [w as u32, h as u32, self.fw as u32, self.fh as u32],
-            misc: [fin.shade_level, ids.len() as u32, self.has_type as u32, hatch as u32],
-            mult: sketch::words(crate::nprng::PCG_MULT),
-            depth: [step[0], step[1], rel[0], rel[1]],
-            fill: [fill.is_some() as u32, self.has_tex as u32, half, 0],
-            ..Default::default()
-        };
+        let mut fr = self.frame_of(fin.shade_level, ids.len());
+        (fr.misc[3], fr.fill[0]) = (hatch as u32, fill.is_some() as u32);
         if let Some(sk) = pencil {
             let (paper, pen) = (colour(sk.paper), colour(sk.ink));
             let (per, dper) = (sk.hatch * px, sk.dense_hatch * px);
@@ -429,13 +572,19 @@ impl SketchKit {
             (fr.bg, fr.line, fr.inner) = (rgba(f.background), rgba(f.line), rgba(f.inner));
         }
         gpu.queue.write_buffer(&self.frame, 0, bytemuck::bytes_of(&fr));
-        let bytes = 4 * (self.fw * self.fh) as u64;
-        enc.copy_buffer_to_buffer(&b.out8, 0, &b.read, 0, bytes);
+        let handed = self.hand_out(device, &mut enc, writer);
+        if let Some(t) = times.as_mut() {
+            t.resolve(&mut enc);
+        }
         let index = gpu.queue.submit(Some(enc.finish()));
+        if let Some(t) = times.as_mut() {
+            t.collect(gpu)?;
+        }
+        self.times = times;
+        if let (Some(f), Some(_)) = (self.fields.as_mut(), pencil) {
+            f.grained = true;
+        }
         counts.time("sketch", t);
-        let t = std::time::Instant::now();
-        let out = map_read_from(gpu, &b.read, bytes, Some(index))?;
-        counts.time("sketch_out", t);
-        Ok((self.fw as u32, self.fh as u32, out))
+        Ok((index, handed))
     }
 }

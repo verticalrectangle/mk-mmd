@@ -170,7 +170,7 @@ fn unsupported() {
     let base = &cases[0].curve;
     let set = |key: &str, v: serde_json::Value| {
         let mut c = base.clone();
-        c.props.0.insert(key.into(), v);
+        c.props.0.insert(key, v.into());
         c
     };
     for (key, v, word) in [
@@ -180,15 +180,12 @@ fn unsupported() {
         ("dimensions", "2D".into(), "dimensions"),
         ("twist_mode", "TANGENT".into(), "twist_mode"),
         ("fill_mode", "HALF".into(), "fill_mode"),
-        ("bevel_factor_end", 0.5.into(), "bevel_factor_end"),
+        ("bevel_factor_start", 0.5.into(), "bevel_factor_start"),
         ("taper_object", serde_json::json!({"id_type": "OBJECT", "name": "t"}), "taper_object"),
     ] {
         let e = Tube::new(&set(key, v)).unwrap_err().to_string();
         assert!(e.contains(word), "{key}: {e}");
     }
-    let mut c = base.clone();
-    c.splines[0].kind = "BEZIER".into();
-    assert!(Tube::new(&c).unwrap_err().to_string().contains("BEZIER"));
     let mut c = set("use_fill_caps", true.into());
     c.splines.push(c.splines[0].clone());
     assert!(Tube::new(&c).unwrap_err().to_string().contains("several open splines"));

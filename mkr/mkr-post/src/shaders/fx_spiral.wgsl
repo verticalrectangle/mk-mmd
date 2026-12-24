@@ -1,6 +1,6 @@
 // needs fields.wgsl
-// spiral (mkmmd.fields.pattern; FieldFx._spiral): an op-art pattern laid on the picture by its blend, mixed in by the
-// strength and kept to its region; `pattern_fill` paints one (a collage's pattern back, mkmmd.fields.Painter) over a
+// spiral (fields.pattern; FieldFx._spiral): an op-art pattern laid on the picture by its blend, mixed in by the
+// strength and kept to its region; `pattern_fill` paints one (a collage's pattern back, fields.Painter) over a
 // plane of P.w x P.h.
 
 struct Params {

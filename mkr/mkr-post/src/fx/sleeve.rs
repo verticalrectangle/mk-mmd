@@ -1,4 +1,4 @@
-//! sleeve: a record sleeve's hard copy (mkmmd.core.sleeve; mkmmd.gpufx.sleeve works out each frame's numbers;
+//! sleeve: a record sleeve's hard copy (sleeve; sleeve works out each frame's numbers;
 //! shaders/fx_sleeve.wgsl). The figure (its layer) is copied in two inks: under `level` all is ink; a light from one
 //! side sinks the side of her away from it into one mass of ink (her silhouette blurred into a relief, its slope lit);
 //! over that a threshold that follows the picture's own mean round each pixel keeps her features; a copier's grain

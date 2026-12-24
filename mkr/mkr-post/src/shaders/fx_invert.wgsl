@@ -1,4 +1,4 @@
-// invert (mkmmd.eralook.invert; EraFx._invert): the picture inverted, its hues then turned (through OpenCV's float HSV,
+// invert (eralook.invert; EraFx._invert): the picture inverted, its hues then turned (through OpenCV's float HSV,
 // as cv2.cvtColor converts it), mixed in by the level and the region.
 
 struct Params {

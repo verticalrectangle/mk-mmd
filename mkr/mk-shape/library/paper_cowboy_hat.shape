@@ -1,0 +1,458 @@
+"""Props).
+
+    [[prop]]
+    name = "hat"
+    card = "library:paper_cowboy_hat"
+    attach = "<cast>:head"
+    attach_rot = [-90, 0, 0]                      # stands it on a head bone (+Y up); tilt it back by a few more
+    slots = { on = 13.0, holes = [[0.07, -0.035, 0.036, 0.026], [-0.075, -0.02, 0.036, 0.024]], step = 12 }
+
+    [[prop]]
+    name = "bag_floor"
+    card = "library:backpack"
+    at = [0.4, -0.3, 0.0]
+    slots = { drop = [12.2, 0.8], straps = "loose", step = 12 }
+
+    [[prop]]
+    name = "ball_1"
+    card = "library:paper_ball"
+    slots = { throw = { t = 0.0833, from = [1.2, -0.6, 1.8], to = [0.1, 0.0, 1.3], bounce = [0.6, -0.4, 0.9] }, step = 12 }
+
+Objects: the hat `<name>_hat`; the backpack `<name>_bag` under the empty `<name>_body` (the drop: its location and
+rotation about X); the desk `<name>_desk`; the notebook `<name>_book` and, with `key = true`, `<name>_page_key` (the
+right page's card, flat, in the `key` colour); the pencil `<name>_pencil`; the ball `<name>_ball` (its throw on its
+location and rotation); the closet `<name>_walls` (flat panels), `<name>_closet` (shelf, rods, coats) and `<name>_door` (origin on the hinge, opening on rotation z).
+Card and paper are flat on purpose (`mk_form_exempt`); the turned and bent pieces are forms."""
+import math
+
+import numpy as np
+
+HAT = {"seat": [0.112, 0.118], "height": 0.10, "flare": 0.07, "bulge": 0.02, "dome": 0.006, "crease": 0.022,
+       "pinch": 0.28, "brim": [0.048, 0.062], "curl": 0.075, "dip": 0.004, "card": 0.0025, "band": [0.006, 0.030],
+       "holes": [[0.07, -0.035, 0.036, 0.026], [-0.075, -0.02, 0.036, 0.024]], "lip": 0.0035}
+HAT_ROLES = {"card": "gold:text:0.25", "band": "love:text:0.35", "lip": "gold:text:0.4"}
+BAG_ROLES = {"body": "pine:text:0.3", "pocket": "pine:text:0.45", "strap": "text:pine:0.3", "loop": "text:pine:0.3"}
+DESK_ROLES = {"top": "surface:gold:0.3", "seat": "pine:surface:0.4", "frame": "subtle", "tray": "subtle:text:0.2"}
+HAT_MATS, BAG_MATS, DESK_MATS = tuple(HAT_ROLES), tuple(BAG_ROLES), tuple(DESK_ROLES)
+
+
+def _num(v, what, lo=None, hi=None):
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise ValueError(f"{what}: a number, got {v!r}")
+    if (lo is not None and v < lo) or (hi is not None and v > hi):
+        raise ValueError(f"{what}: {v!r} is outside {lo}..{hi}")
+    return float(v)
+
+
+def _vec(v, what, n=3):
+    if not isinstance(v, (list, tuple)) or len(v) != n:
+        raise ValueError(f"{what}: a list of {n} numbers, got {v!r}")
+    return [_num(x, what) for x in v]
+
+
+def common_options(slots, kind):
+    """`on`, `off` (clip seconds: shown in [on, off)), `step`, `step_from`, `size` (a uniform scale of the meshes)."""
+    o = {"on": None, "off": None, "step": 0.0, "step_from": 0.0, "size": 1.0}
+    for k in ("on", "off"):
+        if slots.get(k) is not None:
+            o[k] = _num(slots[k], f"{kind}: {k}")
+    if "step" in slots:
+        o["step"] = _num(slots["step"], f"{kind}: step", 0.0, 240.0)
+    if "step_from" in slots:
+        o["step_from"] = _num(slots["step_from"], f"{kind}: step_from")
+    if "size" in slots:
+        o["size"] = _num(slots["size"], f"{kind}: size", 0.1, 5.0)
+    return o
+
+
+def shown(o, t):
+    """Per clip second: shown in [on, off)."""
+    t = np.asarray(t, float)
+    s = np.ones(len(t), bool)
+    if o["on"] is not None:
+        s &= t >= o["on"] - 1e-9
+    if o["off"] is not None:
+        s &= t < o["off"] - 1e-9
+    return s
+
+
+def _scaled(meshes, k):
+    return meshes if k == 1.0 else [m.apply(np.eye(3) * k) for m in meshes]
+
+
+def _outward(m):
+    return m if m.volume() > 0 else m.flip()
+
+
+def _sheet(P, mat, closed_u=False, closed_v=False):
+    """Quads over a grid of points P (nu, nv, 3), (i, j) -> (i+1, j) -> (i+1, j+1) -> (i, j+1)."""
+    P = np.asarray(P, float)
+    nu, nv = P.shape[:2]
+    idx = np.arange(nu * nv).reshape(nu, nv)
+    iu = np.arange(nu if closed_u else nu - 1)
+    jv = np.arange(nv if closed_v else nv - 1)
+    I, J = np.meshgrid(iu, jv, indexing="ij")
+    I1, J1 = (I + 1) % nu, (J + 1) % nv
+    Q = np.stack([idx[I, J], idx[I1, J], idx[I1, J1], idx[I, J1]], -1).reshape(-1, 4)
+    return geo.Mesh(P.reshape(-1, 3), Q, mat=mat)
+
+
+# ===================================================================================================================
+# the paper cowboy hat
+# ===================================================================================================================
+def hat_options(slots):
+    o = common_options(slots, "paper_cowboy_hat")
+    holes = slots.get("holes", HAT["holes"])
+    if not isinstance(holes, (list, tuple)):
+        raise ValueError("paper_cowboy_hat: holes = [[x, y, rx, ry], ...] on the crown's top, in the hat's frame")
+    o["holes"] = [_vec(h, "paper_cowboy_hat: holes", 4) for h in holes]
+    for k in ("height", "curl", "dip"):
+        o[k] = _num(slots.get(k, HAT[k]), f"paper_cowboy_hat: {k}", 0.0, 0.5)
+    o["brim"] = _vec(slots.get("brim", HAT["brim"]), "paper_cowboy_hat: brim", 2)
+    o["seat"] = _vec(slots.get("seat", HAT["seat"]), "paper_cowboy_hat: seat", 2)
+    cuts = slots.get("cuts", [])
+    if not isinstance(cuts, (list, tuple)) or any(not isinstance(c, (list, tuple)) or len(c) not in (6, 7) for c in cuts):
+        raise ValueError("paper_cowboy_hat: cuts = [[x, y, rx, ry, z0, z1], ...] (an angle in degrees may follow): "
+                        "upright elliptic cylinders in the hat's frame cut out of every paper they meet")
+    o["cuts"] = [[*_vec(c[:6], "paper_cowboy_hat: cuts", 6), _num(c[6], "paper_cowboy_hat: cuts") if len(c) > 6 else 0.0]
+                 for c in cuts]
+    o["crown"] = "crown" in slots
+    o["collide"] = bool(slots.get("collide", False))
+    return o
+
+
+def brim_colliders(o, name, n=48, radius=0.008):
+    """Capsules along the brim (in the hat object's frame), for the ears' sim alone: two from the crown's foot to the
+    rolled edge at each of n angles, and a ring along the edge, so an ear's fold lies on the brim and hangs over its
+    edge instead of through it."""
+    a, b = o["seat"]
+    k = o["size"]
+    th = np.linspace(0.0, 2 * np.pi, n, endpoint=False)
+    c, s = np.cos(th), np.sin(th)
+    nx, ny = c / a, s / b
+    nl = np.hypot(nx, ny)
+    nx, ny = nx / nl, ny / nl
+    W = o["brim"][0] * c ** 2 + o["brim"][1] * s ** 2
+
+    def at(u):
+        r = -0.004 + (W + 0.004) * u
+        z = (o["curl"] * np.abs(c) ** 2.5 - o["dip"] * s ** 2) * u ** 1.6
+        return np.stack([a * c + nx * r, b * s + ny * r, z], -1) * k
+    P = [at(u) for u in (0.12, 0.55, 1.0)]
+    segs = [(P[0][i], P[1][i]) for i in range(n)] + [(P[1][i], P[2][i]) for i in range(n)] + \
+        [(P[2][i], P[2][(i + 1) % n]) for i in range(n)]
+    return [{"type": "capsule", "object": f"{name}_hat", "a": [round(float(v), 5) for v in p],
+             "b": [round(float(v), 5) for v in q], "R": radius * k, "tag": f"{name}:brim", "families": ["ears"]}
+            for p, q in segs]
+
+
+def hat_mats(o):
+    """The hat's material roles in the order its meshes index them: HAT_MATS, then `crown` when the crown's wall and
+    top are a paper of their own (slot `crown`, its colour)."""
+    return HAT_MATS + ("crown",) if o["crown"] else HAT_MATS
+
+
+def _in_cuts(o, P):
+    """[...] bool: the points P (..., 3) inside one of the hat's cuts"""
+    P = np.asarray(P, float)
+    inside = np.zeros(P.shape[:-1], bool)
+    for x, y, rx, ry, z0, z1, deg in o["cuts"]:
+        c, s = np.cos(np.radians(deg)), np.sin(np.radians(deg))
+        dx, dy = P[..., 0] - x, P[..., 1] - y
+        inside |= (((dx * c + dy * s) / rx) ** 2 + ((dy * c - dx * s) / ry) ** 2 <= 1.0) & \
+            (P[..., 2] >= z0) & (P[..., 2] <= z1)
+    return inside
+
+
+def _chains(E):
+    """Vertex chains (lists of indices) along the edges E (m, 2): closed ones repeat their first index at the end."""
+    adj = {}
+    for a, b in E:
+        adj.setdefault(int(a), []).append(int(b))
+        adj.setdefault(int(b), []).append(int(a))
+    seen, out = set(), []
+    for start in sorted(adj, key=lambda v: (len(adj[v]) != 1, v)):
+        nxt = [w for w in adj[start] if (min(start, w), max(start, w)) not in seen]
+        if not nxt:
+            continue
+        chain, v = [start], start
+        while True:
+            nxt = [w for w in adj[v] if (min(v, w), max(v, w)) not in seen]
+            if not nxt:
+                break
+            w = nxt[0]
+            seen.add((min(v, w), max(v, w)))
+            chain.append(w)
+            v = w
+        out.append(chain)
+    return out
+
+
+def _snap(o, P):
+    """P (n, 3) with each point inside a cut moved out to the cut's nearest side (its ellipse in plan, or its floor or
+    ceiling), so paper trimmed by it ends on a smooth edge"""
+    P = P.copy()
+    for _ in range(3):                                          # where cuts overlap, out of the next one too
+        for x, y, rx, ry, z0, z1, deg in o["cuts"]:
+            c, s = np.cos(np.radians(deg)), np.sin(np.radians(deg))
+            dx, dy = P[:, 0] - x, P[:, 1] - y
+            u, v = (dx * c + dy * s) / rx, (dy * c - dx * s) / ry
+            rho = np.hypot(u, v)
+            inside = (rho < 1.0) & (P[:, 2] > z0) & (P[:, 2] < z1)
+            side = (1.0 - rho) * min(rx, ry)
+            out = inside & (side <= np.minimum(P[:, 2] - z0, z1 - P[:, 2]))
+            k = np.where(out, 1.0 / np.maximum(rho, 1e-6), 1.0)
+            u, v = u * k, v * k
+            P[out, 0] = (x + rx * u * c - ry * v * s)[out]
+            P[out, 1] = (y + rx * u * s + ry * v * c)[out]
+            down = inside & ~out & (P[:, 2] - z0 <= z1 - P[:, 2])
+            P[down, 2] = z0
+            P[inside & ~out & ~down, 2] = z1
+    return P
+
+
+def _islands(F, sel):
+    """[len(F)] the size of the group of selected faces (sharing corners) each selected face belongs to (0 elsewhere)"""
+    idx = np.nonzero(sel)[0]
+    parent = {int(i): int(i) for i in idx}
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    first = {}
+    for i in idx:
+        for v in F[i]:
+            j = first.setdefault(int(v), int(i))
+            a, b = find(int(i)), find(j)
+            if a != b:
+                parent[a] = b
+    roots = np.array([find(int(i)) for i in idx])
+    _, inv, cnt = np.unique(roots, return_inverse=True, return_counts=True)
+    size = np.zeros(len(F), np.int64)
+    size[idx] = cnt[inv]
+    return size
+
+
+def _cut(o, m, rim=None):
+    """The mesh m less its faces inside a cut, the corners of the faces it trims moved onto its edge, and the cut's
+    edges as smoothed paths (only edges both of whose ends are in the vertex mask `rim`: one face of a card solid, so
+    its edge is rolled once)."""
+    F = m.Q
+    gone = _in_cuts(o, m.V[F].mean(1))
+    if not gone.any():
+        return m, []
+    gone &= _islands(F, gone) >= 8                              # a cut that only grazes a sheet leaves it whole
+    if not gone.any():
+        return m, []
+    used = np.zeros(len(m.V), bool)
+    used[F[~gone]] = True
+    V = m.V.copy()
+    V[used] = _snap(o, V[used])
+    m = geo.Mesh(V, F, mat=int(m.Qm[0]) if len(m.Qm) else 0)
+    edges = lambda Q: np.sort(np.stack([Q, np.roll(Q, -1, 1)], -1).reshape(-1, 2), 1)
+    kept = {tuple(e) for e in edges(F[~gone])}
+    # where a cut's edges touch in a point the first edge decides which way its lip goes on
+    out = edges(F[gone])
+    E = np.array([e for e in (tuple(e) for e in out[geo.set_order(out)]) if e in kept], np.int64).reshape(-1, 2)
+    if rim is not None:
+        E = E[rim[E].all(1)]
+    paths = []
+    for ch in _chains(E):
+        P = m.V[ch]
+        closed = len(ch) > 3 and ch[0] == ch[-1]
+        P = P[:-1] if closed else P
+        if len(P) < 3 or np.linalg.norm(np.diff(P, axis=0), axis=1).sum() < 0.015:   # no crumbs of lip
+            continue
+        for _ in range(3):                                      # the grid's steps smoothed out of the edge
+            Pn = (np.roll(P, 1, 0) + 2 * P + np.roll(P, -1, 0)) / 4
+            if not closed:
+                Pn[[0, -1]] = P[[0, -1]]
+            P = Pn
+        paths.append((P, closed))
+    return geo.Mesh(m.V, F[~gone], mat=int(m.Qm[0]) if len(m.Qm) else 0), paths
+
+
+def _crown_k(o, z):
+    H = o["height"]
+    return 1.0 + HAT["flare"] * z / H + HAT["bulge"] * np.sin(np.pi * np.clip(z / H, 0.0, 1.0))
+
+
+def _pinch(o, z, s):
+    """The crown's x scale where it is pinched in front (s = sin of the angle round it; front is s < 0), growing to the
+    top."""
+    return 1.0 - HAT["pinch"] * np.clip(z / o["height"], 0.0, 1.0) ** 1.5 * np.clip(-s, 0.0, 1.0) ** 2
+
+
+def crown_top(o, x, y):
+    """The crown top's height over (x, y) (the hat's frame): a low dome with a crease along y down its middle."""
+    a, b = (np.asarray(o["seat"]) * _crown_k(o, o["height"]))
+    e = np.clip((np.asarray(x) / a) ** 2 + (np.asarray(y) / b) ** 2, 0.0, 1.0)
+    return o["height"] + (1.0 - e) * (HAT["dome"] - HAT["crease"] * np.exp(-(np.asarray(x) / 0.03) ** 2))
+
+
+def _in_holes(o, x, y, grow=0.0):
+    inside = np.zeros(np.shape(x), bool)
+    for hx, hy, rx, ry in o["holes"]:
+        inside |= ((x - hx) / (rx + grow)) ** 2 + ((y - hy) / (ry + grow)) ** 2 <= 1.0
+    return inside
+
+
+def hat_meshes(o, n=96):
+    """[Mesh] of the hat in its frame: the brim (a closed card solid), the crown's wall and its top (open card, the
+    holes cut out of the top), the band, a rolled lip round each hole, then one along each cut's edge (the cuts drawn
+    finer). Materials: hat_mats(o)."""
+    card, band, lip = (HAT_MATS.index(r) for r in ("card", "band", "lip"))
+    crown = len(HAT_MATS) if o["crown"] else card
+    fine = bool(o["cuts"])
+    n = 288 if fine else n
+    a, b = o["seat"]
+    th = np.linspace(0.0, 2 * np.pi, n, endpoint=False)
+    c, s = np.cos(th), np.sin(th)
+    nx, ny = c / a, s / b
+    nl = np.hypot(nx, ny)
+    nx, ny = nx / nl, ny / nl
+    t = HAT["card"]
+    # brim: per angle a closed profile (bottom out, rolled edge, top back), curling up at the sides (+-x)
+    ns = 20 if fine else 10
+    u = np.linspace(0.0, 1.0, ns)
+    W = o["brim"][0] * c ** 2 + o["brim"][1] * s ** 2
+    sec = []
+    for i in range(n):
+        r = -0.004 + (W[i] + 0.004) * u
+        z = (o["curl"] * np.abs(c[i]) ** 2.5 - o["dip"] * s[i] ** 2) * u ** 1.6     # the sides rolled up: a bowl
+        prof = [(rr, zz - t / 2) for rr, zz in zip(r, z)] + [(r[-1] + t / 2, z[-1])] + \
+               [(rr, zz + t / 2) for rr, zz in zip(r[::-1], z[::-1])]
+        sec.append([(a * c[i] + nx[i] * pr, b * s[i] + ny[i] * pr, pz) for pr, pz in prof])
+    brim = _outward(_sheet(np.array(sec), card, closed_u=True, closed_v=True))
+    # crown wall: rings from the seat up to the top
+    zs = np.linspace(0.0, o["height"], 41 if fine else 9)
+    ring = np.array([[(a * _crown_k(o, z) * c[i] * _pinch(o, z, s[i]), b * _crown_k(o, z) * s[i], z) for z in zs]
+                     for i in range(n)])
+    wall = _sheet(ring, crown, closed_u=True)
+    wall = wall if np.einsum("ij,ij->", np.cross(wall.V[wall.Q[:, 1]] - wall.V[wall.Q[:, 0]],
+                                                    wall.V[wall.Q[:, 3]] - wall.V[wall.Q[:, 0]]),
+                             wall.V[wall.Q[:, 0]] * [1, 1, 0]) > 0 else wall.flip()
+    # top: polar rings out to the wall's top ring, the cells inside a hole left out
+    K = 48 if fine else 24
+    at, bt = a * _crown_k(o, o["height"]), b * _crown_k(o, o["height"])
+    rho = np.linspace(1.0 / K, 1.0, K)
+    X, Y = rho[:, None] * at * (c * _pinch(o, o["height"], s))[None], rho[:, None] * bt * s[None]
+    top = _sheet(np.stack([X, Y, crown_top(o, X, Y)], -1), crown, closed_v=True)
+    cx, cy = top.V[top.Q][:, :, 0].mean(1), top.V[top.Q][:, :, 1].mean(1)
+    keep = ~_in_holes(o, cx, cy)
+    top = geo.Mesh(top.V, top.Q[keep], mat=crown)
+    paths = []
+    if fine:
+        nv = 2 * ns + 1
+        brim, p = _cut(o, brim, rim=np.arange(len(brim.V)) % nv > ns)     # the brim's upper face
+        paths += p
+        wall, p = _cut(o, wall)
+        paths += p
+        top, p = _cut(o, top)
+        paths += p
+    meshes = [brim, wall, top]
+    mid = np.zeros((1, 3))
+    mid[0, 2] = crown_top(o, 0.0, 0.0)
+    if not _in_holes(o, np.zeros(1), np.zeros(1))[0] and not _in_cuts(o, mid)[0]:   # the middle: a fan to the first ring
+        V0 = np.concatenate([top.V, [[0.0, 0.0, float(crown_top(o, 0.0, 0.0))]]])
+        T = np.stack([np.full(n, len(top.V)), np.arange(n), (np.arange(n) + 1) % n], -1)
+        meshes[2] = geo.Mesh(V0, top.Q, T, mat=crown)
+    # band: a thin solid round the crown's foot, over the wall
+    z0, z1 = HAT["band"]
+    bsec = []
+    for i in range(n):
+        pts = []
+        for zz, off in ((z0, 0.0005), (z0, 0.0028), (z1, 0.0028), (z1, 0.0005)):
+            k = _crown_k(o, zz)
+            pts.append((a * k * c[i] * _pinch(o, zz, s[i]) + nx[i] * off, b * k * s[i] + ny[i] * off, zz))
+        bsec.append(pts)
+    bandm = _outward(_sheet(np.array(bsec), band, closed_u=True, closed_v=True))
+    meshes.append(_cut(o, bandm)[0] if fine else bandm)
+    # a rolled lip round each hole, on the top
+    phi = np.linspace(0.0, 2 * np.pi, 40, endpoint=False)
+    for hx, hy, rx, ry in o["holes"]:
+        px, py = hx + rx * np.cos(phi), hy + ry * np.sin(phi)
+        path = np.stack([px, py, crown_top(o, px, py) + 0.0006], -1)
+        meshes.append(geo.tube(path, HAT["lip"], sides=8, closed=True, mat=lip))
+    for path, closed in paths:                                  # and along each cut's edge
+        meshes.append(geo.tube(path, HAT["lip"], sides=8, closed=closed, mat=lip))
+    return _scaled(meshes, o["size"])
+
+
+def hat_card(name, o, roles):
+    k = o["size"]
+    a, b = o["seat"]
+    top = float(crown_top(o, 0.0, 0.0))
+    anchors = [{"name": "seat", "point": [0.0, 0.0, 0.0], "dir": [0.0, 0.0, 1.0], "normal": [0.0, -1.0, 0.0]},
+               {"name": "crown", "point": [0.0, 0.0, round(k * top, 4)], "dir": [0.0, 0.0, 1.0]},
+               {"name": "post", "point": [0.0, 0.0, round(k * (top - HAT["card"]), 4)], "dir": [0.0, 0.0, -1.0]},
+               {"name": "brim_front", "point": [0.0, round(-k * (b + o["brim"][1]), 4), 0.0], "dir": [0.0, -1.0, 0.0]}]
+    for i, (hx, hy, _rx, _ry) in enumerate(o["holes"]):
+        anchors.append({"name": f"ear_{i}", "point": [round(k * hx, 4), round(k * hy, 4),
+                                                      round(k * float(crown_top(o, hx, hy)), 4)], "dir": [0.0, 0.0, 1.0]})
+    wx, wy = k * (a + o["brim"][0]), k * (b + o["brim"][1])
+    return {"size": [round(2 * wx, 4), round(2 * wy, 4), round(k * (top + 0.01), 4)], "origin": "keep", "front": "-Y",
+            "blocks": False, "colliders": brim_colliders(o, name) if o["collide"] else [], "slots": dict(roles),
+            "use": {"anchor": anchors, "look": [{"name": "crown", "point": [0.0, 0.0, round(k * top, 4)]}]},
+            "hat": {"seat": [round(k * a, 4), round(k * b, 4)], "height": round(k * top, 4), "on": o["on"],
+                    "off": o["off"]}}
+
+
+def _mats(name, roles, slots, kind):
+    mats = {}
+    for role, spec in roles.items():
+        c = kit.rgb(spec, slots, f"{kind}: {role}")
+        mats[role] = kit.materials.parent_cutout_mats.paper(f"{name}_{role}", c, tuple(min(1.0, 1.1 * v + 0.02) for v in c))
+    return mats
+
+
+def _object(name, meshes, parent, mats, order, loc=(0.0, 0.0, 0.0)):
+    o = kit.mesh_object(name, geo.merge(meshes), parent, lambda i: mats[order[i]], loc=loc)
+    o.rotation_mode = "XYZ"
+    return o
+
+
+def _key_shown(o, keys, shown):
+    """hide_render and hide_viewport keyed CONSTANT where `shown` (per key) changes, and on the first key."""
+    shown = np.asarray(shown, bool)
+    ch = np.concatenate([[True], shown[1:] != shown[:-1]])
+    for attr in ("hide_render", "hide_viewport"):
+        setattr(o, attr, not bool(shown[0]))
+        kit.set_fcurve(o, attr, 0, np.asarray(keys, float)[ch], (~shown[ch]).astype(float), interp="CONSTANT")
+
+
+FLAT = "card and paper"
+
+
+def _times(o):
+    clock = kit.clock
+    f0, fps = clock.frame0, clock.fps
+    return kit.key_times(clock.start, clock.end, f0, fps, o["step"], o["step_from"])
+
+
+def _shown_keys(objs, o, extra=None):
+    if o["on"] is None and o["off"] is None and extra is None:
+        return
+    keys, times, _interp = _times(o)
+    vis = shown(o, times) if extra is None else extra(times)
+    for ob in objs:
+        _key_shown(ob, keys, vis)
+
+
+def _setup(name, slots, roles, kind):
+    slots = dict(slots or {})
+    r = kit.roles(slots, roles, kind)
+    return slots, r, _mats(name, r, slots, kind)
+
+
+name = kit.name
+root = kit.root
+crown = {"crown": HAT_ROLES["card"]} if "crown" in (slots or {}) else {}
+slots, roles, mats = _setup(name, slots, {**HAT_ROLES, **crown}, "paper_cowboy_hat")
+o = hat_options(slots)
+hat = _object(f"{name}_hat", hat_meshes(o), root, mats, hat_mats(o))
+kit.exempt(hat, FLAT + ": a hat folded of card")
+_shown_keys([hat], o)
+kit.card(hat_card(name, o, roles))

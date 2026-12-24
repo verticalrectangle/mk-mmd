@@ -1,4 +1,4 @@
-//! Blender's own evaluation of a scene, dumped frame by frame (`mkmmd/blender/truth_dump.py`; the format is in
+//! Blender's own evaluation of a scene, dumped frame by frame (`truth_dump`; the format is in
 //! docs/native_build.md, "The truth dump"): read here and compared with ours.
 //!
 //! `Truth::read` reads every array whole into memory (the bench's whole dump is about 1.2 GB; a dump of a frame

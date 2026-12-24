@@ -1,0 +1,21 @@
+# {name}: a character on the "{base}" model base. The base comes first; every table written below goes over it key by key, so
+# write only what changes. docs/model_base.md lists the tables and what they change; the base "rin" is a worked example (the
+# girl base plus hair, ears, tails, dress and colours of its own).
+#   mk model build model.toml            # PMX, textures and rig.json in [model] out
+[model]
+name = "{name}"
+include = ["base:{base}"]
+out = "{out}"
+
+# For example (uncomment and change; a hair colour is a whole family: set every key, the base's colors.toml has them):
+# [colors.hair]
+# base = "#2b2f4a"
+# shadow = "#181b2b"
+# deep = "#0e101b"
+# light = "#373b5e"
+# highlight = "#606189"
+# highlight_core = "#83829a"
+# rim = "#4f517a"
+# [hair.braids]
+# enabled = true
+# clearance = 0.020

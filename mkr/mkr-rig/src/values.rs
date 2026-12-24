@@ -229,27 +229,8 @@ impl Values {
         // Cameras: the camera objects, their data's fields.
         let mut cameras = Vec::new();
         for (i, o) in scene.objects.iter().enumerate().filter(|(_, o)| o.kind == "CAMERA") {
-            let name = o.data.as_deref().ok_or_else(|| anyhow!("camera object '{}' has no data", o.name))?;
-            let cam = scene.camera(name)?;
-            let ow = owner("cameras", name);
-            let mut stored = [0.0; 6];
-            let mut sets = Vec::new();
-            for (f, field) in CAMERA_FIELDS.iter().enumerate() {
-                stored[f] = cam.f64(field)?;
-                if let Some(slot) = anim.slot(&ow, field, 0) {
-                    sets.push(Set { at: f, slot });
-                }
-            }
-            for p in ["angle", "angle_x", "angle_y"] {
-                if anim.slot(&ow, p, 0).is_some() {
-                    unsupported.push(Unsupported {
-                        what: format!("camera '{name}' (object '{}')", o.name),
-                        why: format!("'{p}' is animated: the lens it sets is not computed"),
-                    });
-                }
-            }
+            cameras.push(Self::camera(scene, anim, o, &mut unsupported)?);
             layout.cameras.push(i);
-            cameras.push(Camera { stored, sets });
         }
 
         // Curves.
@@ -308,6 +289,46 @@ impl Values {
         }
 
         Ok(Values { layout, hide_stored, hide_sets, keys, cameras, curves, influences, unsupported })
+    }
+
+    /// These of `scene`, theirs with the objects from `from` on put at its end: cameras and empties without
+    /// constraints; `anim` is theirs with new slots at its end alone.
+    pub(crate) fn with_objects(&self, scene: &Scene, anim: &Animation, from: usize) -> Result<Values> {
+        let mut v = self.clone();
+        for (i, o) in scene.objects.iter().enumerate().skip(from) {
+            v.hide_stored.push(o.hide_render);
+            if let Some(slot) = anim.slot(&owner("objects", &o.name), "hide_render", 0) {
+                v.hide_sets.push(Set { at: i, slot });
+            }
+            if o.kind == "CAMERA" {
+                v.cameras.push(Self::camera(scene, anim, o, &mut v.unsupported)?);
+                v.layout.cameras.push(i);
+            }
+        }
+        Ok(v)
+    }
+
+    fn camera(scene: &Scene, anim: &Animation, o: &scene::Object, unsupported: &mut Vec<Unsupported>) -> Result<Camera> {
+        let name = o.data.as_deref().ok_or_else(|| anyhow!("camera object '{}' has no data", o.name))?;
+        let cam = scene.camera(name)?;
+        let ow = owner("cameras", name);
+        let mut stored = [0.0; 6];
+        let mut sets = Vec::new();
+        for (f, field) in CAMERA_FIELDS.iter().enumerate() {
+            stored[f] = cam.f64(field)?;
+            if let Some(slot) = anim.slot(&ow, field, 0) {
+                sets.push(Set { at: f, slot });
+            }
+        }
+        for p in ["angle", "angle_x", "angle_y"] {
+            if anim.slot(&ow, p, 0).is_some() {
+                unsupported.push(Unsupported {
+                    what: format!("camera '{name}' (object '{}')", o.name),
+                    why: format!("'{p}' is animated: the lens it sets is not computed"),
+                });
+            }
+        }
+        Ok(Camera { stored, sets })
     }
 
     fn curve(

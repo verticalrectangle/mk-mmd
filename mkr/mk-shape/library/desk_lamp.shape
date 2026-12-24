@@ -1,0 +1,515 @@
+"""Bedroom tech props: a spring-arm desk lamp, a radio-cassette player and a compact cassette, for the 80s bedroom (`card =
+"library:desk_lamp"`, `"library:cassette_player"`, `"library:cassette_tape"`).
+
+All three: metres, Z up. The origin is on the support surface (the desk top) under the middle of the base ("floor_center"),
+the front is -Y (the side a person faces). Everything is named `<prop name>_<part>`, builds deterministically (no clock; the
+random picks are seeded from the instance name) and colours only by palette slot (blended in linear light, so a project can
+switch palettes; the dark tones are overlay / surface / base, never black). Materials are procedural Principled shaders for
+EEVEE Next. `[[prop]] slots` may carry options next to the palette (non-colour keys, listed per prop). Every card has the
+usual `size` (exact extent of the visible meshes), `origin`, `front`, `slots`, `use`, `colliders`, plus `bounds`
+{min, max} in the prop frame (the lamp's origin is under its base, its arms reach over one side of it) and, where the prop
+has custom properties on its root, `params` (their default values).
+
+Form. Nothing visible is a box. Small edges: every hard edge (two faces turning by 55 deg or more, convex or concave) is
+rounded by bedroom_tech_geo.soften (a bevel of 0.3-1.5 mm in one or two steps, 3.5 mm on the lamp's cross pieces; the
+new strips are smooth shaded, the flat faces stay flat); parts too thin for a bevel (tape ribbons, hub teeth, spring
+wire, pins) have no hard edges, and a frame whose back is hidden is built open. Big forms: the `form` check counts a
+part as a box when most of its surface faces along three orthogonal axes, bevelled or not, so the player's cabinet and
+the cassette's shell are moulded: real 5-12 mm fillets, domed ends, a dished underside and leaning walls, which keep
+less than 60 % of their surface within 10 deg of three axes (see the cabinet and the shell below). The blockiness audit
+(hard edges = dihedral >= 75 deg) is 0 m on the player and the cassette; on the lamp 0.06 m remain, the straight hook
+legs where each spring wire leaves its rivet.
+
+desk_lamp   an articulated spring-arm desk lamp that owns a warm spot light.
+  Pose: lower arm up and back, upper arm forward, the shade over the desk looking toward -Y, 35 deg below the horizon.
+    pivot (0, 0.012, 0.056); lower arm 0.38 m long, 12 deg back from vertical; elbow (0, 0.091, 0.428); upper arm 0.36 m,
+    3 deg below horizontal; head pivot (0, -0.269, 0.409); bulb centre (0, -0.328, 0.368). Size 0.160 x 0.512 x 0.446
+    (base diameter 0.160, height 0.446 to the elbow knob, the shade's rim 0.402 m in front of the base axis, the lower arm
+    leans 0.11 m behind it: bounds y -0.402 .. +0.110).
+  Options: `paint` = slot name (default "love"; also "iris", "pine", "gold" ...) or "#rrggbb" of the enamel; `power` = the
+    default of the custom property `power` (W).
+  Objects, a chain that can be posed by turning each part about its local X: `base` (weighted disc, felt pad, pivot boss,
+    two cheeks) > `arm_lower` (origin = base pivot, +Z along the arm: two bars, hinge barrels, steel pin, two springs) >
+    `arm_upper` (origin = elbow: forks, elbow knob, springs) > `shade` (origin = bulb centre, +Z toward the socket neck, the
+    opening toward -Z: dome with a rolled lip, enamel outside, glowing pale enamel inside, socket) > `bulb` (frosted glass,
+    emissive, casts no shadow) and `light`. Materials `paint`, `inner`, `steel`, `rubber`, `knob`, `bulb`.
+  Light: `<name>_light`, a SPOT in the shade frame at (0, 0, -0.002) (the bulb), colour of K.light(gold .75, rose .15, text
+    .10) (about 1.0, 0.59, 0.31), spot_size 75 deg, blend 0.5, soft radius 0.03 m, shadows on, energy driven as
+    `power * on`. A Blender spot shines along its local -Z, which is the shade's -Z: with the prop unrotated the beam axis is
+    (0, -0.819, -0.574) in the prop frame (35 deg below the horizon toward -Y). With the bulb 0.368 m over the desk top the
+    axis meets it 0.85 m from the base axis; the pool begins about 0.44 m from the base and runs on, fading, past 1.5 m.
+  Aiming: rotate the prop about Z. yaw 0 looks toward -Y; the beam's horizontal heading is (sin yaw, -cos yaw): yaw 90 ->
+    +X, -90 -> -X, 180 -> +Y. Keep the base about 0.15 m off a wall (the lower arm leans 0.11 m behind it).
+  Custom properties on the root: `power` (60 W, >= 0) the spot's energy at `on` = 1; `on` (1, 0..1) multiplies the spot's
+    energy, the bulb's emission (strength 7) and the glow of the shade's inside (up to 1.8), so keying `on` switches the lamp.
+  Card: use.look `shade` (centre of the opening, 0, -0.362, 0.344) and `bulb` (0, -0.328, 0.368); `lights` ["<name>_light"];
+    four hidden colliders: `col_base` cylinder R 0.080 half_h 0.0136 about the base, `col_arm_lower` / `col_arm_upper`
+    capsules R 0.030 on the arm objects (a (0,0,0), b (0,0,0.38) / (0,0,0.36) in their frames), `col_shade` sphere R 0.0675
+    on the shade. About 33k triangles.
+
+cassette_player   a compact 80s boombox: radio-cassette player, 0.340 x 0.115 x 0.155 on 5 mm feet.
+  Frame: origin = centre of the underside of the feet; size 0.346 x 0.127 x 0.160 (the domed ends reach x = +-0.172, the
+    side switches 1.5 mm further on the right, keys and knobs stand up to 7 mm off the front, the folded antenna 4 mm off
+    the back: bounds x -0.1723 .. +0.1735, y -0.065 .. +0.062); the top face is at z = 0.160.
+  Options: `label` = the colour (slot name or hex) of the label of the cassette in the bay (default "iris").
+  Cabinet (bedroom_tech_cabinet): a closed quad mesh swept along X from the side section (y, z): flat front (y = -0.0575, z
+    0.017 - 0.152), flat top (z = 0.160, y -0.0495 .. +0.0455) and vertical upper back (y = +0.0575, z >= 0.085), fillets of
+    8 mm (front-top) and 12 mm (top-back, front-bottom, back-bottom), a lower back that leans 16 mm in (13 deg) below z =
+    0.085, an underside dished 6 mm in the middle (quartic: horizontal where it meets the fillets), and ends that run out
+    in 5 mm quarter-round rims into a 4 mm parabolic dome (flat sides at x = +-0.168, the domes reach +-0.172). Every arc is
+    sampled with an ease (short segments next to the flat faces), long straight edges are cut every 20 mm so the domes
+    bend smoothly. The bay (a pocket 121 x 75 mm, 22 mm deep, walls leaning 12 deg) and the handle recess (240 x 22.5 mm, 4.5
+    mm deep, walls leaning 15 deg) are cut into the flat front and top.
+  Front, in the front plane y = -0.0575 (x to the right, z up): two speakers (centres x = +-0.1145, z = 0.0845: bezel radius
+    0.0455, cloth radius 0.0405 with six concentric ribs and a centre dome); between them a control column of three dark
+    plates 0.134 wide with 1 mm seams: the dial row (z 0.130 - 0.153: the dial window x -0.0605 .. 0.0175 in a chamfered
+    bezel, a backlit gold scale with ticks and a red pointer, a level meter of two columns of six segments at x 0.0325 /
+    0.0405, an LED at x 0.0555), the cassette door (z 0.049 - 0.129: a countersunk frame round a clear window x +-0.0585, z
+    0.0537 - 0.1245, two hinge knuckles at its foot, a cassette with two white six-tooth hubs and brown tape standing in
+    the pocket behind it) and the key row (z 0.015 - 0.048: five chunky keys at x -0.0551 + 0.0176 k, rec love, play pine,
+    rew and ff iris, stop gold, with their symbols, then three small knobs at x 0.0345 / 0.0455 / 0.0565 with scale dots).
+    Two thin accent stripes (pine, love) run along the foot of the front at z 0.0195 / 0.0221, behind the key plate.
+    Body: silver-grey satin plastic (subtle / text / hl_high), dark trim (overlay / surface), cloth overlay / muted, rubber
+    feet (four, at x +-0.145, y -0.035 / +0.018, standing 9.4 mm tall with their tops inside the dished underside). Sides
+    (built on the end planes and carried onto the domes): a seam, on the right a headphone socket and three slide switches,
+    on the left vent slots. Back: vents on the vertical part, the battery door, rating label and DC socket on the leaning
+    part, a telescopic antenna folded along the back at z 0.1385 with its rounded hinge bar at the right. Top: a handle
+    folded flat in the recess, flush with the top face.
+  Objects: `body` (one mesh: shell, plates, keys, knobs, bezels, details), `grilles`, `glass` (door window and dial glass,
+    clear, casts no shadow), `glow` (dial scale, ticks, LED, meter: emissive), `hinges`, `feet`, `antenna`, `cassette`
+    (opaque parts of the cassette) and `cassette_shell` (its smoky translucent shell, no shadow), the hidden collider
+    `col_body`. Materials `plastic`, `cloth`, `metal`, `rubber`, `glass`, `glow` and the cassette's `cass_*`.
+  Custom property on the root: `glow` (1, 0..1): scales the emission of the dial (strength 0.9 at 1, brightest in the middle
+    of the strip), the LED (strength 1.4) and the lit meter segments (0.9) through drivers; unlit segments keep 5 %.
+  Card: use.look `dial` (-0.0215, -0.060, 0.1415) and `bay` (0, -0.0595, 0.0891); use.surface `dial` (centre (-0.0215, -0.0597,
+    0.143), normal [0, -1, 0], up [0, 0, 1], size [0.072, 0.007]: the part of the strip above its tick marks, for text);
+    use.rest `top` (plane, centre (0, 0, 0.160), normal +Z, size [0.30, 0.09]); one hidden box collider `col_body`
+    (0.340 x 0.115 x 0.160, rnd 0.006). About 24k triangles.
+
+cassette_tape   a compact cassette lying on the desk, 0.100 x 0.0635 x 0.0125.
+  Frame: origin = centre of the underside, the long side along X, the label side up (+Z), the tape openings on the -Y edge.
+  Options: `label` = the label colour: a slot name (love, gold, foam, iris, rose, pine ...) or "#rrggbb". Without it the
+    colour is picked from (love, gold, foam, iris, rose, pine) by the instance name (bedroom_tech_maths.label_index: an md5
+    of the name without its trailing number, plus that number): tape1 ... tape6 get six different colours, any name always
+    gets the same one. The stripes and tabs use the colour's partner accent (love-pine, gold-love, foam-iris, iris-gold,
+    rose-foam, pine-gold), the paper and ink come from text and pine / base.
+  Objects: `shell` (smoky translucent overlay / hl_med plastic with a clear window; casts no shadow so the inside is lit
+    through it) and `body` (the label: a pastel ground, dark / light / accent stripes, two tabs, a paper writing field with
+    ruled lines and two lines of handwriting-like scribble that differ per instance, no text; two white hubs with six teeth
+    and brown tape on them, rollers, the run of tape and the openings on the near edge, three screws). Materials `shell`,
+    `window`, `label`, `hub`, `tape`, `dark`, `steel`. The shell is moulded, not a box: 3.5 mm top and 2.5 mm bottom
+    fillets, side walls leaning 13 deg (the base is 3.9 mm narrower per side than the top of the wall), plan corners of 4.5
+    mm, and a window hole whose wall tapers 14 deg; its size stays 0.100 x 0.0635 x 0.0125 (0.01245 to the label's ink).
+  Card: use.rest `top` (plane, centre (0, 0, 0.0125), normal +Z, size [0.1, 0.0635]: tapes can be stacked), use.look `label`
+    (0, 0.0161, 0.0125); no colliders; the extra key `label` is the colour spec used. About 2.7k triangles."""
+import math
+
+import numpy as np
+
+
+
+# ================================================================= placing round parts
+def put(dst, src, loc=(0, 0, 0), rot=None, scale=1.0):
+    """Append the polygons `src` to `dst` transformed by rotation (a matrix, default none), uniform scale and `loc`; colour
+    layers are kept."""
+    geo.bm_append(dst, src, geo.translation(loc) @ (rot if rot is not None else np.eye(4)) @ geo.scaling(scale))
+
+
+def soften(bm, width, segments=2, angle=55.0, smooth=True):
+    """Round the hard edges of the solids in `bm`: every edge shared by two faces whose normals differ by `angle` degrees or
+    more (convex or concave) is beveled `width` m wide in `segments` steps (clamped so neighbouring bevels never overlap); the
+    new faces are smooth shaded, the flat faces stay flat. Returns the number of edges beveled."""
+    # the roundings are of material 0 whatever they round, as Blender's operator leaves them
+    return bm.bevel(width, segments, angle=angle, clamp=True, smooth=smooth, mat=0)
+
+
+# ================================================================= lamp arms
+LAMP = dict(
+    pivot_f=-0.012, pivot_z=0.056,          # base pivot (arm 1's lower end): a little behind the base centre
+    lower_len=0.380, lower_back_deg=12.0,   # lower arm: pivot-to-pivot length, tilt back from vertical (up and back)
+    upper_len=0.360, upper_up_deg=-3.0,     # upper arm: length, angle above horizontal (negative = drooping forward)
+    shade_down_deg=35.0,                    # the shade looks this far below the horizon, toward -Y
+    neck_back=0.072,                        # head pivot -> bulb centre, along the shade axis (the neck of the shade)
+)
+
+
+def lamp_joints(p=None):
+    """Joints of the lamp in its frame -> dict of (x, y, z) triples and unit vectors:
+      pivot      the base pivot (lower end of arm 1)
+      elbow      the middle joint (arm 1's upper end = arm 2's lower end)
+      head       the head pivot (arm 2's upper end), on the shade axis behind the bulb
+      bulb       the bulb centre = the shade's origin
+      out        unit vector of the light's direction (out of the shade)
+      lower_dir, upper_dir   unit vectors along the arms (pivot -> elbow, elbow -> head)
+    The arms fold up and back (arm 1) and forward (arm 2)."""
+    q = dict(LAMP, **(p or {}))
+    a1 = math.radians(q["lower_back_deg"])
+    a2 = math.radians(q["upper_up_deg"])
+    d1 = (-math.sin(a1), math.cos(a1))                    # (f, z): backward and up
+    d2 = (math.cos(a2), math.sin(a2))
+    f0, z0 = q["pivot_f"], q["pivot_z"]
+    f1, z1 = f0 + q["lower_len"] * d1[0], z0 + q["lower_len"] * d1[1]
+    f2, z2 = f1 + q["upper_len"] * d2[0], z1 + q["upper_len"] * d2[1]
+    s = math.radians(q["shade_down_deg"])
+    out = (math.cos(s), -math.sin(s))                     # (f, z)
+    fb, zb = f2 + q["neck_back"] * out[0], z2 + q["neck_back"] * out[1]
+
+    def xyz(f, z):
+        return (0.0, -f, z)
+    return {"pivot": xyz(f0, z0), "elbow": xyz(f1, z1), "head": xyz(f2, z2), "bulb": xyz(fb, zb),
+            "out": (0.0, -out[0], out[1]), "lower_dir": (0.0, -d1[0], d1[1]), "upper_dir": (0.0, -d2[0], d2[1])}
+
+
+def rot_x_for(direction):
+    """Rotation about X (rad) that turns +Z onto `direction` (a unit vector in the plane x = 0)."""
+    return math.atan2(-direction[1], direction[2])
+
+
+# ================================================================= coil spring
+def coil_path(a, b, radius, pitch, per_turn=8, hook=0.0035):
+    """Centre line of a close-wound tension spring between the anchors a and b (3-tuples): a short straight hook from
+    each anchor, then a helix of `radius` about the segment a-b with `pitch` between turns. -> list of (x, y, z).
+    The number of turns is rounded so the coil ends where it starts in phase (it closes on the hooks)."""
+    ax, ay, az = a
+    d = (b[0] - ax, b[1] - ay, b[2] - az)
+    length = math.sqrt(d[0] ** 2 + d[1] ** 2 + d[2] ** 2)
+    u = (d[0] / length, d[1] / length, d[2] / length)
+    e1 = _perp(u)
+    e2 = (u[1] * e1[2] - u[2] * e1[1], u[2] * e1[0] - u[0] * e1[2], u[0] * e1[1] - u[1] * e1[0])
+    body = max(length - 2.0 * hook, pitch)
+    turns = max(round(body / pitch), 1)
+    n = turns * per_turn
+    pts = [tuple(a)]
+    for i in range(n + 1):
+        t = i / n
+        ang = 2.0 * math.pi * turns * t
+        s = hook + body * t
+        c, sn = radius * math.cos(ang), radius * math.sin(ang)
+        pts.append((ax + u[0] * s + e1[0] * c + e2[0] * sn, ay + u[1] * s + e1[1] * c + e2[1] * sn,
+                    az + u[2] * s + e1[2] * c + e2[2] * sn))
+    pts.append(tuple(b))
+    return pts
+
+
+def _perp(u):
+    ref = (0.0, 0.0, 1.0) if abs(u[2]) < 0.9 else (1.0, 0.0, 0.0)
+    d = ref[0] * u[0] + ref[1] * u[1] + ref[2] * u[2]
+    p = (ref[0] - u[0] * d, ref[1] - u[1] * d, ref[2] - u[2] * d)
+    n = math.sqrt(p[0] ** 2 + p[1] ** 2 + p[2] ** 2)
+    return (p[0] / n, p[1] / n, p[2] / n)
+
+
+# ------------------------------------------------------------------ dimensions (m)
+BASE_R, BASE_H = 0.080, 0.0272          # weighted base: radius and height
+PAD_R = 0.0715                          # felt / rubber pad under it
+CHEEK_X = 0.0165                        # centre of the two cheeks that hold the lower arm's pivot
+BAR_OFF = 0.0125                        # the two bars of an arm sit at +-BAR_OFF (in the plane of the arm)
+BAR_R = 0.0040                          # bar radius
+SPRING_X = 0.0255                       # springs run outside the arm at x = +-SPRING_X
+SPRING_R, WIRE_R, PITCH = 0.0058, 0.00085, 0.0105
+SHADE_R = 0.0675                        # rim radius
+Z_APEX, Z_EQ, Z_RIM = 0.058, -0.012, -0.042       # shade axis: apex, widest ring, rim plane
+NECK_R, NECK_Z0, NECK_Z1 = 0.0158, 0.050, 0.094   # socket housing behind the dome
+TH = 0.0013                             # sheet thickness of the shade
+BULB_TOP = 0.048                        # top of the bulb's metal base (z in the shade frame)
+SPOT_DEG, SPOT_BLEND, SPOT_RADIUS = 75.0, 0.5, 0.03
+DEFAULT_POWER = 60.0                    # W of the spot at `power`, `on` = 1
+FORK_START, FORK_END = 0.01575, 0.0185  # x of the plates of a fork at the start / at the end of an arm
+_ROT_X = geo.rotation(math.pi / 2, "Y")          # +Z -> +X
+_ROT_NX = geo.rotation(-math.pi / 2, "Y")         # +Z -> -X
+
+
+# ================================================================= small mesh helpers
+def cyl_x(bm, x0, x1, r, loc=(0.0, 0.0), mat=0, segs=14):
+    """Cylinder along X from x0 to x1 at (y, z) = loc, radius r."""
+    b = geo.Poly()
+    geo.bm_lathe(b, [(0.0, 0.0), (r, 0.0), (r, x1 - x0), (0.0, x1 - x0)], segs=segs, mat=mat, uv=False)
+    put(bm, b, loc=(x0, loc[0], loc[1]), rot=_ROT_X)
+
+
+def dome_x(bm, x, r, h, sign, loc=(0.0, 0.0), mat=0, segs=14):
+    """Rounded screw head of radius r and height h standing on a face at x, bulging toward `sign` (+1 / -1) along X."""
+    b = geo.Poly()
+    geo.bm_lathe(b, [(0.0, 0.0), (r, 0.0), (r, h * 0.35), (r * 0.80, h * 0.80), (r * 0.45, h), (0.0, h)], segs=segs, mat=mat,
+             uv=False)
+    put(bm, b, loc=(x, loc[0], loc[1]), rot=_ROT_X if sign > 0 else _ROT_NX)
+
+
+def rod(bm, a, b, r, mat=0, sides=10):
+    pts = [geo.vec(a), (geo.vec(a) + geo.vec(b)) * 0.5, geo.vec(b)]
+    geo.bm_tube(bm, pts, r, sides=sides, mat=mat, cap="flat", uv=False)
+
+
+# ================================================================= base
+def build_base(P):
+    """The weighted base: pad (material 3 rubber), the disc with a rolled edge and domed top (0 paint), a pivot boss and the
+    two cheeks that hold the lower arm (0 paint), their screw heads (1 steel). `P` = lamp_joints."""
+    bm = geo.Poly()
+    prof = [(0.0, 0.0), (PAD_R - 0.0010, 0.0), (PAD_R, 0.0012), (PAD_R, 0.0012),
+            (BASE_R - 0.0012, 0.0012), (BASE_R, 0.0032), (BASE_R + 0.0002, 0.0100), (BASE_R - 0.0004, 0.0172),
+            (BASE_R - 0.0040, 0.0228), (BASE_R - 0.0100, 0.0250), (0.048, 0.0262), (0.026, 0.0270), (0.0, 0.0274)]
+    geo.bm_lathe(bm, prof, segs=72, mat=0, mat_ranges=[(0, 3), (3, 0)])
+    py, pz = P["pivot"][1], P["pivot"][2]
+    b = geo.Poly()                                    # pivot boss
+    geo.bm_lathe(b, [(0.0, 0.0), (0.0300, 0.0), (0.0300, 0.0045), (0.0270, 0.0100), (0.0, 0.0105)], segs=40, mat=0, uv=False)
+    put(bm, b, loc=(0.0, py, BASE_H - 0.0006))
+    for s in (-1, 1):                                  # cheeks: a plate with a rounded top about the pivot
+        lo, hi = (CHEEK_X - 0.0020), (CHEEK_X + 0.0020)
+        if s < 0:
+            lo, hi = -hi, -lo
+        h = pz - BASE_H
+        geo.bm_box(bm, (hi - lo, 0.0372, h), loc=((lo + hi) / 2, py, BASE_H + h / 2), mat=0)
+        cyl_x(bm, lo, hi, 0.0186, loc=(py, pz), mat=0, segs=28)
+        dome_x(bm, hi if s > 0 else lo, 0.0062, 0.0030, s, loc=(py, pz), mat=1)
+    soften(bm, 0.0012)
+    return bm
+
+
+# ================================================================= arms
+def _block(bm, z):
+    """Narrow end barrel of an arm (it sits between the base cheeks / inside the elbow fork)."""
+    cyl_x(bm, -0.0105, 0.0105, 0.0185, loc=(0.0, z), mat=0, segs=28)
+
+
+def _fork(bm, z, inward, half):
+    """Fork at an arm end: two round plates at x = +-half joined by a cross bar on the arm side (`inward` = +1 when the arm
+    continues toward +Z, -1 when it continues toward -Z)."""
+    for s in (-1, 1):
+        cyl_x(bm, s * half - 0.00175, s * half + 0.00175, 0.0185, loc=(0.0, z), mat=0, segs=28)
+    cb = geo.Poly()                                   # the cross piece: a pillow with 3.5 mm rounded edges, not a box
+    geo.bm_box(cb, (2 * half + 0.0035, 0.0370, 0.0100), loc=(0.0, 0.0, 0.0), mat=0)
+    soften(cb, 0.0035, segments=3)
+    put(bm, cb, loc=(0.0, 0.0, z + inward * 0.0170))
+
+
+def build_arm(length, start, end, elbow_knob=False):
+    """One arm in its own frame: +Z from the start pivot (origin) to the end pivot (0, 0, length). Two painted bars at
+    y = +-BAR_OFF, end pieces ('block' or 'fork'), steel pins, and two tension springs outside the bars. Materials:
+    0 paint, 1 steel, 2 knob."""
+    bm = geo.Poly()
+    z0 = 0.0085 if start == "block" else 0.0270
+    z1 = length - (0.0085 if end == "block" else 0.0270)
+    for s in (-1, 1):
+        rod(bm, (0.0, s * BAR_OFF, z0 - 0.003), (0.0, s * BAR_OFF, z1 + 0.003), BAR_R, mat=0, sides=10)
+    if start == "block":
+        _block(bm, 0.0)
+    else:
+        _fork(bm, 0.0, +1, FORK_START)
+    if end == "block":
+        _block(bm, length)
+    else:
+        _fork(bm, length, -1, FORK_END)
+    # pins: through the base cheeks (block start: their screw heads are on the base), through an elbow fork or the neck
+    if start == "fork":
+        h = FORK_START + 0.00175
+        cyl_x(bm, -h, h, 0.0042, loc=(0.0, 0.0), mat=1, segs=12)
+        dome_x(bm, -h, 0.0062, 0.0030, -1, loc=(0.0, 0.0), mat=1)
+        dome_x(bm, h, 0.0062, 0.0030, +1, loc=(0.0, 0.0), mat=1)
+    if end == "fork":
+        h = FORK_END + 0.00175
+        cyl_x(bm, -h, h, 0.0042, loc=(0.0, length), mat=1, segs=12)
+        dome_x(bm, -h, 0.0062, 0.0030, -1, loc=(0.0, length), mat=1)
+        dome_x(bm, h, 0.0062, 0.0030, +1, loc=(0.0, length), mat=1)
+    if start == "block":
+        cyl_x(bm, -(CHEEK_X + 0.0020), CHEEK_X + 0.0020, 0.0042, loc=(0.0, 0.0), mat=1, segs=12)
+    if elbow_knob:       # a big ridged knob on the +X end of the elbow pin
+        kb = geo.Poly()
+        geo.bm_lathe(kb, [(0.0, 0.0), (0.0140, 0.0), (0.0148, 0.0012), (0.0148, 0.0075), (0.0140, 0.0088), (0.0075, 0.0094),
+                      (0.0, 0.0094)], segs=24, mat=2, uv=False)
+        put(bm, kb, loc=(FORK_START + 0.0045, 0.0, 0.0), rot=_ROT_X)
+    # spring seats: rivets through the bars carry the spring hooks
+    a_z, b_z = 0.034, length - 0.034
+    seats = []
+    for s in (-1, 1):
+        xa = s * SPRING_X
+        pa, pb = (xa, -BAR_OFF, a_z), (xa, +BAR_OFF, b_z)
+        seats.append((pa, pb))
+        for yy, zz in ((pa[1], pa[2]), (pb[1], pb[2])):
+            lo, hi = sorted((0.0, xa + s * 0.0030))
+            cyl_x(bm, lo, hi, 0.0026, loc=(yy, zz), mat=1, segs=8)
+    soften(bm, 0.0010)                       # the solids: every hard edge rounded; then the springs' wire is added
+    for pa, pb in seats:
+        pts = [geo.vec(p) for p in coil_path(pa, pb, SPRING_R, PITCH, per_turn=12)]
+        geo.bm_tube(bm, pts, WIRE_R, sides=6, mat=1, cap="none", uv=False)
+    return bm
+
+
+# ================================================================= shade and bulb
+def shade_profile():
+    """(r, z) profile of the shade's dome, in its frame: from the inner apex down the inside, across the rim edge and up the
+    outside to the outer apex. -> (points, index of the first outside segment)."""
+    n = 16
+    outer = []
+    for k in range(n + 1):
+        t = 0.5 * math.pi * k / n
+        outer.append((SHADE_R * math.sin(t), Z_EQ + (Z_APEX - Z_EQ) * math.cos(t)))          # apex -> equator
+    outer.append((SHADE_R * 1.010, Z_RIM + 0.0060))                                              # slight flare to the rim
+    outer.append((SHADE_R * 1.014, Z_RIM))
+    inner = []
+    for i, (r, z) in enumerate(outer):
+        a, b = outer[max(i - 1, 0)], outer[min(i + 1, len(outer) - 1)]
+        dr, dz = b[0] - a[0], b[1] - a[1]
+        ln = math.hypot(dr, dz) or 1.0
+        nr, nz = -dz / ln, dr / ln                          # outward normal of the apex -> rim polyline
+        inner.append((max(r - nr * TH, 0.0), z - nz * TH))
+    inner[0] = (0.0, Z_APEX - TH)
+    # the sheet's edge at the rim: a half round of the sheet's thickness (no hard edge; the rolled bead hides it)
+    (ri, zi), (ro, zo) = inner[-1], outer[-1]
+    cr, cz = 0.5 * (ri + ro), 0.5 * (zi + zo)
+    rho, a0 = 0.5 * math.hypot(ro - ri, zo - zi), math.atan2(zi - cz, ri - cr)
+    edge = [(cr + rho * math.cos(a0 + math.pi * k / 6), cz + rho * math.sin(a0 + math.pi * k / 6)) for k in range(1, 6)]
+    prof = inner + edge + list(reversed(outer))
+    return prof, len(inner) - 1
+
+
+def build_shade():
+    """The shade in its frame (origin = bulb centre, axis Z, opening toward -Z): dome (0 paint outside incl. the rim bead, 1
+    inner glow inside), socket housing at the back (0 paint) with a steel ring (2) and the lamp holder inside (2)."""
+    prof, i_out = shade_profile()
+    bm = geo.Poly()
+    geo.bm_lathe(bm, prof, segs=64, mat=0, mat_ranges=[(0, 1), (i_out, 0)])
+    rb = 0.0022                                                              # the rolled bead on the rim
+    rim_r = SHADE_R * 1.014
+    ring = [(rim_r - 0.0004 + rb * math.cos(2 * math.pi * k / 12), Z_RIM + rb * 0.55 + rb * math.sin(2 * math.pi * k / 12))
+            for k in range(13)]
+    b = geo.Poly()
+    geo.bm_lathe(b, ring, segs=64, mat=0, uv=False)
+    put(bm, b)
+    b = geo.Poly()                                                          # socket housing (hollow below, closed at the back)
+    geo.bm_lathe(b, [(0.0, NECK_Z0), (NECK_R, NECK_Z0), (NECK_R, NECK_Z1 - 0.004), (NECK_R - 0.0030, NECK_Z1),
+                 (0.0, NECK_Z1)], segs=32, mat=0, uv=False)
+    put(bm, b)
+    b = geo.Poly()
+    geo.bm_lathe(b, [(NECK_R, 0.0600), (NECK_R + 0.0014, 0.0600), (NECK_R + 0.0014, 0.0625), (NECK_R, 0.0625)], segs=32, mat=2,
+             uv=False)
+    put(bm, b)
+    b = geo.Poly()                                                          # lamp holder inside the dome
+    geo.bm_lathe(b, [(0.0124, 0.0300), (0.0124, NECK_Z0 + 0.002), (0.0, NECK_Z0 + 0.002)], segs=24, mat=2, uv=False)
+    put(bm, b)
+    soften(bm, 0.0007)
+    return bm
+
+
+def build_bulb():
+    """Frosted glass bulb (material 0 bulb) with a screw base (1 steel); origin = bulb centre, neck toward +Z."""
+    bm = geo.Poly()
+    glass = [(0.0, -0.0315), (0.0100, -0.0300), (0.0185, -0.0250), (0.0245, -0.0165), (0.0272, -0.0070), (0.0278, 0.0030),
+             (0.0262, 0.0130), (0.0225, 0.0215), (0.0170, 0.0285), (0.0125, 0.0330), (0.0108, 0.0360)]
+    geo.bm_lathe(bm, glass, segs=32, mat=0)
+    b = geo.Poly()
+    geo.bm_lathe(b, [(0.0108, 0.0360), (0.0105, 0.0372), (0.0108, 0.0384), (0.0105, 0.0396), (0.0108, 0.0408),
+                 (0.0105, 0.0420), (0.0100, BULB_TOP), (0.0, BULB_TOP)], segs=24, mat=1, uv=False)
+    soften(b, 0.0005)
+    put(bm, b)
+    return bm
+
+
+# ================================================================= colliders
+def collider_capsule(K, base, parent, a, b, r):
+    """A hidden capsule (a, b in the frame of `parent`, radius r) drawn as a wire mesh; returns (object, spec)."""
+    bm = geo.Poly()
+    pa, pb = geo.vec(a), geo.vec(b)
+    ax = (pb - pa)
+    ln = ax.length
+    at = geo.translation(pa) @ geo.turn_between(geo.vec((0, 0, 1)), ax)
+    geo.bm_append(bm, geo.cone(12, r, r, ln, False), at @ geo.translation((0, 0, ln / 2)))
+    for z0 in (0.0, ln):
+        geo.bm_append(bm, geo.uvsphere(12, 6, r), at @ geo.translation((0, 0, z0)))
+    o = K.collider(K.to_obj(base, bm, [], parent=parent))
+    return o, {"type": "capsule", "object": o.name, "a": [round(v, 4) for v in a], "b": [round(v, 4) for v in b],
+               "R": round(r, 4), "rnd": 0.004, "tag": K.name}
+
+
+# ================================================================= assembly
+def _local(parent_world, world):
+    """Transform of the world matrix `world` relative to `parent_world` -> (location, euler angles) for K.to_obj."""
+    rel = np.linalg.inv(parent_world) @ world
+    return rel[:3, 3], kit.euler(rel[:3, :3])
+
+
+def assemble(K, paint_spec, power=DEFAULT_POWER):
+    """Build the lamp's objects, light and custom properties. -> dict with the joints `P`, the collider specs, and the objects
+    `light`, `shade`, `bulb`, `base`."""
+    P = lamp_joints()
+    K.prop("power", float(power), 0.0, None, "power of the lamp's spot light in watts when `on` is 1")
+    K.prop("on", 1.0, 0.0, 1.0, "0 = off, 1 = on: scales the light, the bulb's glow and the shade's glow")
+    mats = kit.materials.bedroom_tech_lamp.make_materials(K, paint_spec)
+    m_paint, m_inner, m_steel, m_rubber = mats["paint"], mats["inner"], mats["steel"], mats["rubber"]
+
+    # world matrices of the parts in the prop frame
+    pivot, elbow, bulb = (geo.vec(P[k]) for k in ("pivot", "elbow", "bulb"))
+    th1 = rot_x_for(P["lower_dir"])
+    th2 = rot_x_for(P["upper_dir"])
+    ths = rot_x_for(tuple(-c for c in P["out"]))
+    W1 = geo.translation(pivot) @ geo.rotation(th1, "X")
+    W2 = geo.translation(elbow) @ geo.rotation(th2, "X")
+    WS = geo.translation(bulb) @ geo.rotation(ths, "X")
+
+    seen = []                                                       # (world matrix, vertices) of what is seen
+
+    def show(W, bm):
+        seen.append((W, bm.V))
+        return bm
+
+    base = K.to_obj("base", show(np.eye(4), build_base(P)), [m_paint, m_steel, mats["knob"], m_rubber])
+    loc, rot = _local(np.eye(4), W1)
+    arm1 = K.to_obj("arm_lower", show(W1, build_arm(LAMP["lower_len"], "block", "block")), [m_paint, m_steel, mats["knob"]],
+                    loc=loc, rot=rot, parent=base)
+    loc, rot = _local(W1, W2)
+    arm2 = K.to_obj("arm_upper", show(W2, build_arm(LAMP["upper_len"], "fork", "fork", elbow_knob=True)),
+                    [m_paint, m_steel, mats["knob"]], loc=loc, rot=rot, parent=arm1)
+    loc, rot = _local(W2, WS)
+    shade = K.to_obj("shade", show(WS, build_shade()), [m_paint, m_inner, m_steel], loc=loc, rot=rot, parent=arm2)
+    bulb_o = K.to_obj("bulb", show(WS, build_bulb()), [mats["bulb"], m_steel], parent=shade)
+    bulb_o.visible_shadow = False
+
+    # the light: a warm spot at the bulb, looking out of the shade (-Z of the shade frame)
+    lo = kit.light(K.oname("light"), "SPOT", shade, (0.0, 0.0, -0.002), color=K.light(gold=.75, rose=.15, text=.10)[:3],
+                   energy=float(power), use_shadow=True, spot_size=math.radians(SPOT_DEG), spot_blend=SPOT_BLEND,
+                   shadow_soft_size=SPOT_RADIUS)
+    kit.drive(lo.data, "energy", "power * on", -1, [("power", K.root, '["power"]'), ("on", K.root, '["on"]')])
+
+    # colliders: base cylinder, one capsule per arm segment, the shade as a sphere
+    cols = []
+    bm = geo.cone(32, BASE_R, BASE_R, BASE_H)
+    col_base = K.collider(K.to_obj("col_base", bm, [], loc=(0.0, 0.0, BASE_H / 2), parent=base))
+    cols.append({"type": "cylinder", "object": col_base.name, "R": BASE_R, "half_h": round(BASE_H / 2, 4), "rnd": 0.004,
+                 "tag": K.name})
+    _, s1 = collider_capsule(K, "col_arm_lower", arm1, (0, 0, 0), (0, 0, LAMP["lower_len"]), 0.030)
+    _, s2 = collider_capsule(K, "col_arm_upper", arm2, (0, 0, 0), (0, 0, LAMP["upper_len"]), 0.030)
+    cols += [s1, s2]
+    bm = geo.uvsphere(16, 8, SHADE_R)
+    col_shade = K.collider(K.to_obj("col_shade", bm, [], loc=(0.0, 0.0, 0.010), parent=shade))
+    cols.append({"type": "sphere", "object": col_shade.name, "c": [0.0, 0.0, 0.0], "R": SHADE_R, "tag": K.name})
+    return {"P": P, "seen": seen, "colliders": cols, "light": lo, "shade": shade, "bulb": bulb_o, "base": base}
+
+
+def _pt(p):
+    return [round(float(v), 4) for v in p]
+
+
+def _bounds(seen):
+    """Exact (min, max) of the visible meshes' vertices in the prop frame -> (size, {"min", "max"}); `seen`: (matrix, vertices) of
+    each. The origin of the lamp is not the centre of its footprint, so the card also carries the extent on each side."""
+    V = np.concatenate([moved(M_, V_) for M_, V_ in seen])
+    lo, hi = V.min(axis=0), V.max(axis=0)
+    r5 = lambda v: [round(float(x), 5) for x in v]            # 0.01 mm: a cassette's 0.0635 must stay 0.0635 (stacking)
+    return r5(hi - lo), {"min": r5(lo), "max": r5(hi)}
+
+
+
+
+
+name = kit.name
+root = kit.root
+K = kit.Kit(name, root, slots)
+paint = K.slots.get("paint", "love")
+power = float(K.slots.get("power", DEFAULT_POWER))
+parts = assemble(K, paint, power)
+P = parts["P"]
+out = geo.vec(P["out"])
+rim = geo.vec(P["bulb"]) - out * Z_RIM
+use = {"look": [{"name": "shade", "point": _pt(rim)}, {"name": "bulb", "point": _pt(P["bulb"])}]}
+size, bounds = _bounds(parts["seen"])
+kit.card(K.card(use=use, colliders=parts["colliders"], origin="floor_center", front="-Y", size=size, bounds=bounds,
+              lights=[parts["light"].name], params={"power": K.root["power"], "on": K.root["on"]}))

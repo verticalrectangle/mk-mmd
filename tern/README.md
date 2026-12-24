@@ -26,7 +26,7 @@ tern plugin install github.com/verticalrectangle/mk-mmd/tern
 
 ## Reviews
 
-An agent writes `NAME.review.toml` beside its pictures (the format is in `mkmmd/review.py` and docs/design.md: Reviews)
+An agent writes `NAME.review.toml` beside its pictures (the format is in `review` and docs/design.md: Reviews)
 and opens it beside its own pane; the page is a browser block docked to it:
 
 ```sh

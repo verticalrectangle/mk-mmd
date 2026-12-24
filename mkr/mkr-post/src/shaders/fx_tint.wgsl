@@ -1,4 +1,4 @@
-// tint (mkmmd.framefx.gradient_map; FrameFx._tint): each pixel by its brightness through dark .. colour .. light,
+// tint (framefx.gradient_map; FrameFx._tint): each pixel by its brightness through dark .. colour .. light,
 // mixed in by the strength.
 
 struct Params {

@@ -1,4 +1,4 @@
-// ruled (fx/ruled.rs; mkmmd.gpufx.ruled): a drawing's paper as a ruled notebook page, under the picture: each pixel
+// ruled (fx/ruled.rs; ruled): a drawing's paper as a ruled notebook page, under the picture: each pixel
 // multiplied by the page over the look's paper colour (the paper becomes the page, a pencil line stays a pencil line),
 // then by the faint rules every `spacing` px from `top` down and the margin line at `left`, each a little uneven in its
 // ink along its length; fixed to the frame.

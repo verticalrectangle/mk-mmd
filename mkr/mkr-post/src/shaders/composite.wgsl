@@ -1,6 +1,6 @@
-// Screen type laid over a picture (mkmmd.core.screentype.composite): the straight RGBA layer over the RGB picture,
+// Screen type laid over a picture (screentype.composite): the straight RGBA layer over the RGB picture,
 // base * (1 - a) + layer * a with a = clip(alpha, 0, 1); with `keep` the keep mask is multiplied by 1 - alpha too
-// (the type over a kept eye is graded as type: mkmmd.postframes.Output._before_grade).
+// (the type over a kept eye is graded as type: postframes.Output._before_grade).
 //
 // `negate` is the negative type (`negative = true`) the same function lays after it: `neg` the coverage a of the type
 // (the alpha of its layer, unpack_alpha), the picture under it inverted, base * (1 - a) + (1 - base) * a per channel,

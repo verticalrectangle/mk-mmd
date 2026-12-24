@@ -1,4 +1,4 @@
-// mkmmd.picturefx.sort_key and sort_runs: every run of eligible pixels along a row (axis x) or a column (axis y)
+// picturefx.sort_key and sort_runs: every run of eligible pixels along a row (axis x) or a column (axis y)
 // sorted by its key. A pixel is eligible when its key is within [lo, hi] (and, with a mask, the figure's coverage or
 // what it leaves is over 0.5); a run is unbroken along its line. The CPU path packs (run, q, index) into one integer
 // and sorts them all: q the key quantised to `top` (rint(key * top), top - q with `reverse`), ties kept in line order.

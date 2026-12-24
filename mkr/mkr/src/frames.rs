@@ -1,5 +1,5 @@
 //! Which frames to draw and through which camera: the frame spec of the command line, the cut (the shot table's entry
-//! in force at a frame, as mkmmd.core.shotstyle.shot_at finds it) and what leaves a frame to Blender.
+//! in force at a frame, as shotstyle.shot_at finds it) and what leaves a frame to Blender.
 
 use anyhow::{Result, bail};
 

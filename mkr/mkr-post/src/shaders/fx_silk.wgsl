@@ -1,4 +1,4 @@
-// A silkscreen print's plates (mkmmd.framefx.silk_bands), for the collages that fill a figure with one: `silk_luma`
+// A silkscreen print's plates (framefx.silk_bands), for the collages that fill a figure with one: `silk_luma`
 // gives the figure's luma times its coverage and the coverage (_within blurs both at once), `silk_mean` divides them
 // back (the luma smoothed inside the figure; `silk_plain` takes it as it is), `silk_vals` writes the luma where the
 // figure covers more than half (NaN elsewhere) for the quantiles worked out on the CPU, and `silk_plates` cuts the

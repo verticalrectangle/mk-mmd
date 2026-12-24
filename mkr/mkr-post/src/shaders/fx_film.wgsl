@@ -1,4 +1,4 @@
-// film (mkmmd.picturefx.film; PictureFx._film): a film print of the picture as it reached the film on its step's first
+// film (picturefx.film; PictureFx._film): a film print of the picture as it reached the film on its step's first
 // frame, kept for the step's frames (fx/film.rs). `film_tone` puts the picture through the print (black and white, or
 // its colours through a dye print) and its S curve; then (fx/film.rs) the gate's weave; `film_damage` lays the dust,
 // scratches and hairs (masks Python drew, put in planes by `film_put` and blurred) and the flicker's gain;

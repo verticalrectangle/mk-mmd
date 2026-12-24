@@ -1,0 +1,1350 @@
+"""offset_guitar: an offset-waist electric guitar of the late 1950s kind, built procedurally (no downloaded model, no
+textures): a long body with a skewed waist, a long bass horn and a shallow treble shoulder, forearm and belly contours, the
+electric guitar's bolt-on neck (22 frets, a 6-in-line headstock), a big tortoiseshell pickguard, two wide flat pickups, a
+rocking bridge with barrel saddles, a floating tremolo with its long arm, volume and tone knobs, a three-way toggle, a
+slide switch and two thumb wheels, the jack on the guard with its plug and a hanging cord, strap buttons, strings, a
+plectrum. Unbranded: no logo, no lettering.
+
+    [[prop]]
+    name = "guitar"
+    card = "library:offset_guitar"
+    wear = "rin"
+    anchor_to = "rin"                    # the tremolo arm in her picking hand: it swings with her strumming
+    slots = {body = "#efe6cf"}           # optional recolour by role; guard = "plain", arm = false or {swing, lift, length}
+
+Frame, origin and the neck are the electric guitar's (`electric_guitar`): upright on its tail, Z up along the strings,
+the face toward -Y, the low E and the long horn at -X, the origin on the face at the saddle line. The tail edge is at z
+= -0.195, the long horn's tip at 0.293, the body 0.348 wide. Everything is built by `offset_guitar_parts` from
+`offset_guitar_layout`'s numbers (see docs/modelling.md: the offset guitar).
+
+The material `<name>_strap` is made for the strap the pose stage builds.
+
+Card keys: the electric guitar's (`use.grip` neck and strum, `use.anchor` strap_top, strap_bottom, jack, head, `use.look`,
+`use.wear` stand, colliders), with the strum point between the two pickups, and `use.anchor` `trem`: the arm's tip, with
+the bone (`wrist.R`) and the object (`<name>_trem_aim`) that `[[prop]] anchor_to = "<cast>"` parents to that hand. The
+arm then follows the hand: holding it while strumming is how these guitars are played in shoegaze.
+
+Colour roles (`slots`): the electric guitar's, with body (an old white gone cream), pickguard and guard_dark (the amber
+flames and the dark ground of the tortoiseshell; `guard = "plain"`: the pickguard role alone), knobs (white plastic: the
+knobs, the pickup covers, the toggle's and the arm's tips).
+"""
+import math
+
+import numpy as np
+
+MOON = kit.PALETTES["rose-pine-moon"]
+
+
+def convertible_palette_Pal(slots=None, roles=None):
+    """Role colours from the palette slots (and per-prop overrides), as linear RGB. `roles` is the prop's own
+    {role: default spec} table (default: the convertible's ROLES)."""
+    self = record()
+
+    def slot_hex(name):
+        if name.startswith("#"):
+            return name
+        if name not in self.palette:
+            raise KeyError(f"colour {name!r} is neither a hex value nor a palette slot ({sorted(self.palette)})")
+        return self.palette[name]
+
+    def slot_lin(name):
+        return kit.linear(self.slot_hex(name))
+
+    def lin(spec):
+        """Linear RGB of a role name, a slot, a hex or a 'slot:weight,slot:weight' blend (weights are normalised), whose
+        parts may be 'a:b:t' mixes."""
+        if spec in self.specs:
+            spec = self.specs[spec]
+        rgb, tot = [0.0, 0.0, 0.0], 0.0
+        for part in spec.split(","):
+            bits = part.strip().split(":")
+            if len(bits) == 3:
+                c, w = kit.linear(kit.mix(self.slot_hex(bits[0]), self.slot_hex(bits[1]), float(bits[2]))), 1.0
+            else:
+                name, w = kit.parse(part)
+                c = self.slot_lin(name)
+            for i in range(3):
+                rgb[i] += c[i] * w
+            tot += w
+        return tuple(v / tot for v in rgb)
+
+    def mix(*pairs, k=1.0):
+        """Linear blend of colours (spec strings or linear tuples), each bare or as a (colour, weight) pair, times k."""
+        rgb, tot = [0.0, 0.0, 0.0], 0.0
+        for item in pairs:
+            c, w = (item, 1.0) if isinstance(item, str) or len(item) == 3 else item      # a colour, or (colour, weight)
+            c = self.lin(c) if isinstance(c, str) else c
+            for i in range(3):
+                rgb[i] += c[i] * w
+            tot += w
+        return tuple(min(max(v / tot * k, 0.0), 1.0) for v in rgb)
+
+    def my_roles():
+        """{role: colour spec} as the card's `slots` (what a project can override)."""
+        return dict(self.specs)
+
+    self.slot_hex = slot_hex
+    self.slot_lin = slot_lin
+    self.lin = lin
+    self.mix = mix
+    self.roles = my_roles
+    slots = dict(slots or {})
+    self.palette = {k: slots.get(k, v) for k, v in MOON.items()}
+    self.specs = {r: str(slots.get(r, d)) for r, d in (roles or {}).items()}
+    return self
+
+
+# ===================================================================================================================
+# colour roles
+# ===================================================================================================================
+electric_guitar_ROLES = {
+    "body": "love",                           # the gloss coat of the body
+    "pickguard": "text",                      # the guard's plies, white
+    "neck": "gold:5,rose:3,overlay:2",        # warm maple (neck, headstock)
+    "fretboard": "rose:2,gold:1,base:2",      # darker warm wood
+    "hardware": "text",                       # bright metal: bridge, tuners, frets, pole pieces, plates, strap buttons, plug
+    "strings": "text:2,muted:1",
+    "knobs": "pickguard",                     # the knobs, the switch tip, the pickup covers (default: the guard's colour)
+    "strap": "base:2,iris:1",                 # the strap's band: dark, never black
+    "cable": "text",                          # the cord
+    "pick": "gold",                           # the plectrum
+    "inlay": "text:3,gold:1",                 # nut and fret markers (bone)
+    "dark": "base",                           # gaps and holes: the darkest colour of the palette, never black
+}
+# material index of a role in the meshes (`Mesh.Qm / Tm`); the builder turns them into Blender materials
+electric_guitar_MATS = {name: i for i, name in enumerate(("body", "pickguard", "neck", "fretboard", "hardware", "strings", "knobs", "strap",
+                                          "cable", "pick", "inlay", "dark", "guard_core", "frets"))}
+electric_guitar_ROLE_OF_MAT = {"guard_core": "dark", "frets": "hardware"}      # materials that take another role's colour
+
+
+def electric_guitar_Pal(slots=None):
+    """The guitar's colour roles (`ROLES`) over the palette; a role may default to another role (knobs = pickguard)."""
+    self = convertible_palette_Pal(slots)
+    base_lin = self.lin
+
+    def lin(spec):
+        seen = 0
+        while spec in self.specs and seen < 8:
+            spec, seen = self.specs[spec], seen + 1
+        return base_lin(spec)
+
+    self.lin = lin
+    slots = dict(slots or {})
+    self.specs = {r: str(slots.get(r, d)) for r, d in electric_guitar_ROLES.items()}
+    return self
+
+
+# ===================================================================================================================
+# the neck, frets and strings
+# ===================================================================================================================
+electric_guitar_SCALE = 0.648                       # saddle line to nut, m
+electric_guitar_N_FRETS = 22
+Z_NUT = electric_guitar_SCALE
+electric_guitar_Y_BOARD = -0.011                    # the board's crown plane: the neck sits 11 mm proud of the body's face
+electric_guitar_BODY_T = 0.045                      # body thickness: y in [0, BODY_T]
+FRET_H = 0.0012                     # a wire stands this far out of the board
+FRET_W = 0.0026                     # crown width
+BOARD_R = 0.2413                    # 9.5 inch radius
+BOARD_T = 0.0060                    # rosewood slab thickness at the crown (the neck wood starts under it)
+W_NUT, W_LAST = 0.0420, 0.0560      # board / neck width at the nut and at the last fret
+D_NUT, D_LAST = 0.0205, 0.0250      # depth from the board's crown to the back at the centre line (nut, last fret)
+P_SECTION = 2.6                     # superellipse exponent of the back of the neck (2 = ellipse, 2.6 a C)
+NUT_T, NUT_H = 0.0034, 0.0036       # nut thickness along z (z in [SCALE, SCALE + NUT_T]) and its top above the board's crown
+
+
+def electric_guitar_fret_z(n):
+    """z of fret wire n (0 = the nut) on the nominal scale."""
+    return electric_guitar_SCALE * 2.0 ** (-np.asarray(n, float) / 12.0) if not isinstance(n, int) else electric_guitar_SCALE * 2.0 ** (-n / 12.0)
+
+
+Z_LAST = electric_guitar_fret_z(electric_guitar_N_FRETS)
+electric_guitar_Z_NUT_BACK = Z_NUT + NUT_T
+Z_HEEL = Z_LAST - 0.0040            # the board and the neck end here, inside the body's neck pocket
+
+
+def section_wd(z):
+    """(width, depth) of the neck solid at z: linear between the nut and the last fret, held beyond (the card's `section`)."""
+    t = np.clip((Z_NUT - np.asarray(z, float)) / (Z_NUT - Z_LAST), 0.0, 1.0)
+    return W_NUT + t * (W_LAST - W_NUT), D_NUT + t * (D_LAST - D_NUT)
+
+
+def board_sag(x):
+    """How far the board's surface falls below the crown at x (its 9.5 inch radius)."""
+    x = np.asarray(x, float)
+    return BOARD_R - np.sqrt(np.maximum(BOARD_R ** 2 - x ** 2, 0.0))
+
+
+def back_half_width(v, w, d, p=P_SECTION):
+    """Half width of the neck's back at depth v below the crown plane: |2x/w|^p + (v/d)^p = 1 (v in 0..d)."""
+    r = np.clip(1.0 - (np.asarray(v, float) / d) ** p, 0.0, None)
+    return 0.5 * w * r ** (1.0 / p)
+
+
+STRING_NAMES = ("E", "A", "D", "G", "B", "e")                          # low E first: x increasing
+GAUGE_IN = (0.046, 0.036, 0.026, 0.017, 0.013, 0.010)                  # a light-medium set
+electric_guitar_STRING_R = tuple(0.5 * 0.0254 * g for g in GAUGE_IN)
+NUT_PITCH, BRIDGE_PITCH = 0.0070, 0.0105                               # string spacing at the nut and the saddles
+NUT_X = tuple((i - 2.5) * NUT_PITCH for i in range(6))
+electric_guitar_SADDLE_X = tuple((i - 2.5) * BRIDGE_PITCH for i in range(6))
+electric_guitar_SETBACK = (0.0055, 0.0035, 0.0045, 0.0015, 0.0035, 0.0005)             # saddle z = -setback (intonation stagger)
+ACTION12 = (0.0024, 0.0022, 0.0020, 0.0019, 0.0017, 0.0016)            # clearance over the 12th wire's crown, graded
+NUT_CLEAR = 0.0005                                                     # a string's underside clears the first wire's crown by this at the nut
+
+
+def h_nut(i):
+    """Height of string i's axis over the board's crown plane at the nut (its slot is cut to the same clearance over the first
+    wire: the thick strings sit higher)."""
+    return FRET_H + NUT_CLEAR + electric_guitar_STRING_R[i]
+
+
+def string_end_heights():
+    """(h_nut, h_saddle) of every string axis above the board's crown plane: a straight line from the nut slot to the saddle
+    that clears the 12th wire's crown by ACTION12 (the line rises toward the bridge, so the saddle stands higher than the
+    11 mm the neck sits proud: the neck has no tilt)."""
+    out = []
+    for i in range(6):
+        zs = -electric_guitar_SETBACK[i]
+        t = (electric_guitar_fret_z(12) - zs) / (Z_NUT - zs)
+        h12 = FRET_H + ACTION12[i] + electric_guitar_STRING_R[i]
+        out.append((h_nut(i), (h12 - h_nut(i) * t) / (1.0 - t)))
+    return out
+
+
+def electric_guitar_string_ends(i):
+    """(nut point, saddle point) of string i on its axis, prop frame."""
+    hn, hs = string_end_heights()[i]
+    return (NUT_X[i], electric_guitar_Y_BOARD - hn, Z_NUT), (electric_guitar_SADDLE_X[i], electric_guitar_Y_BOARD - hs, -electric_guitar_SETBACK[i])
+
+
+def electric_guitar_string_at(i, z):
+    """Point of string i's axis at z."""
+    a, b = (np.array(p) for p in electric_guitar_string_ends(i))
+    return a + (b - a) * ((z - a[2]) / (b[2] - a[2]))
+
+
+electric_guitar_LOBE = ((0.0262, 0.2260), (0.0262, 0.2440), (0.0225, 0.2517), (0.0140, 0.2545), (0.0, 0.2548), (-0.0140, 0.2545),
+        (-0.0225, 0.2517), (-0.0272, 0.2470))                             # the pocket end: under the neck, corners rounded
+# strap buttons: where the button leaves the body, and the way it points
+electric_guitar_STRAP_TOP = {"point": (-0.1040, electric_guitar_BODY_T / 2, 0.3140), "dir": (-0.15, 0.0, 0.9887)}   # the long horn's tip edge
+electric_guitar_STRAP_BOTTOM = {"point": (0.0, electric_guitar_BODY_T / 2, -0.1155), "dir": (0.0, 0.0, -1.0)}       # the tail edge, on the centre line
+# the pickguard (11 holes): control points (x, z), counter-clockwise from the bridge side
+electric_guitar_GUARD_T = 0.0030
+electric_guitar_NECK_PLATE_Z, COVER_Z = 0.2200, -0.0300      # centres of the neck plate and of the tremolo cavity's cover on the back
+electric_guitar_JACK = {"center": (0.0905, -0.0479), "angle": -35.6, "plate": (0.0715, 0.0330), "t": 0.0035, "elev": 35.0,
+        "mouth": 0.012, "plug_len": 0.052}
+# the headstock: (u, v) = (distance from the nut's front face along z, x) in metres, bass (min x) and treble (max x) edge
+HEAD_BASS = ((0.0034, -0.0210), (0.0084, -0.0220), (0.0148, -0.0265), (0.0213, -0.0314), (0.0277, -0.0338), (0.0342, -0.0343),
+             (0.0681, -0.0257), (0.1003, -0.0149), (0.1326, -0.0049), (0.1632, 0.0054), (0.1729, 0.0106), (0.1794, 0.0187),
+             (0.1826, 0.0267))
+HEAD_TREBLE = ((0.0034, 0.0210), (0.0084, 0.0213), (0.0116, 0.0226), (0.0277, 0.0331), (0.0423, 0.0428), (0.0495, 0.0447),
+               (0.0681, 0.0415), (0.1003, 0.0367), (0.1165, 0.0339), (0.1294, 0.0320), (0.1318, 0.0356), (0.1366, 0.0412),
+               (0.1423, 0.0477), (0.1487, 0.0525), (0.1568, 0.0538), (0.1648, 0.0525), (0.1729, 0.0476), (0.1794, 0.0412),
+               (0.1826, 0.0331))
+HEAD_L = 0.1826                              # nut front face to the tip
+HEAD_P = 6.0                                 # the headstock's section exponent (a rounded rectangle)
+POSTS = tuple((electric_guitar_SCALE + u, v) for u, v in ((0.0423, -0.0214), (0.0648, -0.0140), (0.0877, -0.0069), (0.1111, 0.0001),
+                                          (0.1342, 0.0070), (0.1568, 0.0138)))     # tuner posts (z, x), string 6 first
+POST_R = 0.0030                              # a tuner post's radius
+KEY_DIR = (-0.94, 0.0, 0.34)                 # from a post toward its key button (x, y, z): the keys stick out of the bass edge
+KEY_LEN = 0.022
+TREES = ((electric_guitar_SCALE + 0.0584, -0.0015), (electric_guitar_SCALE + 0.0713, 0.0130))              # two round string retainers (z, x)
+TRUSS = {"center": (0.0, electric_guitar_SCALE + 0.0226), "size": (0.0105, 0.0215)}       # the truss rod's cover on the headstock face
+# the plectrum (351 shape) in the pinch frame
+electric_guitar_PICK = {"thickness": 0.0008, "length": 0.031, "width": 0.026, "tip": 0.008}
+electric_guitar_STRUM_ZONE = (0.0625, 0.0880)                # between the bridge and middle pickups' covers
+electric_guitar_TECHNIQUE = "pick"                           # the default way the strum hand plays it (`[perform.<cast>] strum` technique)
+# cable (a bevelled curve) and its end
+electric_guitar_CABLE_R = 0.0032
+electric_guitar_WEAR = {"name": "stand", "bone": "upper_body2",
+        "pivot": [0.0, 0.045, 0.0],
+        "ref": {"top": 1.70, "shoulder_width": 0.18},
+        "at": [-0.14, -0.10, 0.0], "scale": ["shoulder_width", "top", "top"],
+        "neck_deg": 35.0, "yaw_deg": 0.0, "roll_deg": 0.0,
+        "strap": {"top": "strap_top", "bottom": "strap_bottom", "over": "shoulder.L", "width": 0.05, "thickness": 0.004,
+                  "material": "<name>_strap"},
+        "cable": {"object": "<name>_cable", "anchor": "jack", "radius": 0.0032}}
+electric_guitar_COLLIDERS = {                                # hidden objects: key -> (centre, size)  (box specs use the object's bounds)
+    "body": ((0.0, 0.0225, 0.040), (0.314, 0.045, 0.310)),
+    "horn": ((-0.1170, 0.0225, 0.2650), (0.0450, 0.045, 0.1000)),
+    "neck": ((0.0, 0.0025, 0.4100), (0.056, 0.026, 0.4700)),
+    "head": ((0.0050, -0.0010, 0.7400), (0.0850, 0.0160, 0.1800)),
+}
+NECK_CAPSULE = {"a": (0.0, 0.0025, 0.1800), "b": (0.0, 0.0025, 0.6500), "R": 0.0300}
+
+
+def electric_guitar_unit(v):
+    v = np.asarray(v, float)
+    return v / np.linalg.norm(v)
+
+
+def electric_guitar_jack_geometry():
+    """(mouth, dir, end): the socket's mouth on the face, the unit vector out of the socket (the plug's axis: along the oval
+    plate's long axis, raised `elev` degrees out of the face) and the plug's end where the cord leaves."""
+    a, e = math.radians(electric_guitar_JACK["angle"]), math.radians(electric_guitar_JACK["elev"])
+    t = np.array([math.cos(a), 0.0, math.sin(a)])
+    c = np.array([electric_guitar_JACK["center"][0], 0.0, electric_guitar_JACK["center"][1]])
+    mouth = c - t * electric_guitar_JACK["mouth"] + np.array([0.0, -0.0036, 0.0])
+    d = electric_guitar_unit(math.cos(e) * t + math.sin(e) * np.array([0.0, -1.0, 0.0]))
+    return mouth, d, mouth + d * electric_guitar_JACK["plug_len"]
+
+
+def electric_guitar_strum_center():
+    """The pick tip's rest point: centred across the six strings, on their plane, between the pickups."""
+    z = 0.5 * sum(electric_guitar_STRUM_ZONE)
+    y = float(np.mean([electric_guitar_string_at(i, z)[1] for i in range(6)]))
+    return (0.0, y, z)
+
+
+def electric_guitar_wear_entry(name):
+    e = {k: (dict(v) if isinstance(v, dict) else list(v) if isinstance(v, list) else v) for k, v in electric_guitar_WEAR.items()}
+    e["strap"]["material"] = e["strap"]["material"].replace("<name>", name)
+    e["cable"]["object"] = e["cable"]["object"].replace("<name>", name)
+    return e
+
+
+def electric_guitar_r(v, nd=5):
+    return [round(float(x), nd) for x in v]
+
+
+def electric_guitar_card(name, roles=None, size=None):
+    """The prop card (docs/design.md: Prop card; the `use` entries are the contract with the grip, strum and wear code)."""
+    zs = [float(electric_guitar_fret_z(n)) for n in range(electric_guitar_N_FRETS + 1)]
+    strings = []
+    for i in range(6):
+        a, b = electric_guitar_string_ends(i)
+        strings.append({"name": STRING_NAMES[i], "nut": electric_guitar_r(a), "bridge": electric_guitar_r(b), "radius": round(electric_guitar_STRING_R[i], 6),
+                        "object": f"{name}_string_{6 - i}"})
+    center = electric_guitar_strum_center()
+    mouth, jdir, jend = electric_guitar_jack_geometry()
+    top, bot = electric_guitar_STRAP_TOP, electric_guitar_STRAP_BOTTOM
+    neck = {"name": "neck", "type": "neck",
+            "frame": {"along": [0, 0, 1], "across": [1, 0, 0], "normal": [0, -1, 0]},
+            "thumb": [0, 1, 0], "scale": electric_guitar_SCALE,
+            "frets": [[0.0, electric_guitar_Y_BOARD, round(z, 6)] for z in zs],
+            "strings": strings,
+            "section": {"width": [W_NUT, W_LAST], "depth": [D_NUT, D_LAST], "p": P_SECTION,
+                        "board_width": [W_NUT, W_LAST], "board_radius": BOARD_R},
+            "fret_height": FRET_H, "object": f"{name}_neck"}
+    strum = {"name": "strum", "type": "strum", "center": electric_guitar_r(center), "along": [0, 0, 1], "across": [1, 0, 0],
+             "normal": [0, -1, 0], "zone": list(electric_guitar_STRUM_ZONE), "avoid": [f"{name}_body"],
+             "pick": {"object": f"{name}_pick", "thickness": electric_guitar_PICK["thickness"], "length": electric_guitar_PICK["length"],
+                      "width": electric_guitar_PICK["width"], "tip": electric_guitar_PICK["tip"]},
+             "technique": electric_guitar_TECHNIQUE}
+    anchors = [{"name": "strap_top", "point": electric_guitar_r(top["point"]), "dir": electric_guitar_r(electric_guitar_unit(top["dir"])), "object": f"{name}_strap_top"},
+               {"name": "strap_bottom", "point": electric_guitar_r(bot["point"]), "dir": electric_guitar_r(electric_guitar_unit(bot["dir"])),
+                "object": f"{name}_strap_bottom"},
+               {"name": "jack", "point": electric_guitar_r(jend), "dir": electric_guitar_r(jdir), "object": f"{name}_jack"},
+               {"name": "head", "point": electric_guitar_r((0.0, -0.0050, electric_guitar_SCALE + 0.55 * HEAD_L))}]
+    looks = [{"name": "neck", "point": electric_guitar_r((0.0, electric_guitar_Y_BOARD, float(electric_guitar_fret_z(5))))},
+             {"name": "strum", "point": electric_guitar_r(center)},
+             {"name": "head", "point": electric_guitar_r((0.0, -0.0050, electric_guitar_SCALE + 0.55 * HEAD_L))}]
+    cols = [{"type": "box", "object": f"{name}_col_{k}", "rnd": 0.008, "tag": name} for k in ("body", "horn", "head")]
+    cols.append({"type": "capsule", "object": f"{name}_col_neck", "a": electric_guitar_r(NECK_CAPSULE["a"]), "b": electric_guitar_r(NECK_CAPSULE["b"]),
+                 "R": NECK_CAPSULE["R"], "tag": name})
+    out = {"size": electric_guitar_r(size if size is not None else (0.315, 0.09, 0.96), 4), "origin": "bridge", "front": "-Y",
+           "slots": dict(roles) if roles is not None else dict(electric_guitar_ROLES),
+           "use": {"grip": [neck, strum], "anchor": anchors, "look": looks, "wear": [electric_guitar_wear_entry(name)]},
+           "colliders": cols}
+    return out
+
+
+electric_guitar_hw_M = electric_guitar_MATS
+electric_guitar_hw_OUT = (0.0, -1.0, 0.0)
+electric_guitar_hw_UP = (0.0, 0.0, 1.0)
+
+
+def electric_guitar_hw_lathe(pts, r=0.0005, seg=24, mat=0, n=3):
+    return geo.lathe(geo.fillet(np.array(pts, float), r, n), seg=seg, mat=mat)
+
+
+def electric_guitar_hw_put(mesh, x, y, z, normal=electric_guitar_hw_OUT, up=electric_guitar_hw_UP):
+    return geo.place(mesh, (x, y, z), normal, up)
+
+
+def electric_guitar_hw_dome_screw(r=0.0026, h=0.0016, mat=0):
+    return electric_guitar_hw_lathe([(0.0, 0.0), (r, 0.0), (r, 0.45 * h), (0.75 * r, 0.85 * h), (0.0, h)], 0.0004, 16, mat, 2)
+
+
+# ===================================================================================================================
+# controls
+# ===================================================================================================================
+def knob_mesh():
+    return electric_guitar_hw_lathe([(0.0, 0.0), (0.0099, 0.0), (0.0099, 0.0022), (0.0094, 0.0030), (0.0090, 0.0058), (0.0087, 0.0105),
+                  (0.0089, 0.0138), (0.0084, 0.0158), (0.0070, 0.0166), (0.0040, 0.0168), (0.0, 0.0168)], 0.0007, 36, electric_guitar_hw_M["knobs"], 3)
+
+
+# ===================================================================================================================
+# strap buttons
+# ===================================================================================================================
+def button_mesh():
+    return electric_guitar_hw_lathe([(0.0, 0.0), (0.0075, 0.0), (0.0075, 0.0012), (0.0050, 0.0014), (0.0034, 0.0016), (0.0034, 0.0086),
+                  (0.0062, 0.0092), (0.0092, 0.0102), (0.0098, 0.0120), (0.0090, 0.0142), (0.0060, 0.0154), (0.0, 0.0158)],
+                 0.0005, 28, electric_guitar_hw_M["hardware"], 3)
+
+
+# ===================================================================================================================
+# the plectrum
+# ===================================================================================================================
+def pick_outline(p=None):
+    """The 351 shape's outline (m, 2) in the pinch frame: a rounded triangle, tip at x = tip, base at x = tip - length, centred
+    across (y), `width` wide at the base corners. `p`: the pick's numbers (default the layout's `PICK`)."""
+    p = electric_guitar_PICK if p is None else p
+    L0, W0 = p["length"], p["width"]
+    for _ in range(6):
+        P = np.array([[0.0, 0.0], [-L0, 0.5 * W0], [-L0, -0.5 * W0]])
+        o = geo.fillet(P, [0.0034, 0.0075, 0.0075], n=10, closed=True)
+        L0 *= p["length"] / (o[:, 0].max() - o[:, 0].min())
+        W0 *= p["width"] / (o[:, 1].max() - o[:, 1].min())
+    o[:, 0] += p["tip"] - o[:, 0].max()
+    return geo.ccw(o)
+
+
+def pick_mesh(p=None):
+    """The plectrum in the pinch frame of the grip solver: origin midway between the pads (the pick's mid-plane), +x toward the
+    tip (at x = tip), y across its width, z across its thickness. Role `pick`. `p`: the pick's numbers (default `PICK`)."""
+    p = electric_guitar_PICK if p is None else p
+    t = p["thickness"]
+    m = geo.rounded_panel(pick_outline(p), t, r_edge=0.00035, n=2, mat=electric_guitar_hw_M["pick"])
+    return m.moved((0.0, 0.0, -0.5 * t))
+
+
+electric_guitar_neck_M = electric_guitar_MATS
+Y_FACE = electric_guitar_Y_BOARD + BOARD_T                    # the headstock's face (the neck wood's top, under the board)
+Y_BACK = electric_guitar_Y_BOARD + D_NUT                      # the headstock's back, flush with the back of the neck at the nut
+Y_MID = 0.5 * (Y_FACE + Y_BACK)
+Z_NUT_BACK = electric_guitar_Z_NUT_BACK
+FACE_UP = (0.0, 0.0, 1.0)
+electric_guitar_neck_OUT = (0.0, -1.0, 0.0)                            # out of the face
+
+
+def outward(mesh):
+    return mesh if mesh.volume() > 0 else mesh.flip()
+
+
+def on_face(mesh, x, y, z, normal=electric_guitar_neck_OUT, up=FACE_UP):
+    """A part modelled with z out of the surface it stands on, x/y across it, put at (x, y, z) on a surface facing `normal`."""
+    return geo.place(mesh, (x, y, z), normal, up)
+
+
+def head_extent(u):
+    """(x_bass, x_treble) of the headstock's outline at distance u beyond the nut's front face (m), arrays."""
+    u = np.clip(np.atleast_1d(np.asarray(u, float)), HEAD_BASS[0][0], HEAD_L)
+    xb = geo.pchip([p[0] for p in HEAD_BASS], np.array([[p[1]] for p in HEAD_BASS]), u)[:, 0]
+    xt = geo.pchip([p[0] for p in HEAD_TREBLE], np.array([[p[1]] for p in HEAD_TREBLE]), u)[:, 0]
+    return xb, xt
+
+
+# ===================================================================================================================
+# the neck
+# ===================================================================================================================
+def ring_curve(xc, a, d, p, rc, v_top=BOARD_T, n_side=31, n_arc=3, n_face=9):
+    """One section (m, 2) of (x, v): the lower half of the superellipse of half width `a`, depth `d` and exponent `p` about
+    x = xc, cut at v = v_top, closed over the top by a flat face whose two corners are rolled over with radius rc. Points run
+    from the +x wall around the back to the -x wall, then along the face from -x to +x (counter-clockwise with v up)."""
+    rc = min(rc, 0.4 * a)
+    vs = v_top + rc
+    ts = math.asin(min((vs / d) ** (p / 2.0), 1.0))
+    th = np.linspace(ts, math.pi - ts, n_side)
+    c, s = np.cos(th), np.sin(th)
+    x = xc + a * np.sign(c) * np.abs(c) ** (2.0 / p)
+    v = d * np.abs(s) ** (2.0 / p)
+    xl, xr = x[-1], x[0]
+    phi = np.linspace(math.pi, 1.5 * math.pi, n_arc + 1)[1:]
+    left = np.stack([xl + rc + rc * np.cos(phi), v_top + rc + rc * np.sin(phi)], 1)
+    phi2 = np.linspace(1.5 * math.pi, 2.0 * math.pi, n_arc + 1)[:-1]
+    right = np.stack([xr - rc + rc * np.cos(phi2), v_top + rc + rc * np.sin(phi2)], 1)
+    face = np.stack([np.linspace(left[-1, 0], right[0, 0], n_face + 2)[1:-1], np.full(n_face, v_top)], 1)
+    return np.concatenate([np.stack([x, v], 1), left, face, right])
+
+
+def _smooth(k):
+    k = min(max(k, 0.0), 1.0)
+    return k * k * (3.0 - 2.0 * k)
+
+
+def neck_stations():
+    """[(z, xc, a, d, p, rc)] along the neck from the heel to the headstock's tip."""
+    out = []
+    for z in np.linspace(Z_HEEL, Z_NUT_BACK, 17):
+        w, d = section_wd(z)
+        out.append((float(z), 0.0, 0.5 * float(w), float(d), P_SECTION, 0.0008))
+    us = np.array(list(np.arange(NUT_T + 0.004, 0.150, 0.0045)) + list(np.linspace(0.150, HEAD_L - 0.0012, 14)) + [HEAD_L])
+    xb, xt = head_extent(us)
+    for u, lo, hi in zip(us, xb, xt):
+        k = _smooth((u - NUT_T) / 0.030)
+        out.append((Z_NUT + float(u), 0.5 * float(lo + hi), 0.5 * float(hi - lo), D_NUT,
+                    P_SECTION + (HEAD_P - P_SECTION) * k, 0.0008 + 0.0012 * k))
+    return out
+
+
+def neck_mesh():
+    """The neck wood with its heel and headstock: one closed mesh, role `neck`."""
+    rings = []
+    for z, xc, a, d, p, rc in neck_stations():
+        c = ring_curve(xc, a, d, p, rc)
+        rings.append(np.column_stack([c[:, 0], electric_guitar_Y_BOARD + c[:, 1], np.full(len(c), z)]))
+    return outward(geo.skin(np.stack(rings), caps=(True, True), closed=True, mat=electric_guitar_neck_M["neck"]))
+
+
+# ===================================================================================================================
+# the board, wires, nut, markers
+# ===================================================================================================================
+def board_ring(w, d, rb=0.0011, ru=0.0010, n_top=13, n_arc=3, n_wall=3):
+    """The board's section (m, 2) of (x, v), counter-clockwise with v up: the underside (v = BOARD_T, +x to -x) with rolled
+    corners, up the -x wall (which continues the neck's superellipse), the rolled -x edge, the radiused top (v = sag), the +x
+    edge, down the +x wall."""
+    edge = lambda v: float(back_half_width(v, w, d))
+    vc = float(board_sag(0.5 * w)) + rb
+    for _ in range(3):
+        xw = edge(vc)
+        vc = float(board_sag(xw - rb)) + rb
+    xw = edge(vc)
+    x_arc = np.linspace(-(xw - rb), xw - rb, n_top)
+    top = np.stack([x_arc, board_sag(x_arc)], 1)
+    phi = np.linspace(1.5 * math.pi, 2.0 * math.pi, n_arc + 1)[1:]
+    right = np.stack([xw - rb + rb * np.cos(phi), vc + rb * np.sin(phi)], 1)      # from the top down to the wall
+    right[-1, 0] = xw
+    v_u = BOARD_T - ru
+    wv = np.linspace(vc, v_u, n_wall + 1)[1:]
+    right_wall = np.stack([[edge(v) for v in wv], wv], 1)                        # down to where the underside rolls
+    xu = edge(v_u)
+    phi_u = np.linspace(0.0, 0.5 * math.pi, n_arc + 1)[1:]
+    right_under = np.stack([xu - ru + ru * np.cos(phi_u), v_u + ru * np.sin(phi_u)], 1)    # round the corner onto the underside
+    mirror = np.array([-1.0, 1.0])
+    ring = np.concatenate([right_under[-1:], right_under[::-1] * mirror, right_wall[::-1] * mirror, right[::-1] * mirror,
+                           top, right, right_wall, right_under[:-1]])
+    return ring
+
+
+def board_mesh():
+    """The rosewood slab (closed, role `fretboard`) with the pearloid dots set into it (role `inlay`), in one mesh."""
+    rings = []
+    for z in np.linspace(Z_NUT, Z_HEEL, 12):
+        w, d = (float(q) for q in section_wd(z))
+        r = board_ring(w, d)
+        rings.append(np.column_stack([r[:, 0], electric_guitar_Y_BOARD + r[:, 1], np.full(len(r), z)]))
+    slab = outward(geo.skin(np.stack(rings), caps=(True, True), closed=True, mat=electric_guitar_neck_M["fretboard"]))
+    return geo.merge([slab, inlay_mesh()])
+
+
+def inlay_mesh():
+    prof = geo.fillet(np.array([(0.0, 0.0), (0.0032, 0.0), (0.0032, 0.0002), (0.0, 0.0006)]), 0.0005, 3)
+    dot = geo.lathe(prof, seg=20, mat=electric_guitar_neck_M["inlay"])
+    out = []
+    for n in (3, 5, 7, 9, 12, 15, 17, 19, 21):
+        z = 0.5 * float(electric_guitar_fret_z(n - 1) + electric_guitar_fret_z(n))
+        for x in ((-0.0105, 0.0105) if n == 12 else (0.0,)):
+            out.append(on_face(dot, x, electric_guitar_Y_BOARD + float(board_sag(x)) + 0.0001, z))
+    return geo.merge(out)
+
+
+def fret_section():
+    """The wire's section in (u along the neck, v out of the board): a crown, 0.4 mm of it embedded."""
+    hw, e = 0.5 * FRET_W, 0.0004
+    b = FRET_H - e
+    t = np.linspace(0.0, math.pi, 9)[1:-1]
+    return np.concatenate([[(-hw, -e), (hw, -e), (hw, e)], np.stack([hw * np.cos(t), e + b * np.sin(t)], 1), [(-hw, e)]])
+
+
+def frets_mesh():
+    """The 22 fret wires: swept across the board along its radius, their ends rounded off. Role `frets`."""
+    out = []
+    sec = fret_section()
+    n = 17
+    taper = np.ones(n)
+    taper[[0, -1]], taper[[1, -2]] = 0.55, 0.85
+    for k in range(1, electric_guitar_N_FRETS + 1):
+        z = float(electric_guitar_fret_z(k))
+        w = float(section_wd(z)[0])
+        xs = np.linspace(-(0.5 * w - 0.0004), 0.5 * w - 0.0004, n)
+        path = np.stack([xs, electric_guitar_Y_BOARD + board_sag(xs), np.full(n, z)], 1)
+        out.append(outward(geo.sweep(path, sec, scale=taper, up=electric_guitar_neck_OUT, mat=electric_guitar_neck_M["frets"])))
+    return geo.merge(out)
+
+
+def nut_mesh():
+    """The bone nut: a bar whose top follows the board's radius, rounded all round. Role `inlay`."""
+    h = NUT_H + BOARD_T + 0.0002
+    sec = geo.rrect(NUT_T, h, 0.0008, 3)
+    sec = sec + np.array([0.0, 0.5 * (NUT_H - BOARD_T - 0.0002)])
+    n = 11
+    half = 0.5 * W_NUT - 0.0002
+    xs = np.linspace(-half, half, n)
+    path = np.stack([xs, electric_guitar_Y_BOARD + board_sag(xs), np.full(n, Z_NUT + 0.5 * NUT_T)], 1)
+    return outward(geo.sweep(path, sec, up=electric_guitar_neck_OUT, mat=electric_guitar_neck_M["inlay"]))
+
+
+# ===================================================================================================================
+# the headstock's fittings
+# ===================================================================================================================
+def _lathe(pts, r=0.0005, seg=20, mat=0, n=3):
+    return geo.lathe(geo.fillet(np.array(pts, float), r, n), seg=seg, mat=mat)
+
+
+def tuner_parts():
+    """One machine head's pieces in its own frame (z out of the face): the bushing with its post (role hardware)."""
+    return _lathe([(0.0, 0.0), (0.0063, 0.0), (0.0063, 0.0016), (0.0056, 0.0022), (POST_R + 0.0001, 0.0024), (POST_R, 0.0082),
+                   (0.0027, 0.0090), (0.0, 0.0093)], 0.0004, 24, electric_guitar_neck_M["hardware"])
+
+
+def key_dir():
+    d = np.array(KEY_DIR, float)
+    return d / np.linalg.norm(d)
+
+
+def tuners_mesh():
+    """Six machine heads on the bass edge (a post and bushing on the face, a collar and housing on the back, a shaft out of
+    the headstock's edge, a paddle button), and two round string retainers. Role `hardware`."""
+    hw = electric_guitar_neck_M["hardware"]
+    post = tuner_parts()
+    collar = _lathe([(0.0, 0.0), (0.0050, 0.0), (0.0050, 0.0010), (0.0046, 0.0013), (0.0, 0.0014)], 0.0003, 20, hw)
+    housing = geo.rounded_panel(geo.stadium(0.0105, 0.0200, 6), 0.0030, r_edge=0.0009, n=2, dome=0.0003, mat=hw)
+    button = geo.rounded_panel(geo.superellipse(0.0112, 0.0150, 3.2, 28), 0.0050, r_edge=0.0014, n=3, dome=0.0004, mat=hw)
+    kd = key_dir()
+    out = []
+    for z, x in POSTS:
+        out.append(on_face(post, x, Y_FACE, z))
+        out.append(on_face(collar, x, Y_BACK, z, (0.0, 1.0, 0.0)))
+        c = np.array([x, Y_BACK, z]) + kd * 0.0085
+        out.append(geo.place(housing, c, (0.0, 1.0, 0.0), kd))
+        p0 = np.array([x, Y_MID, z])
+        out.append(geo.tube(np.stack([p0, p0 + kd * (KEY_LEN - 0.002)]), 0.0017, sides=10, up=electric_guitar_neck_OUT, mat=hw))
+        out.append(geo.place(button, p0 + kd * KEY_LEN + np.array([0.0, 0.5 * 0.0050, 0.0]), electric_guitar_neck_OUT, kd))
+    stud = _lathe([(0.0, 0.0), (0.0021, 0.0), (0.0021, 0.0064), (0.0041, 0.0064), (0.0041, 0.0078), (0.0030, 0.0084),
+                   (0.0, 0.0085)], 0.0004, 18, hw)
+    for z, x in TREES:
+        out.append(on_face(stud, x, Y_FACE, z))
+    return geo.merge(out)
+
+
+def truss_mesh():
+    """The truss rod's cover: a bullet-shaped plastic plate on the headstock face just past the nut. Role `knobs`."""
+    w, h = TRUSS["size"]
+    plate = geo.rounded_panel(geo.stadium(w, h, 6), 0.0012, r_edge=0.0004, n=2, dome=0.0003, mat=electric_guitar_neck_M["knobs"])
+    x, z = TRUSS["center"]
+    return on_face(plate, x, Y_FACE + 0.0001, z)
+
+
+# ===================================================================================================================
+# the strings
+# ===================================================================================================================
+STRING_STEP = 0.006                                  # m: a string's rings are at most this far apart up to the last wire ...
+STRING_STEP_FAR = 0.010                              # ... and this far from there to the saddle
+
+
+def playable(nut, saddle, wires, press=0.30):
+    """Points (k, 3) on a string's axis from the nut to the saddle (both included, z decreasing) where its tube has a ring:
+    every fret wire's place and the point `press` of each gap behind its wire (where a fretting finger holds the string down,
+    fretting.PRESS), the stretches between them split into steps of at most STRING_STEP (STRING_STEP_FAR past
+    the last wire). `wires` = the along (z) coordinates of the wires, the nut first. A pressed or ringing string bends and
+    widens on these rings (strings), so they are dense where its shape changes."""
+    nut, saddle = (np.asarray(p, float) for p in (nut, saddle))
+    zs = [float(z) for z in wires]
+    marks = {zs[0]}
+    for k in range(1, len(zs)):
+        marks |= {zs[k], zs[k] + press * (zs[k - 1] - zs[k])}
+    marks = sorted(marks, reverse=True) + [float(saddle[2])]
+    out = [marks[0]]
+    for a, b in zip(marks, marks[1:]):
+        n = max(1, math.ceil((a - b) / (STRING_STEP if b >= zs[-1] - 1e-9 else STRING_STEP_FAR) - 1e-9))
+        out += list(a + (b - a) * np.arange(1, n + 1) / n)
+    t = (np.array(out) - nut[2]) / (saddle[2] - nut[2])
+    return nut + t[:, None] * (saddle - nut)
+
+
+def post_wraps(i, y_start, turns=2.5, n_per_turn=14):
+    """The points (k, 3) where string i touches its post, from the tangent point of the straight run from the nut round the post
+    counter-clockwise (seen from the front), sinking toward the headstock's face by a string diameter a turn."""
+    r = electric_guitar_STRING_R[i]
+    pz, px = POSTS[i]
+    rho = POST_R + r
+    nx, nz = NUT_X[i], Z_NUT_BACK
+    d = np.array([px - nx, pz - nz])
+    dist = float(np.linalg.norm(d))
+    off = math.acos(min(rho / dist, 1.0))
+    for sgn in (1.0, -1.0):                            # the tangent point whose counter-clockwise tangent runs along the string
+        th0 = math.atan2(d[1], d[0]) + math.pi + sgn * off
+        t = np.array([px + rho * math.cos(th0) - nx, pz + rho * math.sin(th0) - nz])
+        if t @ np.array([-math.sin(th0), math.cos(th0)]) > 0.0:
+            break
+    th = th0 + np.linspace(0.0, 2.0 * math.pi * turns, int(turns * n_per_turn) + 1)
+    pitch = max(2.0 * r * 1.08, 0.0006)
+    y = y_start + (th - th0) / (2.0 * math.pi) * pitch
+    return np.stack([px + rho * np.cos(th), y, pz + rho * np.sin(th)], 1)
+
+
+# ===================================================================================================================
+# what it shares with the electric guitar: the neck and the strings
+# ===================================================================================================================
+SCALE, N_FRETS, Y_BOARD, BODY_T = electric_guitar_SCALE, electric_guitar_N_FRETS, electric_guitar_Y_BOARD, electric_guitar_BODY_T
+STRING_R, SADDLE_X, SETBACK = electric_guitar_STRING_R, electric_guitar_SADDLE_X, electric_guitar_SETBACK
+MATS, ROLE_OF_MAT = electric_guitar_MATS, electric_guitar_ROLE_OF_MAT
+GUARD_T, CABLE_R, FLOOR_Z = electric_guitar_GUARD_T, electric_guitar_CABLE_R, -0.22
+# the plectrum: a small one (a jazz pick, 24 x 20 mm), held as a plectrum is: the thumb across its wide end (the card's
+# strum `hold`), the pads 14 mm from the tip, so the thumb covers all but the point, and no skin nearer the strings than
+# PICK_CLEAR (the card's strum `clear`)
+PICK = dict(electric_guitar_PICK, length=0.024, width=0.020, tip=0.014)
+PICK_HOLD, PICK_CLEAR = "across", 0.007
+fret_z, string_ends, string_at = electric_guitar_fret_z, electric_guitar_string_ends, electric_guitar_string_at
+# ===================================================================================================================
+# colour roles
+# ===================================================================================================================
+ROLES = dict(electric_guitar_ROLES)
+ROLES.update({
+    "body": "text:6,gold:1",                  # an old white gone cream
+    "pickguard": "love:2,gold:3,base:2",      # tortoiseshell: the amber flames ...
+    "guard_dark": "base:5,love:2",            # ... in the dark ground
+    "knobs": "text:8,gold:1",                 # white plastic: the knobs, the pickup covers, the switch's and the arm's tips
+})
+GUARDS = ("tortoise", "plain")
+ARM = {"swing": 8.0, "lift": 0.016, "length": 0.165}     # degrees from the strings toward the treble side; m the tip stands
+
+
+def Pal(slots=None):
+    """The offset guitar's colour roles (`ROLES`) over the palette, the guard's kind (`guard`) and the arm (`arm`: a table
+    of `ARM`'s keys, or None for no arm)."""
+    self = electric_guitar_Pal(slots)
+
+    slots = dict(slots or {})
+    self.specs = {r: str(slots.get(r, d)) for r, d in ROLES.items()}
+    self.guard = str(slots.get("guard", GUARDS[0]))
+    if self.guard not in GUARDS:
+        raise ValueError(f"offset_guitar: guard = {self.guard!r}: one of {', '.join(GUARDS)}")
+    arm = slots.get("arm", True)
+    if arm is False:
+        self.arm = None
+    else:
+        given = {} if arm is True else dict(arm)
+        if set(given) - set(ARM):
+            raise ValueError(f"offset_guitar: arm = {arm!r}: false, or a table of {', '.join(ARM)}")
+        self.arm = {k: float(given.get(k, v)) for k, v in ARM.items()}
+    return self
+
+
+# ===================================================================================================================
+# the body
+# ===================================================================================================================
+BODY_EDGE_R = 0.0060                # the body's rolled edge (front and back)
+# control points of the body outline (x, z), counter-clockwise from the tail's lowest point: the treble side up to its
+# shoulder and the shallow bay beside the neck, the neck pocket's lobe (the electric guitar's), the bass bay, the long horn,
+# the bass side down and round the tail. The spline runs through them.
+TREBLE = ((0.050, -0.1950), (0.080, -0.1945), (0.105, -0.1925), (0.1259, -0.1900), (0.1375, -0.1850), (0.1525, -0.1750),
+          (0.1650, -0.1600), (0.1706, -0.1450), (0.1736, -0.1300), (0.1745, -0.1150), (0.1732, -0.1000), (0.1702, -0.0850),
+          (0.1650, -0.0700), (0.1580, -0.0550), (0.1495, -0.0400), (0.1405, -0.0250), (0.1328, -0.0100), (0.1263, 0.0050),
+          (0.1215, 0.0200), (0.1182, 0.0350), (0.1195, 0.0500), (0.1242, 0.0650), (0.1310, 0.0800),      # the treble waist
+          (0.1358, 0.0950), (0.1395, 0.1100), (0.1418, 0.1250), (0.1427, 0.1400), (0.1414, 0.1550), (0.1364, 0.1700),
+          (0.1306, 0.1800), (0.1212, 0.1900), (0.1100, 0.1945), (0.0980, 0.1950), (0.0870, 0.1925),      # the shoulder
+          (0.0760, 0.1880), (0.0640, 0.1845), (0.0520, 0.1845), (0.0420, 0.1870), (0.0330, 0.1915),      # its bay
+          (0.0262, 0.1985))                                                # the neck pocket's right wall (a sharp corner)
+LOBE = electric_guitar_LOBE                                                             # the pocket end: under the neck
+BASS = ((-0.0330, 0.2445), (-0.0450, 0.2435), (-0.0570, 0.2465), (-0.0649, 0.2500), (-0.0752, 0.2600),    # the bass bay
+        (-0.0834, 0.2700), (-0.0928, 0.2800), (-0.1000, 0.2865), (-0.1085, 0.2915), (-0.1180, 0.2930),    # the long horn
+        (-0.1262, 0.2905), (-0.1318, 0.2855), (-0.1354, 0.2800), (-0.1392, 0.2700), (-0.1405, 0.2600), (-0.1401, 0.2500),
+        (-0.1392, 0.2400), (-0.1379, 0.2300), (-0.1358, 0.2200), (-0.1332, 0.2100), (-0.1302, 0.2000), (-0.1272, 0.1900),
+        (-0.1246, 0.1800), (-0.1220, 0.1700), (-0.1182, 0.1550), (-0.1160, 0.1400), (-0.1152, 0.1250),    # the bass waist
+        (-0.1160, 0.1100), (-0.1199, 0.0950), (-0.1259, 0.0800), (-0.1332, 0.0650), (-0.1414, 0.0500), (-0.1491, 0.0350),
+        (-0.1556, 0.0200), (-0.1620, 0.0050), (-0.1676, -0.0100), (-0.1715, -0.0250), (-0.1732, -0.0400),
+        (-0.1727, -0.0550), (-0.1702, -0.0700), (-0.1663, -0.0850), (-0.1599, -0.1000), (-0.1508, -0.1150),
+        (-0.1384, -0.1300), (-0.1212, -0.1450), (-0.0980, -0.1600), (-0.0602, -0.1750), (-0.0350, -0.1835),
+        (-0.0120, -0.1895), (0.0200, -0.1935))
+OUTLINE_CORNERS = (len(TREBLE) - 1,)                                       # the pocket wall corner
+
+
+def body_control_points():
+    """The outline's control points (n, 2), counter-clockwise, and the indices where it turns sharply."""
+    return np.array(list(TREBLE) + list(LOBE) + list(BASS), float), OUTLINE_CORNERS
+
+
+# strap buttons: where the button leaves the body, and the way it points
+STRAP_TOP = {"point": (-0.1180, BODY_T / 2, 0.2930), "dir": (-0.20, 0.0, 0.98)}     # the long horn's tip
+STRAP_BOTTOM = {"point": (0.0040, BODY_T / 2, -0.1915), "dir": (-0.13, 0.0, -0.99)}  # the tail, on the centre line
+# the contours: the forearm bevel on the bass edge of the lower bout's front, the belly cut on the back at the bass waist
+FOREARM = {"depth": 0.0080, "width": 0.050, "z": (-0.165, -0.110, 0.010, 0.060)}
+BELLY = {"center": (-0.105, 0.085), "radii": (0.075, 0.120), "depth": 0.0115}
+# the pickguard: control points (x, z), counter-clockwise from its corner under the bridge's bass end
+GUARD = ((-0.0540, -0.0100), (-0.0395, -0.0200), (-0.0050, -0.0225), (0.0380, -0.0212), (0.0500, -0.0235),
+         (0.0590, -0.0280), (0.0700, -0.0380), (0.0780, -0.0480), (0.0880, -0.0620), (0.1000, -0.0770),    # the lower edge
+         (0.1150, -0.0880), (0.1300, -0.0935), (0.1430, -0.0940),                                          # of its lobe
+         (0.1510, -0.0900), (0.1538, -0.0820), (0.1504, -0.0700), (0.1444, -0.0600), (0.1375, -0.0500),    # its tip
+         (0.1311, -0.0400), (0.1246, -0.0300), (0.1186, -0.0200), (0.1134, -0.0100), (0.1104, 0.0000),
+         (0.1057, 0.0100), (0.1036, 0.0200), (0.1023, 0.0350), (0.1040, 0.0500), (0.1066, 0.0600),         # along the waist
+         (0.1100, 0.0700), (0.1139, 0.0800), (0.1173, 0.0900), (0.1205, 0.1020), (0.1225, 0.1150), (0.1242, 0.1300),
+         (0.1242, 0.1450), (0.1216, 0.1550), (0.1173, 0.1650), (0.1130, 0.1730), (0.1040, 0.1785), (0.0900, 0.1790),
+         (0.0680, 0.1765), (0.0470, 0.1775), (0.0350, 0.1795),                                             # the top edge
+         (0.0292, 0.1830),                                                 # which meets the neck at its heel end
+         (-0.0292, 0.1830), (-0.0292, 0.1920), (-0.0292, 0.2080),          # and goes up its left edge
+         (-0.0357, 0.2150), (-0.0540, 0.2240), (-0.0722, 0.2330), (-0.0851, 0.2375), (-0.0950, 0.2380),    # the bass tip
+         (-0.1010, 0.2350), (-0.1027, 0.2250), (-0.1018, 0.2150), (-0.1006, 0.2050), (-0.0980, 0.1950),
+         (-0.0958, 0.1850), (-0.0932, 0.1750), (-0.0902, 0.1650), (-0.0877, 0.1550), (-0.0851, 0.1450),
+         (-0.0816, 0.1350), (-0.0782, 0.1250), (-0.0752, 0.1150), (-0.0718, 0.1050), (-0.0683, 0.0900),
+         (-0.0645, 0.0800), (-0.0610, 0.0700), (-0.0584, 0.0600), (-0.0576, 0.0500), (-0.0572, 0.0350),
+         (-0.0574, 0.0200), (-0.0570, 0.0080), (-0.0563, 0.0000))
+GUARD_CORNERS = tuple(GUARD.index(c) for c in ((0.0292, 0.1830), (-0.0292, 0.1830), (-0.0292, 0.2080)))
+GUARD_SCREWS = ((-0.0950, 0.2300), (-0.0370, 0.2084), (-0.0560, 0.1835), (-0.0821, 0.1569), (-0.0560, 0.1150),
+                (-0.0580, 0.0840), (-0.0480, 0.0060), (0.0580, -0.0150), (0.0971, 0.0077), (0.1180, -0.0400),
+                (0.1000, -0.0650), (0.1430, -0.0860), (0.1122, 0.0941), (0.1070, 0.1697), (0.0524, 0.1600),
+                (-0.0920, 0.2110), (-0.0650, 0.2110))                      # the last two hold the slide switch
+# ===================================================================================================================
+# hardware
+# ===================================================================================================================
+# pickups: wide flat single coils under plastic covers, their middles on the centre line
+PICKUP_L, PICKUP_W = 0.0935, 0.0440          # cover length (across) and width (along the strings)
+PICKUP_H = 0.0088                            # cover height above the guard: 2 mm under the lowest string
+PICKUP_R = 0.0058                            # the cover's corner radius
+POLE_R, POLE_PITCH, POLE_H = 0.0024, 0.0105, 0.0006
+PICKUPS = {"neck": {"z": 0.1430}, "bridge": {"z": 0.0385}}
+PICKUP_SCREWS = ((-0.0215, -0.0190), (0.0215, -0.0190), (-0.0215, 0.0190), (0.0215, 0.0190))   # from a cover's middle
+# the bridge: a bar rocking on two posts in cups, six threaded barrel saddles on it
+BRIDGE = {"z": -0.0052, "size": (0.0860, 0.0165), "t": 0.0028, "posts": 0.0370, "cup_r": 0.0052}
+SADDLE = {"r": 0.0040, "l": 0.0098}          # a barrel's radius and its length across the strings
+# the tremolo: a plate on the face (round toward the bridge), the bar the strings are anchored to, the arm's collet
+TREM = {"z": (-0.1450, -0.0546), "w": 0.0970, "t": 0.0025, "corner": 0.0065, "arch": 0.0400}   # tail edge, bridge end
+ANCHOR = {"z": -0.1335, "size": (0.0660, 0.0085), "h": 0.0046}      # the bar the strings end in, on the plate
+COLLET = {"at": (0.0335, -0.0718), "r": 0.0046, "h": 0.0070}      # (x, z): the arm's socket, clear of the high e string
+LOCK = {"at": (-0.0130, -0.0900), "r": 0.0042, "h": 0.0034}                       # the trem-lock button
+TREM_SCREWS = ((-0.0420, -0.1380), (0.0420, -0.1380), (-0.0420, -0.1000), (0.0420, -0.1000), (-0.0210, -0.0660),
+               (0.0210, -0.0660))
+ARM_R = 0.0024                               # the arm's bar
+ARM_STUB = 0.0125                            # the bar stands this far out of the collet before it bends
+ARM_TIP = {"l": 0.0300, "r": 0.0046}         # the plastic tip
+# controls of the lead circuit on the treble side: volume and tone knobs, the three-way toggle, the jack on the guard
+KNOBS = ((0.0834, 0.0262), (0.0941, -0.0266))
+TOGGLE = {"at": (0.1096, 0.1418), "lean": (-0.42, 0.0, 0.34)}                      # the lever's lean (x, y, z), then -y
+JACK = {"at": (0.1285, -0.0745), "elev": 62.0, "toward": (0.35, 0.0, -1.0), "mouth": 0.0020, "plug_len": 0.052}
+# and of the rhythm circuit on the bass horn: a slide switch and two thumb wheels in slots of the guard
+SLIDE = {"at": (-0.0778, 0.2110), "slot": (0.0125, 0.0042)}
+ROLLERS = ((-0.0683, 0.1697), (-0.0683, 0.1268))
+ROLLER = {"slot": (0.0052, 0.0170), "r": 0.0100, "out": 0.0017, "w": 0.0040}
+NECK_PLATE_Z = electric_guitar_NECK_PLATE_Z
+PICK_REST = {"at": (0.0800, 0.0900)}         # x, z where the pick lies on the pickguard (tip toward +z)
+STRUM_ZONE = (0.0700, 0.1120)                # between the two pickups' covers
+TECHNIQUE = "pick"
+WEAR = {"name": "stand", "bone": "upper_body2",
+        "pivot": [0.0, 0.045, 0.0],
+        "ref": {"top": 1.70, "shoulder_width": 0.18},
+        "at": [-0.14, -0.10, 0.0], "scale": ["shoulder_width", "top", "top"],
+        "neck_deg": 35.0, "yaw_deg": 0.0, "roll_deg": 0.0,
+        "strap": {"top": "strap_top", "bottom": "strap_bottom", "over": "shoulder.L", "width": 0.05, "thickness": 0.004,
+                  "material": "<name>_strap"},
+        "cable": {"object": "<name>_cable", "anchor": "jack", "radius": 0.0032}}
+COLLIDERS = {                                # hidden objects: key -> (centre, size)  (box specs use the object's bounds)
+    "body": ((0.0, 0.0225, -0.0090), (0.348, 0.045, 0.374)),
+    "horn": ((-0.1030, 0.0225, 0.2350), (0.0760, 0.045, 0.1180)),
+    "neck": electric_guitar_COLLIDERS["neck"],
+    "head": electric_guitar_COLLIDERS["head"],
+}
+
+
+def _unit(v):
+    v = np.asarray(v, float)
+    return v / np.linalg.norm(v)
+
+
+def jack_geometry():
+    """(mouth, dir, end): the socket's mouth on the guard, the unit vector out of the socket (the plug's axis: `elev`
+    degrees out of the face, leaning `toward`) and the plug's end, where the cord leaves."""
+    e = math.radians(JACK["elev"])
+    t = _unit(JACK["toward"])
+    mouth = np.array([JACK["at"][0], -GUARD_T - JACK["mouth"], JACK["at"][1]])
+    d = _unit(math.cos(e) * t + math.sin(e) * np.array([0.0, -1.0, 0.0]))
+    return mouth, d, mouth + d * JACK["plug_len"]
+
+
+def strum_center():
+    """The pick tip's rest point: centred across the six strings, on their plane, between the pickups."""
+    z = 0.5 * sum(STRUM_ZONE)
+    y = float(np.mean([string_at(i, z)[1] for i in range(6)]))
+    return (0.0, y, z)
+
+
+def arm_geometry(arm=None):
+    """(bend, tip, R): the tremolo arm's bend (where the bar turns over, above the collet: the arm object's origin), its
+    tip's end at rest, and the 3x3 rotation of the arm object at rest: its +Z runs from the bend to the tip, its +Y is as
+    far out of the face as that allows. `arm`: `ARM`'s keys (default `ARM`)."""
+    a = dict(ARM, **(arm or {}))
+    (cx, cz), s = COLLET["at"], math.radians(a["swing"])
+    bend = np.array([cx, -TREM["t"] - COLLET["h"] - ARM_STUB, cz])
+    lift = min(a["lift"], 0.9 * a["length"])
+    run = math.sqrt(a["length"] ** 2 - lift ** 2)
+    tip = bend + np.array([run * math.sin(s), -lift, run * math.cos(s)])
+    z = _unit(tip - bend)
+    out = np.array([0.0, -1.0, 0.0])
+    y = _unit(out - (out @ z) * z)
+    return bend, tip, np.column_stack([np.cross(y, z), y, z])
+
+
+def wear_entry(name):
+    """The card's `use.wear` entry with the object and material names of the prop called `name`."""
+    e = {k: (dict(v) if isinstance(v, dict) else list(v) if isinstance(v, list) else v) for k, v in WEAR.items()}
+    e["strap"]["material"] = e["strap"]["material"].replace("<name>", name)
+    e["cable"]["object"] = e["cable"]["object"].replace("<name>", name)
+    return e
+
+
+def _r(v, nd=5):
+    return [round(float(x), nd) for x in v]
+
+
+def card(name, roles=None, size=None, arm=None, has_arm=True):
+    """The prop card (docs/design.md: Prop card): the electric guitar's (the same neck: its `neck` grip is that guitar's)
+    with this body's strum point, anchors, colliders and wear. With an arm, the anchor `trem` is the arm's tip at rest:
+    it names the pick hand's bone and the empty the arm aims at, so `[[prop]] anchor_to = "<cast>"` puts the arm in that
+    hand (docs/design.md: Props, `offset_guitar`)."""
+    c = electric_guitar_card(name, roles if roles is not None else ROLES, size if size is not None else (0.348, 0.10, 1.03))
+    strum = next(e for e in c["use"]["grip"] if e["name"] == "strum")
+    center = strum_center()
+    strum.update({"center": _r(center), "zone": list(STRUM_ZONE), "technique": TECHNIQUE})
+    strum["pick"].update({k: PICK[k] for k in ("thickness", "length", "width", "tip")})
+    strum["clear"], strum["hold"] = PICK_CLEAR, PICK_HOLD
+    _mouth, jdir, jend = jack_geometry()
+    place = {"strap_top": (STRAP_TOP["point"], _unit(STRAP_TOP["dir"])),
+             "strap_bottom": (STRAP_BOTTOM["point"], _unit(STRAP_BOTTOM["dir"])), "jack": (jend, jdir)}
+    for a in c["use"]["anchor"]:
+        if a["name"] in place:
+            a["point"], a["dir"] = _r(place[a["name"]][0]), _r(place[a["name"]][1])
+    if has_arm:
+        _bend, tip, _R = arm_geometry(arm)
+        c["use"]["anchor"].append({"name": "trem", "point": _r(tip), "bone": "wrist.R", "object": f"{name}_trem_aim"})
+    for look in c["use"]["look"]:
+        if look["name"] == "strum":
+            look["point"] = _r(center)
+    c["use"]["wear"] = [wear_entry(name)]
+    return c
+
+
+offset_guitar_body_CACHE = {}
+
+
+def smoothstep(t):
+    t = np.clip(t, 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def smootherstep(t):
+    t = np.clip(t, 0.0, 1.0)
+    return t * t * t * (t * (6.0 * t - 15.0) + 10.0)
+
+
+def outline():
+    """The body's outline polygon (m, 2) of (x, z): counter-clockwise, 4 mm between points."""
+    if "outline" not in offset_guitar_body_CACHE:
+        pts, corners = body_control_points()
+        offset_guitar_body_CACHE["outline"] = geo.ccw(geo.spline(pts, corners, spacing=0.004))
+    return offset_guitar_body_CACHE["outline"]
+
+
+def edge_distance(x, z):
+    """Distance from points (x, z) to the body's outline (inside or out)."""
+    x = np.asarray(x, float)
+    return geo.distance(np.column_stack([x.ravel(), np.asarray(z, float).ravel()]), outline()).reshape(x.shape)
+
+
+def forearm(x, z):
+    """How far the front face is scooped back (m, >= 0) by the forearm bevel: deepest at the bass edge of the lower bout,
+    fading to nothing `FOREARM['width']` inside it and along z."""
+    f = FOREARM
+    z0, z1, z2, z3 = f["z"]
+    gate = smoothstep((z - z0) / (z1 - z0)) * (1.0 - smoothstep((z - z2) / (z3 - z2)))
+    side = smoothstep(-x / 0.060)                           # bass side only
+    return f["depth"] * smootherstep(1.0 - edge_distance(x, z) / f["width"]) * gate * side
+
+
+def belly(x, z):
+    """How far the back face is scooped toward the front (m, >= 0) by the belly cut."""
+    b = BELLY
+    (cx, cz), (a, c) = b["center"], b["radii"]
+    q = np.sqrt(((x - cx) / a) ** 2 + ((z - cz) / c) ** 2)
+    return b["depth"] * smootherstep(1.0 - q)
+
+
+def face(x, z):
+    """y of the body's front face at (x, z): 0, deeper (+y) in the forearm bevel."""
+    return forearm(np.asarray(x, float), np.asarray(z, float))
+
+
+def back(x, z):
+    """y of the body's back face at (x, z): BODY_T, shallower (-y) in the belly cut."""
+    return BODY_T - belly(np.asarray(x, float), np.asarray(z, float))
+
+
+def body_mesh():
+    """The body: one closed mesh, role `body` (the gloss coat), in the prop's frame."""
+    return geo.slab(outline(), face, back, r=BODY_EDGE_R, n=4, wall=2, spacing=0.009, mat=MATS["body"])
+
+
+def guard_outline():
+    return geo.ccw(geo.spline(np.array(GUARD, float), GUARD_CORNERS, spacing=0.004))
+
+
+def guard_mesh():
+    """The pickguard: its face (tortoiseshell, or one colour), a dark core you see on the bevel, lying on the body's
+    face."""
+    m = MATS
+    top = lambda x, z: face(x, z) - GUARD_T
+    bottom = lambda x, z: face(x, z) + 0.0003
+    return geo.slab(guard_outline(), top, bottom, r=0.0009, n=1, wall=3, spacing=0.010, mat=m["pickguard"],
+                  mat_wall=(m["pickguard"], m["guard_core"], m["pickguard"]), mat_back=m["pickguard"])
+
+
+M = MATS
+OUT, UP = electric_guitar_hw_OUT, electric_guitar_hw_UP
+Y_G = -GUARD_T                                   # the pickguard's top
+Y_T = -TREM["t"]                                 # the tremolo plate's top
+lathe, put, dome_screw = electric_guitar_hw_lathe, electric_guitar_hw_put, electric_guitar_hw_dome_screw
+
+
+# ===================================================================================================================
+# pickups
+# ===================================================================================================================
+def pickups_mesh():
+    """The two pickups: a flat plastic cover with round corners standing on the guard, six pole pieces flush in its top
+    and a screw near each corner. Roles `knobs` (the covers) and `hardware`."""
+    cover = geo.rounded_panel(geo.rrect(PICKUP_L, PICKUP_W, PICKUP_R, 5), PICKUP_H + 0.0002, r_edge=0.0016, n=3,
+                            dome=0.0003, mat=M["knobs"])
+    pole = lathe([(0.0, 0.0), (POLE_R, 0.0), (POLE_R, POLE_H), (0.7 * POLE_R, POLE_H + 0.0003),
+                  (0.0, POLE_H + 0.0003)], 0.0002, 14, M["hardware"], 2)
+    screw = dome_screw(0.0019, 0.0012, M["hardware"])
+    y_top = Y_G - PICKUP_H
+    out = []
+    for spec in PICKUPS.values():
+        z = spec["z"]
+        out.append(put(cover, 0.0, Y_G + 0.0002, z))
+        out += [put(pole, (i - 2.5) * POLE_PITCH, y_top + 0.0003, z) for i in range(6)]
+        out += [put(screw, dx, y_top + 0.0002, z + dz) for dx, dz in PICKUP_SCREWS]
+    return geo.merge(out)
+
+
+# ===================================================================================================================
+# the bridge
+# ===================================================================================================================
+def saddle_axis(i):
+    """The middle of string i's barrel saddle: the string lies on its crest at the card's bridge point."""
+    _nut, sad = string_ends(i)
+    return np.array([sad[0], sad[1] + STRING_R[i] + SADDLE["r"], sad[2]])
+
+
+def bridge_mesh():
+    """The rocking bridge: a bar in two cups on the guard, and on it six barrel saddles across the strings, each on two
+    height screws and grooved where its string lies. Role `hardware`."""
+    hw, b, s = M["hardware"], BRIDGE, SADDLE
+    w, d = b["size"]
+    y_bar = max(saddle_axis(i)[1] for i in range(6)) + s["r"] + 0.0003          # the bar's top: under the lowest barrel
+    bar = geo.rounded_panel(geo.rrect(w, d, 0.0042, 5), b["t"], r_edge=0.0010, n=3, dome=0.0002, mat=hw)
+    out = [put(bar, 0.0, y_bar + b["t"], b["z"])]
+    cup = lathe([(0.0, 0.0), (b["cup_r"], 0.0), (b["cup_r"], 0.0012), (b["cup_r"] - 0.0012, 0.0019), (0.0, 0.0019)],
+                0.0004, 20, hw, 2)
+    out += [put(cup, sx * b["posts"], Y_G + 0.0001, b["z"]) for sx in (-1.0, 1.0)]
+    r, ln = s["r"], s["l"]
+    barrel = lathe([(0.0, 0.0), (r, 0.0), (r, 0.40 * ln), (r - 0.0007, 0.50 * ln), (r, 0.60 * ln), (r, ln), (0.0, ln)],
+                   0.0004, 18, hw, 2)
+    post = lathe([(0.0, 0.0), (0.0010, 0.0), (0.0010, 1.0), (0.0, 1.0)], 0.0001, 8, hw, 1)       # unit height, scaled below
+    for i in range(6):
+        c = saddle_axis(i)
+        out.append(geo.place(barrel, (c[0] - 0.5 * ln, c[1], c[2]), (1.0, 0.0, 0.0), UP))
+        h = y_bar - (c[1] + 0.6 * r)                                    # the height screws: from inside the barrel to the bar
+        if h > 0.0002:
+            for dx in (-0.0030, 0.0030):
+                p = post.apply(np.diag([1.0, 1.0, h + 0.0004]), (0, 0, 0))
+                out.append(geo.place(p, (c[0] + dx, y_bar + 0.0002, c[2]), OUT, UP))
+    return geo.merge(out)
+
+
+# ===================================================================================================================
+# the tremolo
+# ===================================================================================================================
+def trem_outline():
+    """The tremolo plate's outline (m, 2) of (x, z) about its middle, counter-clockwise: square with round corners at
+    the tail, a low arch toward the bridge."""
+    t = TREM
+    (z0, z1), w = t["z"], t["w"]
+    zc = z1 - t["arch"]
+    sides = geo.fillet(np.array([(-0.5 * w, zc), (-0.5 * w, z0), (0.5 * w, z0), (0.5 * w, zc)]),
+                     [0.0, t["corner"], t["corner"], 0.0], 4)
+    a = np.linspace(0.0, math.pi, 28)[1:-1]
+    arch = np.column_stack([0.5 * w * np.cos(a), zc + t["arch"] * np.sin(a)])
+    return np.concatenate([sides, arch]) - np.array([0.0, 0.5 * (z0 + z1)])
+
+
+def bend_point():
+    """Where the arm's bar turns over, above the collet (the arm object's origin)."""
+    return arm_geometry()[0]
+
+
+def tremolo_mesh():
+    """The floating tremolo as it shows on the face: the chrome plate, the rocking plate inside it, the bar the strings
+    are anchored to, the lock button, the collet with the stub of the arm's bar standing in it up to its bend (the arm
+    itself turns about that bend: `arm_mesh`), and the plate's screws. Role `hardware`."""
+    hw, t = M["hardware"], TREM
+    zm = 0.5 * sum(t["z"])
+    out = [put(geo.rounded_panel(trem_outline(), t["t"] + 0.0003, r_edge=0.0009, n=3, dome=0.0005, mat=hw), 0.0, 0.0003, zm)]
+    rocker = geo.rounded_panel(geo.rrect(0.0600, 0.0440, 0.0040, 4), 0.0012, r_edge=0.0005, n=2, dome=0.0002, mat=hw)
+    out.append(put(rocker, 0.0, Y_T + 0.0001, -0.1010))
+    a = ANCHOR
+    bar = geo.rounded_panel(geo.rrect(a["size"][0], a["size"][1], 0.0022, 4), a["h"], r_edge=0.0011, n=3, dome=0.0002, mat=hw)
+    out.append(put(bar, 0.0, Y_T + 0.0001, a["z"]))
+    k = LOCK
+    lock = lathe([(0.0, 0.0), (k["r"], 0.0), (k["r"], 0.7 * k["h"]), (0.8 * k["r"], k["h"]), (0.0, k["h"])], 0.0005, 20, hw, 2)
+    out.append(put(lock, k["at"][0], Y_T + 0.0001, k["at"][1]))
+    c = COLLET
+    collet = lathe([(0.0, 0.0), (c["r"] + 0.0012, 0.0), (c["r"] + 0.0012, 0.0012), (c["r"], 0.0018), (c["r"], c["h"]),
+                    (c["r"] - 0.0010, c["h"] + 0.0004), (0.0, c["h"] + 0.0004)], 0.0004, 20, hw, 2)
+    out.append(put(collet, c["at"][0], Y_T + 0.0001, c["at"][1]))
+    bend = bend_point()
+    stub = geo.tube(np.array([[bend[0], Y_T - c["h"] + 0.001, bend[2]], bend]), ARM_R, sides=10, up=UP, mat=hw)
+    ball = lathe([(0.0, 0.0), (0.0019, 0.0007), (0.0031, 0.0031), (0.0019, 0.0055), (0.0, 0.0062)], 0.0009, 14, hw, 3)
+    out += [stub, put(ball, bend[0], bend[1] + 0.0031, bend[2])]
+    screw = dome_screw(0.0023, 0.0013, hw)
+    out += [put(screw, x, Y_T + 0.0001, z) for x, z in TREM_SCREWS]
+    return geo.merge(out)
+
+
+def arm_mesh(arm=None):
+    """The tremolo arm in its own frame (origin the bend, +Z to the tip's end, +Y out of the face): a steel bar bowed a
+    little off the face and its plastic tip. `arm`: `layout.ARM`'s keys. Roles `hardware` and `knobs`."""
+    a = dict(ARM, **(arm or {}))
+    tip = ARM_TIP
+    run = a["length"] - tip["l"] + 0.004                                   # the bar ends inside the tip
+    s = np.linspace(0.0, 1.0, 13)
+    path = np.column_stack([np.zeros_like(s), 0.0035 * np.sin(math.pi * s), run * s])
+    bar = geo.tube(path, ARM_R, sides=10, up=(1.0, 0.0, 0.0), mat=M["hardware"])
+    r, ln = tip["r"], tip["l"]
+    cap = lathe([(0.0, 0.0), (0.72 * r, 0.0), (r, 0.20 * ln), (0.96 * r, 0.72 * ln), (0.70 * r, 0.93 * ln), (0.0, ln)],
+                0.0012, 16, M["knobs"], 3)
+    return geo.merge([bar, cap.moved((0.0, 0.0, a["length"] - ln))])
+
+
+# ===================================================================================================================
+# controls
+# ===================================================================================================================
+def knobs_mesh():
+    k = knob_mesh()
+    return geo.merge([put(k, x, Y_G, z) for x, z in KNOBS])
+
+
+def roller_axis_y():
+    """y of a thumb wheel's axle: under the guard, so the wheel's rim stands `ROLLER['out']` out of its slot."""
+    return Y_G - ROLLER["out"] + ROLLER["r"]
+
+
+def switch_mesh():
+    """The three-way toggle (a nut on the guard, a lever leaning out of it with a plastic tip), the rhythm circuit's slide
+    switch (a nub in a small chrome frame) and its two thumb wheels (their rims in slots of the guard). Roles `hardware`,
+    `knobs` and `dark`."""
+    hw = M["hardware"]
+    tx, tz = TOGGLE["at"]
+    lean = np.array(TOGGLE["lean"], float) + np.array([0.0, -1.0, 0.0])
+    lean /= np.linalg.norm(lean)
+    nut = lathe([(0.0, 0.0), (0.0068, 0.0), (0.0068, 0.0018), (0.0052, 0.0026), (0.0034, 0.0040), (0.0, 0.0040)], 0.0005, 20, hw, 2)
+    shaft = lathe([(0.0, 0.0), (0.0019, 0.0), (0.0015, 0.0092), (0.0, 0.0092)], 0.0003, 12, hw, 2)
+    tip = lathe([(0.0, 0.0082), (0.0026, 0.0086), (0.0030, 0.0140), (0.0024, 0.0166), (0.0, 0.0170)], 0.0008, 14, M["knobs"], 3)
+    base = np.array([tx, Y_G - 0.0034, tz])
+    out = [put(nut, tx, Y_G, tz), geo.place(shaft, base, lean, UP), geo.place(tip, base, lean, UP)]
+    sx, sz = SLIDE["at"]
+    frame = geo.rounded_panel(geo.rrect(0.0210, 0.0100, 0.0018, 3), 0.0009, r_edge=0.0004, n=2, mat=hw)
+    out.append(put(frame, sx, Y_G + 0.0001, sz))
+    out.append(geo.rounded_box((0.0046, 0.0030, 0.0034), (sx - 0.0028, Y_G - 0.0021, sz), r=0.0008, k=2, mat=M["dark"]))
+    r, w = ROLLER["r"], ROLLER["w"]
+    wheel = lathe([(0.0, 0.0), (r - 0.0006, 0.0), (r, 0.0008), (r, w - 0.0008), (r - 0.0006, w), (0.0, w)], 0.0004, 28,
+                  M["dark"], 2)
+    out += [geo.place(wheel, (x - 0.5 * w, roller_axis_y(), z), (1.0, 0.0, 0.0), UP) for x, z in ROLLERS]
+    return geo.merge(out)
+
+
+def decals_mesh():
+    """Graphic layers a hair above the guard: the dark slots of the slide switch and of the two thumb wheels (round
+    their rims). Role `dark`."""
+    out = []
+    w, ln = SLIDE["slot"]
+    out.append(put(geo.rounded_panel(geo.rrect(w, ln, 0.0012, 3), 0.0002, r_edge=0.0001, n=1, mat=M["dark"]),
+                   SLIDE["at"][0], Y_G - 0.00095, SLIDE["at"][1]))
+    w, ln = ROLLER["slot"]
+    slot = geo.rounded_panel(geo.rrect(w, ln, 0.0010, 3), 0.0002, r_edge=0.0001, n=1, mat=M["dark"])
+    out += [put(slot, x, Y_G - 0.00005, z) for x, z in ROLLERS]
+    return geo.merge(out)
+
+
+def guard_screws_mesh():
+    screw = dome_screw(0.0024, 0.0015, M["hardware"])
+    return geo.merge([put(screw, x, face(x, z) - GUARD_T + 0.0001, z) for x, z in GUARD_SCREWS])
+
+
+# ===================================================================================================================
+# jack and plug
+# ===================================================================================================================
+def jack_mesh():
+    """The output jack's nut on the guard. Role `hardware`."""
+    x, z = JACK["at"]
+    nut = lathe([(0.0, 0.0), (0.0082, 0.0), (0.0082, 0.0016), (0.0062, 0.0023), (0.0048, 0.0026), (0.0, 0.0026)], 0.0005, 24,
+                M["hardware"], 2)
+    return put(nut, x, Y_G, z)
+
+
+def plug_mesh():
+    """The cable's 1/4 inch plug standing in the jack, along the way out of the socket: a metal body and a dark boot. Its
+    end, where the cord leaves, is the card's `jack` anchor."""
+    mouth, d, _ = jack_geometry()
+    n = JACK["plug_len"]
+    body = lathe([(0.0, 0.0), (0.0050, 0.0), (0.0050, 0.0040), (0.0061, 0.0046), (0.0061, 0.0400), (0.0056, 0.0412),
+                  (0.0, 0.0414)], 0.0006, 28, M["hardware"], 3)
+    boot = lathe([(0.0, 0.0405), (0.0054, 0.0405), (0.0050, 0.0440), (0.0040, 0.0500), (0.0036, n - 0.0004), (0.0, n)],
+                 0.0006, 20, M["dark"], 3)
+    return geo.merge([geo.place(body, mouth, d, UP), geo.place(boot, mouth, d, UP)])
+
+
+# ===================================================================================================================
+# strap buttons, the back
+# ===================================================================================================================
+def buttons_mesh():
+    b = button_mesh()
+    out = []
+    for spec in (STRAP_TOP, STRAP_BOTTOM):
+        d = np.array(spec["dir"], float)
+        d /= np.linalg.norm(d)
+        out.append(geo.place(b, np.array(spec["point"], float) - d * 0.0003, d, (0.0, 1.0, 0.0)))
+    return geo.merge(out)
+
+
+def back_mesh():
+    """What you see turning the guitar over: the neck plate with its four screws, sunk 1.2 mm into the back. Role
+    `hardware`."""
+    hw = M["hardware"]
+    yb = BODY_T - 0.0012
+    back = (0.0, 1.0, 0.0)
+    zn = NECK_PLATE_Z
+    out = [put(geo.rounded_panel(geo.rrect(0.0480, 0.0580, 0.0045, 5), 0.0034, r_edge=0.0010, n=3, dome=0.0003, mat=hw),
+               0.0, yb, zn, back)]
+    screw = dome_screw(0.0027, 0.0017, hw)
+    out += [put(screw, sx, BODY_T + 0.0021, zn + sz, back) for sx in (-0.0160, 0.0160) for sz in (-0.0215, 0.0215)]
+    return geo.merge(out)
+
+
+# ===================================================================================================================
+# the strings, the plectrum, the cable
+# ===================================================================================================================
+def string_meshes():
+    """The six strings, the low E first, each its own thin tube (role `strings`): wound round its post, over the nut,
+    EXACTLY along the card's nut and bridge points (a ring at every wire and where a finger holds it down:
+    `electric_guitar_neck.playable`), over its saddle and on down to the tremolo's anchor bar."""
+    a = ANCHOR
+    wires = [fret_z(n) for n in range(N_FRETS + 1)]
+    out = []
+    for i in range(6):
+        nut, sad = (np.array(p) for p in string_ends(i))
+        back = np.array([nut[0], nut[1], Z_NUT_BACK])
+        wraps = post_wraps(i, Y_FACE - 0.0062)
+        y = Y_T - 0.55 * a["h"]
+        tail = np.array([[sad[0], y, a["z"] + 0.5 * a["size"][1] + 0.0004], [sad[0], y, a["z"]]])
+        path = np.concatenate([wraps[::-1], [back], playable(nut, sad, wires), tail])
+        out.append(geo.tube(path, STRING_R[i], sides=6, up=OUT, mat=M["strings"]))
+    return out
+
+
+def pick_rest():
+    """(location, 3x3 rotation) of the pick object where it lies on the pickguard beside the strum zone: local x toward
+    +z, the face (local z) out of the guitar's face (-y)."""
+    x, z = PICK_REST["at"]
+    R = np.array([[0.0, -1.0, 0.0],                  # columns: the images of the pick's x, y, z axes in the guitar's axes
+                  [0.0, 0.0, -1.0],
+                  [1.0, 0.0, 0.0]])
+    return np.array([x, Y_G - 0.5 * PICK["thickness"] - 0.0001, z]), R
+
+
+def cable_path(n=22):
+    """Points (m, 3) of the default cord: from the plug's end along the plug, in a soft curve down to the floor under the
+    tail (z = FLOOR_Z), then a short way along the floor."""
+    _, d, J = jack_geometry()
+    P0 = J
+    P3 = np.array([J[0] + 0.035, J[1] - 0.018, FLOOR_Z])
+    P1 = P0 + d * 0.040
+    P2 = P3 + np.array([0.0, 0.0, 0.045])
+    t = np.linspace(0.0, 1.0, n)[:, None]
+    bez = (1 - t) ** 3 * P0 + 3 * (1 - t) ** 2 * t * P1 + 3 * (1 - t) * t ** 2 * P2 + t ** 3 * P3
+    floor = np.array([[P3[0] + 0.02 * k, P3[1] - 0.012 * k, FLOOR_Z] for k in range(1, 6)])
+    return np.concatenate([bez, floor])
+
+
+GRAPHIC = ("decals",)                          # layers lifted a fraction of a millimetre off a surface (tagged exempt)
+_CACHE = {}
+
+
+def parts():
+    if "parts" not in _CACHE:
+        _CACHE["parts"] = {
+            "body": body_mesh(), "pickguard": guard_mesh(),
+            "neck": neck_mesh(), "fretboard": board_mesh(), "frets": frets_mesh(), "nut": nut_mesh(),
+            "tuners": tuners_mesh(), "truss": truss_mesh(),
+            **{f"string_{6 - i}": m for i, m in enumerate(string_meshes())},
+            "pickups": geo.merge([pickups_mesh(), guard_screws_mesh()]), "bridge": bridge_mesh(),
+            "tremolo": tremolo_mesh(), "knobs": knobs_mesh(), "switch": switch_mesh(), "jack": jack_mesh(),
+            "buttons": buttons_mesh(), "back_plates": back_mesh(), "plug": plug_mesh(), "pick": pick_mesh(PICK),
+            "decals": decals_mesh(),
+        }
+    return _CACHE["parts"]
+
+
+def offset_guitar_arm(arm=None):
+    """The tremolo arm's mesh in its own frame, for `layout.ARM`'s keys (default `ARM`)."""
+    key = ("arm", tuple(sorted(dict(ARM, **(arm or {})).items())))
+    if key not in _CACHE:
+        _CACHE[key] = arm_mesh(arm)
+    return _CACHE[key]
+
+
+def bounds(arm_spec=None, has_arm=True):
+    """(lo, hi) of the visible prop in its frame: every part (the pick and the arm at rest) and the default cord."""
+    loc, R = pick_rest()
+    pts = [m.V if key != "pick" else m.V @ R.T + loc for key, m in parts().items()]
+    if has_arm:
+        bend, _tip, Ra = arm_geometry(arm_spec)
+        pts.append(offset_guitar_arm(arm_spec).V @ Ra.T + bend)
+    pts.append(cable_path())
+    P = np.concatenate(pts)
+    return P.min(0), P.max(0)
+
+
+def _empty(name, point, root, size=0.012):
+    return kit.empty(name, root, "ARROWS", size, point)
+
+
+def _cable(name, root, mat):
+    """`<name>_cable`: a NURBS curve with a round bevel (radius 3.2 mm) from the plug's end to the floor."""
+    return kit.curve(f"{name}_cable", cable_path(), mat, root, order=4, bevel_depth=CABLE_R, bevel_resolution=2,
+                     resolution_u=12, use_fill_caps=True)
+
+
+def offset_guitar(name, root, slots=None):
+    pal = Pal(slots)
+    mats = kit.materials.electric_guitar_mats.Materials(name, pal, electric_guitar_MATS, electric_guitar_ROLE_OF_MAT)
+    if pal.guard == "tortoise":                                    # flames of the guard's colour in its dark ground
+        mats.tortoise("pickguard", pal.lin("pickguard"), pal.lin("guard_dark"))
+    objs = {}
+    for key, mesh in parts().items():
+        objs[key] = kit.mesh_object(f"{name}_{key}", mesh, root, mats.of)
+    for key in GRAPHIC:
+        kit.exempt(objs[key])
+    loc, R = pick_rest()                                         # the pick lies on the pickguard, tip toward the neck
+    pick = objs["pick"]
+    pick.location = tuple(float(v) for v in loc)
+    pick.rotation_euler = kit.euler(R)
+    _cable(name, root, mats.role("cable"))
+    # anchors: empties at the card's points
+    _, _, jack_end = jack_geometry()
+    _empty(f"{name}_strap_top", STRAP_TOP["point"], root)
+    _empty(f"{name}_strap_bottom", STRAP_BOTTOM["point"], root)
+    _empty(f"{name}_jack", jack_end, root)
+    if pal.arm is not None:                                        # the arm turns about its bend toward the aim at its tip
+        bend, tip, Ra = arm_geometry(pal.arm)
+        arm = kit.mesh_object(f"{name}_trem_arm", offset_guitar_arm(pal.arm), root, mats.of)
+        arm.location = tuple(float(v) for v in bend)
+        arm.rotation_euler = kit.euler(Ra)
+        aim = _empty(f"{name}_trem_aim", tip, root)
+        kit.constraint(arm, "DAMPED_TRACK", aim, track_axis="TRACK_Z")
+    # hidden colliders for hair and skirt
+    for key, (center, size) in COLLIDERS.items():
+        kit.purge(f"{name}_col_{key}")
+        kit.box(f"{name}_col_{key}", center, size, root, collider=True)
+    lo, hi = bounds(pal.arm, pal.arm is not None)
+    return card(name, pal.roles(), size=hi - lo, arm=pal.arm, has_arm=pal.arm is not None)
+
+
+kit.card(offset_guitar(kit.name, kit.root, slots))

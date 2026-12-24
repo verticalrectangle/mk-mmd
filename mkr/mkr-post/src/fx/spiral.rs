@@ -1,5 +1,5 @@
-//! spiral: an op-art pattern laid on the picture (mkmmd.fields.pattern; FieldFx._spiral), and the collages' pattern
-//! backs (mkmmd.fields.Painter): `paint` fills a plane with one. Python (mkmmd.gpufx.spiral, mkmmd.gpufx.fields) works
+//! spiral: an op-art pattern laid on the picture (fields.pattern; FieldFx._spiral), and the collages' pattern
+//! backs (fields.Painter): `paint` fills a plane with one. Python (spiral, fields) works
 //! out its phase and constants.
 
 use std::sync::Arc;

@@ -1,0 +1,1297 @@
+"""Props).
+
+    [[prop]]
+    name = "maze"
+    card = "library:paper_maze"
+    at = [0.0, 0.0, 0.0]                              # `face`, `control`, `turn` and `bait` are in the prop's frame
+    [prop.slots]
+    picture = ["pictures/run_1.png", "pictures/run_2.png", "pictures/run_3.png"]   # the pawns' poses (RGBA)
+    cells = [10, 10]
+    face = [0.0, -2.6, 4.4]                           # the lens: the pawns' cards turn to it
+    control = [0.0, -1.6, 3.4]                        # the pawns' threads and the bait's gather here
+    turn = { from = 5.8333, to = 8.4, axis = [0.0, -0.5, 0.866] }
+    bait = { at = [0.0, -1.5, 2.6] }
+    step = 12
+
+Objects: `<name>_axis` (an empty at the turn's pivot, its Z the axis), `<name>_spin` (keyed about its Z on every frame
+of the turn), `<name>_board` (everything that turns: `<name>_slab`, `<name>_tiles`, `<name>_walls`, `<name>_desks`,
+`<name>_track`, and the pawns `<name>_pawn<p>` (empties keyed on the steps) with their cards
+`<name>_pawn<p>_<pose>` and `..._<pose>m` (the picture mirrored), one shown at a time), the threads
+`<name>_thread<p>` (keyed on every frame of the run), `<name>_bait` and `<name>_bait_thread`. Card and paper are flat
+on purpose (`mk_form_exempt`)."""
+import math
+
+import numpy as np
+
+MIN_GAP = 3                 # frames: a step closer than this before an `on` moment is dropped (the pose before it holds)
+
+
+def steps(f0, f1, clip_fps, fps):
+    """The frames in [f0, f1) a new pose is drawn on: f0 + round(k x clip_fps / fps) for k = 0, 1, ..."""
+    out, k = [], 0
+    while True:
+        g = f0 + int(round(k * clip_fps / fps))
+        if g >= f1:
+            return out
+        if not out or g > out[-1]:
+            out.append(g)
+        k += 1
+
+
+def phased(f0, f1, clip_fps, fps, on=()):
+    """The frames in [f0, f1) a new pose is drawn on when some moments must each be drawn ON their own frame (a stick on
+    a drum, a foot on a beat): the grid of `steps` from f0, re-phased at each frame of `on` (a pose ON it, then every
+    clip_fps / fps frames after it until the next), a step closer than MIN_GAP frames before one of `on` dropped, so the
+    pose before it holds that much longer. Frames of `on` outside [f0, f1) are ignored."""
+    marks = sorted({int(round(f)) for f in on if f0 <= int(round(f)) < f1})
+    starts = [f0] + [m for m in marks if m > f0]
+    out = []
+    for i, s in enumerate(starts):
+        last = i + 1 == len(starts)
+        seg = steps(s, f1 if last else starts[i + 1], clip_fps, fps)
+        if not last and len(seg) > 1 and starts[i + 1] - seg[-1] < MIN_GAP:
+            seg = seg[:-1]
+        out.extend(seg)
+    return out
+
+
+EARLY = 0.01                   # s: what lands on a moment is there this much before the step held on its frame
+
+
+# ===================================================================================================================
+# the step grid
+# ===================================================================================================================
+def Grid(frame_start, frame_end, frame0, fps, step=0.0, step_from=0.0, on=()):
+    """The frames a paper toy is keyed on: every frame (`step` 0, LINEAR), or `step` poses a second on a grid through
+    clip second `step_from`, re-phased at each of `on` (a pose ON it, then every fps / step frames after it, as
+    [[stepped]] `on` does: stepped.phased), each keyed CONSTANT half a frame before its frame. `keys` (Blender
+    frames to key), `times` (the clip second each step shows), `interp`, `arrive(t)` (when what is there ON clip
+    second t must be there: a hair before the step held on t's frame, floor(t x fps); a step that starts on the frame t
+    rounds to, as an `on` moment's does, is that step)."""
+    self = record()
+
+    def frame_of(t):
+        return math.floor(self.frame0 + t * self.fps + 1e-6)
+
+    def arrive(t):
+        f = self.frame_of(t)
+        if self.step > 0.0:
+            r = int(round(self.frame0 + t * self.fps))
+            if r in self.frames:
+                f = r
+            held = self.frames[self.frames <= f]
+            f = held.max() if len(held) else f
+        return (f - self.frame0) / self.fps - EARLY
+
+    def until(t):
+        """When a window ending at clip second t closes: arrive(t), never (inf) for a t past the scene's last frame, so
+        a window to the clip's end stays open through its last frame (the loop's wrap)."""
+        return math.inf if self.frame_of(t) > self.frame_end else self.arrive(t)
+
+    self.frame_of = frame_of
+    self.arrive = arrive
+    self.until = until
+    self.frame0, self.fps, self.step, self.frame_end = float(frame0), float(fps), float(step), int(frame_end)
+    if step <= 0.0:
+        f = np.arange(frame_start, frame_end + 1, dtype=float)
+        self.frames, self.keys, self.interp = f, f, "LINEAR"
+    else:
+        if step > fps:
+            raise ValueError(f"step = {step:g} poses a second is more than the scene's {fps:g} frames")
+        period = fps / step
+        origin = int(round(frame0 + step_from * fps))
+        lo = int(round(origin - (math.ceil((origin - frame_start) / period) + 1) * period))
+        marks = [frame0 + t * fps for t in on] + [origin]
+        g = np.array(phased(lo, int(frame_end) + 2, fps, step, marks), float)
+        first = g[g <= frame_start].max()
+        g = np.concatenate([[first], g[(g > frame_start) & (g <= frame_end)]])
+        self.frames = g
+        self.keys = g - 0.5
+        self.keys[0] = frame_start - 0.5
+        self.interp = "CONSTANT"
+    self.times = (self.frames - self.frame0) / self.fps
+    return self
+
+
+def aim(p, q):
+    """XYZ Euler angles (n, 3) that turn -Z toward q - p (rows), and the distances (n,)."""
+    d = np.asarray(q, float) - np.asarray(p, float)
+    n = np.linalg.norm(d, axis=-1)
+    u = d / np.maximum(n, 1e-12)[..., None]
+    a = np.arcsin(np.clip(u[..., 1], -1.0, 1.0))
+    b = np.arctan2(-u[..., 0], -u[..., 2])
+    return np.stack([a, b, np.zeros_like(a)], -1), n
+
+
+MAZE = {"cells": (10, 10), "cell": 0.5, "wall": 0.18, "fold": 0.03, "thick": 0.004, "seed": 1, "desks": True,
+        "picture": (), "count": 8, "height": 0.36, "face": None, "lean": 1.0, "speed": 1.6, "heads": "left",
+        "step": 12.0, "step_from": 0.0, "on": (), "run": None, "control": None, "thread_r": 0.0005, "turn": None,
+        "bait": None, "loops": None, "clear": None, "flat": False, "laps": None, "jerk": None, "halt": (),
+        "shadow": None}
+ROLES = {"board": "foam:base:0.5", "tile": "foam:base:0.58", "panel": "base", "rail": "subtle:base:0.35",
+         "desk": "gold:base:0.45", "screen": "pine", "track": "pine:text:0.4", "card_edge": "surface",
+         "thread": "text", "carrot": "gold", "leaf": "pine", "shade": "pine:base:0.45"}
+MATS = ["board", "tile", "panel", "rail", "desk", "screen", "track", "card_edge", "thread", "carrot", "leaf", "shade"]
+RAIL = 0.22                  # the top band of a partition, a share of its height
+TRACK_W = 0.012              # the slot the pawns ride, m
+POSES = {1: (0,), 2: (0, 1), 3: (0, 1, 2, 1)}     # the pictures shown on successive steps
+TURN_DEFAULT = {"turns": 1.0, "pivot": (0.0, 0.0, 0.0), "axis": (0.0, 0.0, 1.0)}
+BAIT_DEFAULT = {"size": 0.22, "swing": 3.0, "period": 1.6}
+JERK_DEFAULT = {"lift": 0.03, "pull": 0.08, "back": 0.25}
+SHADOW_DEFAULT = {"height": 1.2, "out": None}
+SHADOW_Z = 0.002             # a shadow lies this far over the board by default (over its tiles and tracks)
+
+
+# ===================================================================================================================
+# options
+# ===================================================================================================================
+def _num(v, what, lo=-math.inf, hi=math.inf):
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not lo <= v <= hi:
+        raise ValueError(f"paper_maze: {what} = {v!r}: a number {lo:g} .. {hi:g}")
+    return float(v)
+
+
+def _vec(v, what, n=3):
+    if not isinstance(v, (list, tuple)) or len(v) != n:
+        raise ValueError(f"paper_maze: {what} = {v!r}: {n} numbers")
+    return tuple(_num(c, what) for c in v)
+
+
+def _window(v, what):
+    if not isinstance(v, (list, tuple)) or len(v) != 2:
+        raise ValueError(f"paper_maze: {what} = {v!r}: [from, to] clip seconds")
+    a, b = _num(v[0], what), _num(v[1], what)
+    if b <= a:
+        raise ValueError(f"paper_maze: {what} = {v!r}: `to` must come after `from`")
+    return a, b
+
+
+def options(slots):
+    """The maze's own slots (MAZE) checked and filled; colour slots are left to the builder."""
+    o = dict(MAZE)
+    if "cells" in slots:
+        c = slots["cells"]
+        if not isinstance(c, (list, tuple)) or len(c) != 2 or not all(
+                isinstance(k, int) and not isinstance(k, bool) and 6 <= k <= 40 for k in c):
+            raise ValueError(f"paper_maze: cells = {c!r}: [across, deep], whole numbers 6 .. 40")
+        o["cells"] = tuple(c)
+    for k, lo, hi in (("cell", 0.05, 5.0), ("wall", 0.01, 3.0), ("fold", 0.0, 0.5), ("thick", 0.0005, 0.05),
+                      ("height", 0.02, 3.0), ("lean", 0.0, 1.0), ("speed", 0.0, 50.0), ("step", 0.0, 240.0),
+                      ("thread_r", 0.0002, 0.02)):
+        if k in slots:
+            o[k] = _num(slots[k], k, lo, hi)
+    if "step_from" in slots:
+        o["step_from"] = _num(slots["step_from"], "step_from")
+    if "on" in slots:
+        on = slots["on"]
+        on = [on] if isinstance(on, (int, float)) and not isinstance(on, bool) else on
+        o["on"] = tuple(_num(t, "on") for t in on)
+    if "seed" in slots:
+        o["seed"] = int(slots["seed"])
+    for k in ("desks", "flat"):
+        if k in slots:
+            o[k] = bool(slots[k])
+    if "count" in slots:
+        c = slots["count"]
+        if isinstance(c, bool) or not isinstance(c, int) or not 0 <= c <= 24:
+            raise ValueError(f"paper_maze: count = {c!r}: a whole number 0 .. 24")
+        o["count"] = c
+    p = slots.get("picture", ())
+    p = [p] if isinstance(p, str) else p
+    if not isinstance(p, (list, tuple)) or not all(isinstance(s, str) and s for s in p) or len(p) > 3:
+        raise ValueError(f"paper_maze: picture = {slots.get('picture')!r}: one to three picture files (a figure's "
+                        "poses, RGBA, its feet on the bottom edge, all of one size)")
+    o["picture"] = tuple(p)
+    if o["count"] and not o["picture"]:
+        raise ValueError("paper_maze: give `picture` (the pawns' poses) or `count = 0`")
+    if slots.get("heads", "left") not in ("left", "right"):
+        raise ValueError(f"paper_maze: heads = {slots['heads']!r}: \"left\" or \"right\" (the way the figure in the "
+                        "picture runs)")
+    o["heads"] = slots.get("heads", "left")
+    for k in ("face", "control"):
+        if slots.get(k) is not None:
+            o[k] = _vec(slots[k], k)
+    if slots.get("run") is not None:
+        o["run"] = _window(slots["run"], "run")
+    t = slots.get("turn")
+    if t is not None:
+        if not isinstance(t, dict) or "from" not in t or "to" not in t:
+            raise ValueError(f"paper_maze: turn = {t!r}: {{from, to, turns = 1, pivot, axis}}")
+        tt = dict(TURN_DEFAULT)
+        tt["from"], tt["to"] = _window([t["from"], t["to"]], "turn")
+        if "turns" in t:
+            tt["turns"] = _num(t["turns"], "turn.turns", -20.0, 20.0)
+        for k in ("pivot", "axis"):
+            if k in t:
+                tt[k] = _vec(t[k], f"turn.{k}")
+        a = np.asarray(tt["axis"], float)
+        if np.linalg.norm(a) < 1e-9:
+            raise ValueError("paper_maze: turn.axis is zero")
+        tt["axis"] = tuple(float(v) for v in a / np.linalg.norm(a))
+        o["turn"] = tt
+    b = slots.get("bait")
+    if b is not None:
+        if not isinstance(b, dict) or "at" not in b:
+            raise ValueError(f"paper_maze: bait = {b!r}: {{at, size = 0.22, swing = 3, period = 1.6}}")
+        if o["control"] is None:
+            raise ValueError("paper_maze: the bait hangs from `control`: give it")
+        bb = dict(BAIT_DEFAULT)
+        bb["at"] = _vec(b["at"], "bait.at")
+        for k, lo, hi in (("size", 0.01, 3.0), ("swing", 0.0, 45.0), ("period", 0.1, 20.0)):
+            if k in b:
+                bb[k] = _num(b[k], f"bait.{k}", lo, hi)
+        o["bait"] = bb
+    lp = slots.get("loops")
+    if lp is not None:
+        nx, ny = o["cells"]
+        ok = isinstance(lp, (list, tuple)) and len(lp) == 2 and all(
+            isinstance(r, (list, tuple)) and len(r) == 4 and all(isinstance(v, int) and not isinstance(v, bool)
+                                                                for v in r) for r in lp)
+        if not ok or not all(0 <= r[0] and r[0] + 1 < r[2] < nx and 0 <= r[1] and r[1] + 1 < r[3] < ny for r in lp):
+            raise ValueError(f"paper_maze: loops = {lp!r}: two rectangles of cells [x0, y0, x1, y1], each at least "
+                            "3 x 3, inside `cells`")
+        o["loops"] = tuple(tuple(r) for r in lp)
+    cl = slots.get("clear")
+    if cl is not None:
+        if not isinstance(cl, dict) or "at" not in cl or o["face"] is None:
+            raise ValueError(f"paper_maze: clear = {cl!r}: {{at, radius = 0.16}} (with `face`, the lens it is kept "
+                            "clear from)")
+        o["clear"] = {"at": _vec(cl["at"], "clear.at"), "radius": _num(cl.get("radius", 0.16), "clear.radius",
+                                                                      0.0, 5.0)}
+    if slots.get("laps") is not None:
+        o["laps"] = _num(slots["laps"], "laps", 0.0, 20.0)
+    j = slots.get("jerk")
+    if j is not None:
+        if not isinstance(j, dict) or not isinstance(j.get("times"), (list, tuple)) or o["control"] is None:
+            raise ValueError(f"paper_maze: jerk = {j!r}: {{times = [clip seconds], lift = 0.03, pull = 0.08, "
+                            "back = 0.25}} (with `control`)")
+        jj = dict(JERK_DEFAULT)
+        jj["times"] = tuple(sorted(_num(t, "jerk.times") for t in j["times"]))
+        for k, lo, hi in (("lift", 0.0, 2.0), ("pull", 0.0, 2.0), ("back", 0.02, 10.0)):
+            if k in j:
+                jj[k] = _num(j[k], f"jerk.{k}", lo, hi)
+        o["jerk"] = jj
+    h = slots.get("halt", ())
+    if not isinstance(h, (list, tuple)):
+        raise ValueError(f"paper_maze: halt = {h!r}: [[from, to], ...] clip seconds the pawns stand still")
+    o["halt"] = tuple(_window(w, "halt") for w in h)
+    sh = slots.get("shadow")
+    if sh is not None:
+        if not isinstance(sh, dict) or not isinstance(sh.get("picture"), str) or not isinstance(sh.get("steps"),
+                                                                                                (list, tuple)):
+            raise ValueError(f"paper_maze: shadow = {sh!r}: {{picture, height = 1.2, steps = [[t, x, y, deg], ...], "
+                            "out}}")
+        ss = dict(SHADOW_DEFAULT)
+        ss["picture"] = sh["picture"]
+        if "height" in sh:
+            ss["height"] = _num(sh["height"], "shadow.height", 0.02, 20.0)
+        st = [_vec(k, "shadow.steps", 4) for k in sh["steps"]]
+        if not st or any(b[0] <= a[0] for a, b in zip(st, st[1:])):
+            raise ValueError(f"paper_maze: shadow.steps = {sh['steps']!r}: [[t, x, y, deg], ...], the times rising")
+        ss["steps"] = tuple(st)
+        if sh.get("out") is not None:
+            ss["out"] = _num(sh["out"], "shadow.out")
+        ss["z"] = _num(sh.get("z", SHADOW_Z), "shadow.z", 0.0, 5.0)
+        o["shadow"] = ss
+    if o["run"] is None and o["turn"] is not None:
+        o["run"] = (o["turn"]["from"], o["turn"]["to"])
+    return o
+
+
+# ===================================================================================================================
+# the plan
+# ===================================================================================================================
+def _ring(x0, y0, x1, y1):
+    """The cells round a rectangle of cells, counter-clockwise from its lower left corner."""
+    P = [(x, y0) for x in range(x0, x1 + 1)] + [(x1, y) for y in range(y0 + 1, y1 + 1)]
+    P += [(x, y1) for x in range(x1 - 1, x0 - 1, -1)] + [(x0, y) for y in range(y1 - 1, y0, -1)]
+    return P
+
+
+def _bump(P, k, n, taken, nx, ny):
+    """The loop P with its cells k and k + 1 (on a straight side) pushed one cell along n, or None."""
+    a, b = P[k], P[(k + 1) % len(P)]
+    a2, b2 = (a[0] + n[0], a[1] + n[1]), (b[0] + n[0], b[1] + n[1])
+    for c in (a2, b2):
+        if not (0 <= c[0] < nx and 0 <= c[1] < ny) or c in taken:
+            return None
+    return P[:k + 1] + [a2, b2] + P[k + 1:]
+
+
+def _loops(nx, ny, rng, rects=None):
+    """Two closed loops of cells, each a rectangle's ring (`rects`, or by default two round the board's middle, one
+    inside the other) with a bay or two pushed out of it or into it."""
+    if rects is None:
+        cx, cy = 0.5 * (nx - 1), 0.5 * (ny - 1)
+        a = max(1, min(nx, ny) // 10)
+        b = max(a + 2, min(nx, ny) // 4)
+        rects = [(int(math.floor(cx - a)), int(math.floor(cy - a)), int(math.ceil(cx + a)), int(math.ceil(cy + a))),
+                 (int(math.floor(cx - b)), int(math.floor(cy - b)), int(math.ceil(cx + b)), int(math.ceil(cy + b)))]
+    loops = [_ring(*r) for r in rects]
+    for i in range(2):
+        taken = set(c for L in loops for c in L)
+        inner = set()
+        x0, y0, x1, y1 = rects[i]
+        for x in range(x0 + 1, x1):
+            for y in range(y0 + 1, y1):
+                inner.add((x, y))
+        for _ in range(2):
+            P = loops[i]
+            opts = []
+            for k in range(len(P)):
+                a, b = P[k], P[(k + 1) % len(P)]
+                before, after = P[k - 1], P[(k + 2) % len(P)]
+                d = (b[0] - a[0], b[1] - a[1])
+                if (a[0] - before[0], a[1] - before[1]) != d or (after[0] - b[0], after[1] - b[1]) != d:
+                    continue                                  # only the middle of a straight side
+                for n in ((-d[1], d[0]), (d[1], -d[0])):      # out of the ring or into it
+                    Q = _bump(P, k, n, taken | (inner if n == (-d[1], d[0]) else set()), nx, ny)
+                    if Q is not None:
+                        opts.append(Q)
+            if not opts:
+                break
+            loops[i] = opts[int(rng.integers(len(opts)))]
+            taken = set(c for L in loops for c in L)
+    return loops
+
+
+def _link(a, b):
+    """The passage between two cells, the same from either side."""
+    return (min(a, b), max(a, b))
+
+
+def _nbrs(c, nx, ny):
+    x, y = c
+    around = [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)]
+    return [q for q in around if 0 <= q[0] < nx and 0 <= q[1] < ny]
+
+
+def _runs(segs):
+    """Collinear unit segments ((line, a) per unit from a to a + 1) merged into runs {line: [(a0, a1), ...]}."""
+    out = {}
+    for line, a in sorted(segs):
+        rs = out.setdefault(line, [])
+        if rs and rs[-1][1] == a:
+            rs[-1] = (rs[-1][0], a + 1)
+        else:
+            rs.append((a, a + 1))
+    return out
+
+
+def cell_xy(o, c):
+    nx, ny = o["cells"]
+    return np.array([(c[0] - 0.5 * (nx - 1)) * o["cell"], (c[1] - 0.5 * (ny - 1)) * o["cell"]])
+
+
+def layout(o):
+    """The plan: `loops` (two closed lists of cells), `links` (open passages, pairs of cells), `walls` (straight runs
+    as ((x0, y0), (x1, y1)) in metres), `desks` ((cell, the way its opening faces)), `exit` (the border cell whose
+    outer wall is open, and that way), `tracks` (each loop's path through its cells' middles, corners rounded, closed:
+    (m, 2) metres) and their `lengths`."""
+    nx, ny = o["cells"]
+    rng = np.random.default_rng(o["seed"])
+    loops = _loops(nx, ny, rng, o["loops"])
+    links = set()
+    for L in loops:
+        for k in range(len(L)):
+            links.add(_link(L[k], L[(k + 1) % len(L)]))
+    on_loop = set(c for L in loops for c in L)
+    seen = set(on_loop)
+    rest = [(x, y) for x in range(nx) for y in range(ny) if (x, y) not in seen]
+    while rest:                                     # branches grown from the loops: few openings, many dead ends
+        cand = [c for c in rest if any(q in seen for q in _nbrs(c, nx, ny))]
+        off = [c for c in cand if any(q in seen and q not in on_loop for q in _nbrs(c, nx, ny))]
+        pool = off if off and rng.random() < 0.9 else cand
+        c = pool[int(rng.integers(len(pool)))]
+        vs = [q for q in _nbrs(c, nx, ny) if q in seen]
+        nl = [q for q in vs if q not in on_loop]
+        q = (nl or vs)[int(rng.integers(len(nl or vs)))]
+        links.add(_link(c, q))
+        seen.add(c)
+        rest.remove(c)
+    deg = {}
+    for ln in links:
+        for c in ln:
+            deg[c] = deg.get(c, 0) + 1
+    ends = [c for c in sorted(deg) if c not in on_loop and deg[c] == 1]
+    border = [c for c in ends if c[0] in (0, nx - 1) or c[1] in (0, ny - 1)]
+    far = lambda c: min(abs(c[0] - p[0]) + abs(c[1] - p[1]) for p in on_loop)
+    ex = max(border, key=far) if border else None
+    exit_dir = None
+    if ex is not None:
+        exit_dir = (-1, 0) if ex[0] == 0 else (1, 0) if ex[0] == nx - 1 else (0, -1) if ex[1] == 0 else (0, 1)
+    desks = []
+    for c in ends:
+        if c == ex:
+            continue
+        (q,) = [q for q in _nbrs(c, nx, ny) if _link(c, q) in links]
+        desks.append((c, (q[0] - c[0], q[1] - c[1])))
+    hs, vs = [], []                                  # unit wall segments: horizontal (y line, x) and vertical (x, y)
+    for x in range(nx):
+        for y in range(ny):
+            if y + 1 < ny and _link((x, y), (x, y + 1)) not in links:
+                hs.append((y + 1, x))
+            if x + 1 < nx and _link((x, y), (x + 1, y)) not in links:
+                vs.append((x + 1, y))
+    for x in range(nx):
+        if not (ex == (x, 0) and exit_dir == (0, -1)):
+            hs.append((0, x))
+        if not (ex == (x, ny - 1) and exit_dir == (0, 1)):
+            hs.append((ny, x))
+    for y in range(ny):
+        if not (ex == (0, y) and exit_dir == (-1, 0)):
+            vs.append((0, y))
+        if not (ex == (nx - 1, y) and exit_dir == (1, 0)):
+            vs.append((nx, y))
+    c = o["cell"]
+    ox, oy = -0.5 * nx * c, -0.5 * ny * c
+    walls = []
+    for line, rs in sorted(_runs(hs).items()):
+        walls += [((ox + a * c, oy + line * c), (ox + b * c, oy + line * c)) for a, b in rs]
+    for line, rs in sorted(_runs(vs).items()):
+        walls += [((ox + line * c, oy + a * c), (ox + line * c, oy + b * c)) for a, b in rs]
+    tracks = [_track(o, L) for L in loops]
+    lengths = [float(np.linalg.norm(np.diff(np.vstack([T, T[:1]]), axis=0), axis=1).sum()) for T in tracks]
+    return {"loops": loops, "links": links, "walls": walls, "desks": desks, "exit": (ex, exit_dir),
+            "tracks": tracks, "lengths": lengths}
+
+
+def _track(o, cells):
+    """A loop's path through its cells' middles, its corners rounded to a third of a cell, densely resampled."""
+    P = np.array([cell_xy(o, c) for c in cells])
+    a, b = P - np.roll(P, 1, axis=0), np.roll(P, -1, axis=0) - P
+    keep = np.flatnonzero(np.abs(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]) > 1e-9)     # the corners only
+    Q = geo.fillet(P[keep], 0.34 * o["cell"], n=6, closed=True)
+    seg = np.linalg.norm(np.diff(np.vstack([Q, Q[:1]]), axis=0), axis=1)
+    s = np.concatenate([[0.0], np.cumsum(seg)])
+    m = max(16, int(s[-1] / (0.02 * o["cell"])))
+    u = np.linspace(0.0, s[-1], m, endpoint=False)
+    Qc = np.vstack([Q, Q[:1]])
+    return np.stack([np.interp(u, s, Qc[:, 0]), np.interp(u, s, Qc[:, 1])], 1)
+
+
+def fold_strip(o, p0, p1):
+    """A straight run of partition as the folded strip's middle line (m, 2): two panels a cell, folded `fold` m deep
+    either way in turn, its ends on the run's ends."""
+    p0, p1 = np.asarray(p0, float), np.asarray(p1, float)
+    L = float(np.linalg.norm(p1 - p0))
+    n = max(2, 2 * int(round(L / o["cell"])))
+    d = (p1 - p0) / L
+    side = np.array([-d[1], d[0]])
+    k = np.arange(n + 1)
+    off = np.where((k == 0) | (k == n), 0.0, 0.5 * o["fold"] * np.where(k % 2 == 1, 1.0, -1.0))
+    return p0[None] + (k / n)[:, None] * (p1 - p0)[None] + off[:, None] * side[None]
+
+
+# ===================================================================================================================
+# the turn
+# ===================================================================================================================
+def turn_angle(o, t):
+    """The board's turn (radians) at clip seconds t: 0 before `from`, `turns` x 2 pi from `to` on, slow at both ends
+    and fastest in the middle (twice the mean speed), its speed easing in and out to nothing (u - sin(2 pi u) / 2 pi)."""
+    T = o["turn"]
+    t = np.asarray(t, float)
+    if T is None:
+        return np.zeros_like(t)
+    u = np.clip((t - T["from"]) / (T["to"] - T["from"]), 0.0, 1.0)
+    return 2.0 * math.pi * T["turns"] * (u - np.sin(2.0 * math.pi * u) / (2.0 * math.pi))
+
+
+def _rodrigues(axis, a):
+    k = np.asarray(axis, float)
+    K = np.array([[0.0, -k[2], k[1]], [k[2], 0.0, -k[0]], [-k[1], k[0], 0.0]])
+    a = np.asarray(a, float)[..., None, None]
+    return np.eye(3) + np.sin(a) * K + (1.0 - np.cos(a)) * (K @ K)
+
+
+def turn_matrix(o, theta):
+    """(R (n, 3, 3), c (3,)) so that a board point p is at R @ (p - c) + c."""
+    T = o["turn"] or TURN_DEFAULT
+    return _rodrigues(T["axis"], theta), np.asarray(T["pivot"], float)
+
+
+def axis_frame(o):
+    """The turn's pivot frame: (XYZ euler of the rotation taking +Z to the axis, the pivot)."""
+    T = o["turn"] or TURN_DEFAULT
+    z = np.asarray(T["axis"], float)
+    x = np.cross([0.0, 1.0, 0.0], z) if abs(z[1]) < 0.9 else np.cross(z, [1.0, 0.0, 0.0])
+    x /= np.linalg.norm(x)
+    y = np.cross(z, x)
+    return euler_xyz(np.stack([x, y, z], 1)), np.asarray(T["pivot"], float)
+
+
+def euler_xyz(R):
+    """XYZ Euler angles of rotation matrices (..., 3, 3) (R = Rz Ry Rx)."""
+    R = np.asarray(R, float)
+    ry = np.arcsin(np.clip(-R[..., 2, 0], -1.0, 1.0))
+    rx = np.arctan2(R[..., 2, 1], R[..., 2, 2])
+    rz = np.arctan2(R[..., 1, 0], R[..., 0, 0])
+    return np.stack([rx, ry, rz], -1)
+
+
+# ===================================================================================================================
+# the pawns
+# ===================================================================================================================
+def _poses(o, n_steps, phase):
+    seq = POSES[len(o["picture"])]
+    return np.array([seq[(i + phase) % len(seq)] for i in range(n_steps)], int)
+
+
+def pawn_places(o, lay):
+    """Each pawn's (loop, start along it in m, way round: +1 counter-clockwise, -1 clockwise): the pawns shared by
+    the loops' lengths, evenly spaced, the second loop run the other way."""
+    rng = np.random.default_rng(o["seed"] + 7)
+    L = lay["lengths"]
+    n0 = int(round(o["count"] * L[0] / (L[0] + L[1])))
+    out = []
+    for i, n in enumerate((n0, o["count"] - n0)):
+        for j in range(n):
+            s = (j + 0.25 * float(rng.uniform(-1.0, 1.0))) * L[i] / max(n, 1)
+            out.append((i, s, 1.0 if i == 0 else -1.0))
+    return out
+
+
+def _at(track, s):
+    """Point (n, 2) and unit tangent (n, 2) at arc lengths s along the closed track."""
+    Q = np.vstack([track, track[:1]])
+    seg = np.linalg.norm(np.diff(Q, axis=0), axis=1)
+    cum = np.concatenate([[0.0], np.cumsum(seg)])
+    s = np.mod(s, cum[-1])
+    i = np.clip(np.searchsorted(cum, s, side="right") - 1, 0, len(seg) - 1)
+    f = (s - cum[i]) / seg[i]
+    P = Q[i] + f[:, None] * (Q[i + 1] - Q[i])
+    D = (Q[i + 1] - Q[i]) / seg[i][:, None]
+    return P, D
+
+
+def _billboard(o, P3):
+    """Each card's frame (n, 3, 3), its columns the card's x (the picture's right), y (behind it), z (its up), at
+    points P3 (n, 3) on the board at rest: turned and leaned back toward `face` by `lean`, or (`flat`, or no `face`)
+    lying on the board face up, its up away from the face's foot (+y without a face)."""
+    n = len(P3)
+    Z = np.array([0.0, 0.0, 1.0])
+    if o["flat"] or o["face"] is None:
+        up = np.tile([0.0, 1.0, 0.0], (n, 1))
+        if o["face"] is not None:
+            up = P3 - np.asarray(o["face"], float)[None]
+            up[:, 2] = 0.0
+            up /= np.maximum(np.linalg.norm(up, axis=1), 1e-9)[:, None]
+        y = np.tile(-Z, (n, 1))
+        x = np.cross(y, up)
+        return np.stack([x, y, up], 2)
+    f = np.asarray(o["face"], float)[None] - P3
+    f /= np.linalg.norm(f, axis=1)[:, None]
+    h = f.copy()
+    h[:, 2] = 0.0
+    h /= np.maximum(np.linalg.norm(h, axis=1), 1e-9)[:, None]
+    nrm = (1.0 - o["lean"]) * h + o["lean"] * f
+    nrm /= np.linalg.norm(nrm, axis=1)[:, None]
+    up = Z[None] - (nrm @ Z)[:, None] * nrm
+    up /= np.linalg.norm(up, axis=1)[:, None]
+    y = -nrm
+    x = np.cross(y, up)
+    return np.stack([x, y, up], 2)
+
+
+def pawn_motion(o, lay, grid, head):
+    """Per pawn on the grid's steps (in the board's frame, at rest): `loc` (n, 3) (the card's foot), `euler` (n, 3),
+    `pose` (n,) the picture shown, `mirror` (n,) whether it is shown mirrored (so the figure runs the way it goes as
+    the face sees it), `head` (n, 3) where its thread is tied (`head` = (x, z) on the card). Still outside `run`."""
+    t = grid.times
+    run = o["run"]
+    tt = run_clock(o, grid, t)
+    out = []
+    for k, (i, s0, way) in enumerate(pawn_places(o, lay)):
+        v = o["speed"] if o["laps"] is None else o["laps"] * lay["lengths"][i]
+        s = s0 + way * v * tt
+        P, D = _at(lay["tracks"][i], s)
+        D = D * way
+        P3 = np.concatenate([P, np.zeros((len(P), 1))], 1)
+        R = _billboard(o, P3)
+        across = np.einsum("ni,ni->n", np.concatenate([D, np.zeros((len(D), 1))], 1), R[:, :, 0])
+        heads_right = o["heads"] == "right"
+        mirror = np.zeros(len(t), bool)
+        cur = bool(across[0] < 0.0) if heads_right else bool(across[0] > 0.0)
+        for j, a in enumerate(across):
+            if abs(a) > 0.2:
+                cur = (a < 0.0) if heads_right else (a > 0.0)
+            mirror[j] = cur
+        pose = _poses(o, len(t), k)
+        moving = np.ones(len(t), bool) if run is None else (t >= run[0]) & (t < run[1])
+        for a, b in o["halt"]:
+            moving &= ~((t >= grid.arrive(a)) & (t < grid.arrive(b)))
+        pose = np.where(moving, pose, 0)
+        held = np.maximum.accumulate(np.where(moving, np.arange(len(t)), 0))
+        pose = np.where(moving, pose, pose[held])
+        lift = np.zeros((len(t), 3))
+        if o["flat"] or o["face"] is None:
+            lift[:, 2] = 0.003
+        hx, hz = head
+        hd = np.where(mirror, -hx, hx)
+        H = P3 + lift + R[:, :, 0] * hd[:, None] + R[:, :, 2] * hz
+        out.append({"loc": P3 + lift, "euler": euler_xyz(R), "pose": pose, "mirror": mirror, "head": H,
+                    "loop": i, "way": way})
+    return out
+
+
+def thread_keys(o, grid, frames, frame0, fps, pawns):
+    """Each pawn's thread on `frames` (Blender frames, every frame while the board turns): (euler (n, 3), length (n,),
+    shown (n,), knot (n, 3)): from the control (its knot, lifted by the jerks) down to where it is tied on the pawn,
+    carried by the turn, hidden while it would cross the `clear` ball."""
+    if o["control"] is None:
+        return []
+    t = (np.asarray(frames, float) - frame0) / fps
+    R, piv = turn_matrix(o, turn_angle(o, t))
+    held = np.searchsorted(grid.frames, frames, side="right") - 1
+    held = np.clip(held, 0, len(grid.frames) - 1)
+    c = control_at(o, grid)[held]
+    out = []
+    for p in pawns:
+        H = p["head"][held]
+        W = np.einsum("nij,nj->ni", R, H - piv) + piv
+        e, n = aim(c, W)
+        out.append((e, n, thread_shown(o, frames, frame0, fps, W, c), c))
+    return out
+
+
+def run_clock(o, grid, t):
+    """The pawns' own clock at clip seconds t (on the grid's steps): seconds run since `run` began (or `step_from`),
+    standing still outside `run` and through each `halt` window."""
+    run = o["run"]
+    t0 = o["step_from"] if run is None else run[0]
+    t = np.asarray(t, float)
+    tt = t if run is None else np.clip(t, run[0], run[1])
+    clock = tt - t0
+    for a, b in o["halt"]:
+        a, b = grid.arrive(a), grid.arrive(b)
+        clock = clock - np.clip(tt - a, 0.0, b - a)
+    return clock
+
+
+def jerk_amount(o, grid, t):
+    """How far up (0 .. 1 of the jerk) the control is at clip seconds t: all the way ON each of `jerk.times` (on the
+    step held then), sinking back eased over `back` s."""
+    j = o["jerk"]
+    t = np.asarray(t, float)
+    a = np.zeros_like(t)
+    if j is None:
+        return a
+    for tj in j["times"]:
+        x = (t - grid.arrive(tj)) / j["back"]
+        u = np.clip(x, 0.0, 1.0)
+        a = np.maximum(a, np.where(x >= 0.0, 1.0 - u * u * (3.0 - 2.0 * u), 0.0))
+    return a
+
+
+def control_at(o, grid):
+    """The control point on each of the grid's steps (n, 3): `control`, lifted `jerk.lift` m by each jerk."""
+    c = np.tile(np.asarray(o["control"], float), (len(grid.times), 1))
+    if o["jerk"] is not None:
+        c[:, 2] += o["jerk"]["lift"] * jerk_amount(o, grid, grid.times)
+    return c
+
+
+def thread_shown(o, frames, frame0, fps, ends, knots=None):
+    """Is a thread seen on each of `frames`: not while, from the `face` (the lens), it passes in front of the `clear`
+    ball (a face), sampled along its length; `ends` (n, 3) its end on each frame, `knots` (n, 3) its knot (default
+    the control)."""
+    n = len(frames)
+    if o["clear"] is None:
+        return np.ones(n, bool)
+    L = np.asarray(o["face"], float)
+    c = np.asarray(o["clear"]["at"], float) - L
+    dist = float(np.linalg.norm(c))
+    a = c / dist
+    r = o["clear"]["radius"]
+    u = np.linspace(0.0, 1.0, 48)[None, :, None]
+    k = (np.asarray(o["control"], float)[None] if knots is None else np.asarray(knots, float))[:, None]
+    X = k + u * (np.asarray(ends, float)[:, None] - k) - L                       # (n, 48, 3) from the lens
+    s = X @ a
+    perp = np.linalg.norm(X - s[..., None] * a, axis=-1)
+    hit = (s > 0.0) & (s < dist) & (perp < r * s / dist)
+    return ~hit.any(1)
+
+
+def bait_motion(o, grid):
+    """The bait on the grid's steps: (its hang point's offset from rest (n, 3), its card's euler (n, 3)); it swings
+    `swing` degrees either way about the control, a period of `period` s, its card turned to `face`."""
+    b = o["bait"]
+    c0 = np.asarray(o["control"], float)
+    at = np.asarray(b["at"], float)
+    t = grid.times
+    ang = math.radians(b["swing"]) * np.sin(2.0 * math.pi * (t - o["step_from"]) / b["period"])
+    d = at - c0
+    side = np.cross(d, [0.0, 0.0, 1.0]) if o["face"] is None else np.cross(d, np.asarray(o["face"], float) - at)
+    nside = np.linalg.norm(side)
+    side = side / nside if nside > 1e-9 else np.array([1.0, 0.0, 0.0])
+    R = _rodrigues(side, ang)
+    c = control_at(o, grid)
+    P = np.einsum("nij,j->ni", R, d) + c
+    if o["jerk"] is not None:                       # its thread pulled up through the control's eye
+        P[:, 2] += o["jerk"]["pull"] * jerk_amount(o, grid, t)
+    Rb = _billboard(dict(o, lean=1.0, flat=False), P[:1])[0]
+    return P, np.tile(euler_xyz(Rb), (len(t), 1)), c
+
+
+def shadow_motion(o, grid):
+    """The shadow on the grid's steps, in the board's frame: (its middle (n, 3), its euler (n, 3), shown (n,)). Each
+    of `steps` [t, x, y, deg] puts it ON t where it lies on the board at rest at (x, y), its head toward `deg` (from +y,
+    counter-clockwise), held to the next; hidden before the first and from `out`. With `face` and `turn` it is laid
+    where the face sees that place on the turned board (on the ray from the face), its heading turned back with it."""
+    sh = o["shadow"]
+    t = grid.times
+    st = np.asarray(sh["steps"], float)
+    on = np.array([grid.arrive(k) for k in st[:, 0]])
+    idx = np.searchsorted(on, t, side="right") - 1
+    end = math.inf if sh["out"] is None else grid.until(sh["out"])
+    shown = (idx >= 0) & (t < end)
+    i = np.clip(idx, 0, len(st) - 1)
+    z0 = sh.get("z", SHADOW_Z)
+    p = np.stack([st[i, 1], st[i, 2], np.full(len(t), z0)], 1)
+    yaw = np.radians(st[i, 3])
+    if o["face"] is not None and o["turn"] is not None:
+        theta = turn_angle(o, t)
+        L = np.asarray(o["face"], float)
+        R, _piv = turn_matrix(o, -theta)
+        d = np.einsum("nij,nj->ni", R, p - L)
+        p = L[None] + ((z0 - L[2]) / d[:, 2])[:, None] * d
+        yaw = yaw - theta
+    z = np.zeros(len(t))
+    return p, np.stack([z, z, yaw], 1), shown
+
+
+# ===================================================================================================================
+# the card
+# ===================================================================================================================
+def card(name, o, roles, lay, objects):
+    """The maze's card: its size, use.look `board` (its middle), `bait` (the bait's rest), `control`, and `maze` (the
+    plan's numbers, the objects)."""
+    nx, ny = o["cells"]
+    c = o["cell"]
+    r4 = lambda v: [round(float(x), 4) for x in v]
+    look = [{"name": "board", "point": [0.0, 0.0, 0.0]}]
+    if o["bait"] is not None:
+        look.append({"name": "bait", "point": r4(o["bait"]["at"]), "object": objects.get("bait")})
+    if o["control"] is not None:
+        look.append({"name": "control", "point": r4(o["control"])})
+    ex, way = lay["exit"]
+    return {"size": [round(nx * c + 0.2 * c, 4), round(ny * c + 0.2 * c, 4), round(o["wall"], 4)],
+            "origin": "floor_center", "front": "-Y", "blocks": False, "colliders": [], "slots": dict(roles),
+            "use": {"look": look},
+            "maze": {"cells": list(o["cells"]), "cell": c, "seed": o["seed"], "loops": [len(L) for L in lay["loops"]],
+                     "lengths": [round(v, 3) for v in lay["lengths"]], "desks": len(lay["desks"]),
+                     "exit": None if ex is None else [list(ex), list(way)], "pawns": o["count"],
+                     "speed": o["speed"], "turn": o["turn"], "objects": objects}}
+
+
+CARD_RIM = 0.006               # the white card left round a picture's figure when it is cut out
+
+
+def _err(msg):
+    return ValueError(f"paper_theatre: {msg}")
+
+
+def _grow(m, k):
+    """The mask m grown by k pixels all round (an octagon: steps across and diagonal in turn), nothing wrapping."""
+    m = np.asarray(m, bool).copy()
+    for i in range(k):
+        n = m.copy()
+        n[1:] |= m[:-1]
+        n[:-1] |= m[1:]
+        n[:, 1:] |= m[:, :-1]
+        n[:, :-1] |= m[:, 1:]
+        if i % 2:
+            n[1:, 1:] |= m[:-1, :-1]
+            n[1:, :-1] |= m[:-1, 1:]
+            n[:-1, 1:] |= m[1:, :-1]
+            n[:-1, :-1] |= m[1:, 1:]
+        m = n
+    return m
+
+
+def card_outline(front, back, mpp, axis, rim=CARD_RIM, px=0.004):
+    """A picture card's outline (n, 2) in metres, counter-clockwise, x = 0 on her axis and z = 0 on the bottom edge (her
+    seat): round the front picture's figure and the back's mirrored (`front`, `back` their alphas (h, w), row 0 the
+    top, of one size; `mpp` metres a pixel, `axis` the column of her vertical axis), grown by `rim` of white card all
+    round but along the bottom edge."""
+    F, B = np.asarray(front, float), np.asarray(back, float)
+    if F.shape != B.shape:
+        raise _err(f"cafe.stage.cards: the front picture is {F.shape[1]} x {F.shape[0]} px, the back "
+                   f"{B.shape[1]} x {B.shape[0]}: they are cut as one card")
+    h, w = F.shape
+    k = int(math.ceil(rim / mpp))
+    m = _grow(np.pad((F > 0.5) | (B[:, ::-1] > 0.5), k), k)
+    m[h + k:] = False                                      # nothing under her seat
+    xs = np.arange(-(axis + k) * mpp - 3 * px, (w + k - axis) * mpp + 3 * px, px)
+    zs = np.arange(-3 * px, (h + k) * mpp + 3 * px, px)
+    X, Z = np.meshgrid(xs, zs)
+    G = _bilinear(m.astype(float), h + k - Z / mpp - 0.5, axis + k + X / mpp - 0.5) - 0.5
+    loops = geo.contours(G, xs, zs)
+    if not loops:
+        raise _err("cafe.stage.cards: a picture's figure came out empty")
+    return resample(ccw(max(loops, key=lambda L: abs(polygon_area(L)))), 0.006)
+
+
+def _bilinear(A, row, col):
+    """A (h, w) sampled at fractional (row, col), 0 outside."""
+    h, w = A.shape
+    P = np.pad(A, 1)
+    r, c = np.clip(row + 1.0, 0.0, h + 0.999), np.clip(col + 1.0, 0.0, w + 0.999)
+    i, j = np.floor(r).astype(int), np.floor(c).astype(int)
+    fr, fc = r - i, c - j
+    i1, j1 = np.minimum(i + 1, h + 1), np.minimum(j + 1, w + 1)
+    return (P[i, j] * (1 - fr) * (1 - fc) + P[i1, j] * fr * (1 - fc) + P[i, j1] * (1 - fr) * fc + P[i1, j1] * fr * fc)
+
+
+def card_uv(V, mpp, axis, shape, back=False):
+    """uv (n, 2) of a card's points V (n, 3) in its frame (x across from her axis, z up from the bottom edge) on its
+    picture of `shape` (h, w); the back's picture flipped left to right (seen from behind, as it was drawn)."""
+    h, w = shape
+    V = np.asarray(V, float)
+    u = np.clip((axis + V[:, 0] / mpp) / w, 0.0, 1.0)
+    return np.stack([1.0 - u if back else u, np.clip(V[:, 2] / (mpp * h), 0.0, 1.0)], 1)
+
+
+def on_card(rgba, paper):
+    """A picture printed on white card: its colours laid over `paper` (display-space RGB, the card's) by its alpha,
+    opaque, so the card's rim round the figure is the card's own paper."""
+    P = np.asarray(rgba, float)
+    a = P[..., 3:4]
+    out = np.ones(P.shape)
+    out[..., :3] = P[..., :3] * a + np.asarray(paper, float)[:3] * (1.0 - a)
+    return out
+
+
+# ===================================================================================================================
+# 2D drawing: shapes as fields (positive inside), outlines by marching squares
+# ===================================================================================================================
+def polygon_area(P):
+    P = np.asarray(P, float)
+    return 0.5 * float(np.sum(P[:, 0] * np.roll(P[:, 1], -1) - np.roll(P[:, 0], -1) * P[:, 1]))
+
+
+def ccw(P):
+    P = np.asarray(P, float)
+    return P if polygon_area(P) > 0 else P[::-1].copy()
+
+
+def resample(P, step):
+    """Points every `step` along the closed polygon P (from its first point)."""
+    P = np.asarray(P, float)
+    Q = np.vstack([P, P[:1]])
+    s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(Q, axis=0), axis=1))])
+    n = max(int(round(s[-1] / step)), 8)
+    q = np.linspace(0.0, s[-1], n + 1)[:-1]
+    return np.stack([np.interp(q, s, Q[:, 0]), np.interp(q, s, Q[:, 1])], 1)
+
+
+# ===================================================================================================================
+# the layout
+# ===================================================================================================================
+# a paper plate: role (material), outline (n, 2) CCW (x, z) as drawn, holes, y of its front face (its back at y + thick),
+# bow (the face bulges toward -y by `amount` across x0..x1, 0 at the sides) or None, cut: scissor (snip, wobble, step)
+# or None (an uncut edge), frame: None or (R (3, 3), t (3,)) taking the plate's own (x, y, z) to the object's, edge: the
+# role of its rim and back when they are another material (paper glued on card) or None, spacing: its fill's lattice
+# (None: from its size and its holes)
+def Plate(role, outline, holes, y, thick, bow, cut, frame, edge=None, spacing=None):
+    return record(role=role, outline=outline, holes=holes, y=y, thick=thick, bow=bow, cut=cut, frame=frame, edge=edge, spacing=spacing)
+
+
+SNIP = (0.08, 0.0016, 0.012)             # paper pieces
+SNIP_FINE = (0.04, 0.0008, 0.006)        # small details
+
+
+def _plate(role, P, y, thick, cut=SNIP, bow=None, holes=(), frame=None, edge=None):
+    return Plate(role, ccw(P), tuple(ccw(h) for h in holes), float(y), float(thick), bow, cut, frame, edge)
+
+
+CARD = 0.002                     # a doll's card
+
+
+def figure(alpha, height):
+    """What the chain needs of its picture (alpha (h, w), row 0 the top, the feet on the bottom edge): (metres a pixel,
+    the axis column, the hands (x, z) left and right in metres about the axis, the head's top (x, z)). The hands are
+    the figure's outermost points left and right; the head's top the lowest of the tops within 2 % of the width of its
+    axis (the crown between whatever stands up off the head, such as ears or a bow)."""
+    A = np.asarray(alpha, float) > 0.5
+    rows = np.flatnonzero(A.any(1))
+    cols = np.flatnonzero(A.any(0))
+    if not len(rows):
+        raise ValueError("paper_doll_chain: the picture has no figure (its alpha is empty)")
+    h = A.shape[0]
+    mpp = height / (h - rows[0])
+    c0, c1 = cols[0], cols[-1]
+    axis = 0.5 * (c0 + c1)
+
+    def at(c):
+        r = np.flatnonzero(A[:, c])
+        return ((c - axis) * mpp, (h - 0.5 * (r[0] + r[-1])) * mpp)
+    near = np.arange(int(axis - 0.02 * (c1 - c0)), int(axis + 0.02 * (c1 - c0)) + 1)
+    tops = [np.flatnonzero(A[:, c])[0] if A[:, c].any() else 0 for c in near]
+    j = int(np.argmax(tops))
+    head = ((near[j] - axis) * mpp, (h - tops[j]) * mpp)
+    return mpp, axis, (at(c0), at(c1)), head
+
+
+def card_mesh(plate, seed, uv_front, uv_back):
+    """A card that shows a picture front and back (paper_theatre_stage's crowd): the Plate cut and rolled as any, its
+    faces toward -y material 0 (the front's picture), toward +y material 1 (the back's), its cut edge 2; uv per vertex
+    from `uv_front(V)` on the front's points and `uv_back(V)` on the back's."""
+    m = geo.plate_mesh(plate, seed)
+    V = m.V
+    front = (V[:, 1] < plate.y + 0.5 * plate.thick)[:, None]
+    UV = np.where(front, uv_front(V), uv_back(V))
+
+    def side(F):
+        if not len(F):
+            return np.zeros(0, np.int32)
+        P = V[F[:, :3]]
+        n = np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0])
+        ny = n[:, 1] / np.maximum(np.linalg.norm(n, axis=1), 1e-12)
+        return np.where(ny < -0.7, 0, np.where(ny > 0.7, 1, 2)).astype(np.int32)
+    return geo.Mesh(V, m.Q, m.T, side(m.Q), side(m.T), UV=UV)
+
+
+def thread_mesh(radius, mat):
+    """A thread a metre long from the origin straight down (its object is scaled along Z to the thread's length)."""
+    return geo.tube(np.array([[0.0, 0.0, 0.0], [0.0, 0.0, -1.0]]), radius, sides=6, mat=mat)
+
+
+def _print(name, rgba):
+    """A picture printed on card: its image, on the colour input straight from it."""
+    mean = np.asarray(rgba)[..., :3].reshape(-1, 3).mean(0)
+    return kit.materials.paper_theatre.print(name, kit.image(name, rgba), [kit.srgb_to_linear(float(v)) for v in mean])
+
+
+def _picture(path, kind="paper_doll_chain"):
+    """The picture file as (h, w, 4) floats, row 0 its top."""
+    return kit.picture(path, f"{kind}: picture")
+
+
+FLAT = "card and paper: a paper maze"
+SLAB = 0.02                  # the board's card, m
+
+
+def _paper(name, spec, slots, what):
+    c = kit.rgb(spec, slots, what)
+    return kit.materials.parent_cutout_mats.paper(name, c, tuple(min(1.0, 1.1 * v + 0.02) for v in c))
+
+
+def _empty(name, parent, loc=(0.0, 0.0, 0.0), rot=(0.0, 0.0, 0.0), size=0.05):
+    o = kit.empty(name, parent, size=size, loc=tuple(float(v) for v in loc), rot=tuple(float(v) for v in rot))
+    return o
+
+
+def _obj(name, mesh, parent, mats, loc=(0.0, 0.0, 0.0)):
+    o = kit.mesh_object(name, mesh, parent, lambda i: mats[i], loc=loc)
+    o.rotation_mode = "XYZ"
+    return kit.exempt(o, FLAT)
+
+
+def _key(o, path, keys, values, interp, index=None):
+    V = np.asarray(values, float)
+    cols = [(index, V)] if V.ndim == 1 else list(enumerate(V.T))
+    for i, v in cols:
+        if np.ptp(v) < 1e-9:
+            now = list(getattr(o, path))
+            now[i] = float(v[0])
+            setattr(o, path, now)
+        else:
+            kit.set_fcurve(o, path, i, keys, v, interp=interp)
+
+
+def _key_shown(o, keys, shown):
+    shown = np.asarray(shown, bool)
+    for attr in ("hide_render", "hide_viewport"):
+        setattr(o, attr, not bool(shown[0]))
+    if shown.all() or not shown.any():
+        return
+    ch = np.concatenate([[True], shown[1:] != shown[:-1]])
+    for attr in ("hide_render", "hide_viewport"):
+        kit.set_fcurve(o, attr, 0, np.asarray(keys, float)[ch], (~shown[ch]).astype(float), interp="CONSTANT")
+
+
+# ===================================================================================================================
+# meshes
+# ===================================================================================================================
+def _quads(V, Q, mats):
+    V = np.asarray(V, float)
+    Q = np.asarray(Q, np.int64).reshape(-1, 4)
+    return geo.Mesh(V, Q, np.zeros((0, 3), np.int64), np.asarray(mats, np.int64), np.zeros(0, np.int64))
+
+
+def _quad_out(V, q, out):
+    """q (4 indices) wound so its normal points along `out`."""
+    a, b, c = V[q[0]], V[q[1]], V[q[2]]
+    n = np.cross(b - a, c - a)
+    return q if float(n @ out) >= 0.0 else q[::-1]
+
+
+def wall_mesh(o, mats):
+    """Every partition: each straight run a strip folded accordion-wise, `thick` thick, `wall` tall, its top band
+    the rail's paper."""
+    Vs, Qs, Ms, base = [], [], [], 0
+    h, z0 = o["wall"], o["wall"] * (1.0 - RAIL)
+    zs = (0.0, z0, h)
+    lay_walls = o["_walls"]
+    for p0, p1 in lay_walls:
+        C = fold_strip(o, p0, p1)
+        d = np.diff(C, axis=0)
+        d /= np.linalg.norm(d, axis=1)[:, None]
+        nseg = np.stack([-d[:, 1], d[:, 0]], 1)
+        nv = np.vstack([nseg[:1], nseg[:-1] + nseg[1:], nseg[-1:]])
+        nv /= np.linalg.norm(nv, axis=1)[:, None]
+        cosv = np.einsum("ij,ij->i", nv, np.vstack([nseg[:1], nseg])) if len(nseg) else np.ones(len(C))
+        off = 0.5 * o["thick"] / np.maximum(np.abs(cosv), 0.3)
+        L, R = C + nv * off[:, None], C - nv * off[:, None]
+        m = len(C)
+        V = []
+        for side in (L, R):
+            for z in zs:
+                V.append(np.concatenate([side, np.full((m, 1), z)], 1))
+        V = np.vstack(V)                                  # (side, level, point)
+        idx = lambda s, lv, i: base + (s * 3 + lv) * m + i
+        for i in range(m - 1):
+            mid = 0.5 * (C[i] + C[i + 1])
+            for s, sgn in ((0, 1.0), (1, -1.0)):
+                out = np.array([*(sgn * nseg[i]), 0.0])
+                for lv, mat in ((0, "panel"), (1, "rail")):
+                    q = [idx(s, lv, i), idx(s, lv, i + 1), idx(s, lv + 1, i + 1), idx(s, lv + 1, i)]
+                    Qs.append(q)
+                    Ms.append((mats[mat], out, mid))
+            Qs.append([idx(0, 2, i), idx(0, 2, i + 1), idx(1, 2, i + 1), idx(1, 2, i)])
+            Ms.append((mats["rail"], np.array([0.0, 0.0, 1.0]), mid))
+        for i, sgn in ((0, -1.0), (m - 1, 1.0)):          # the strip's two cut ends
+            dd = d[0] if i == 0 else d[-1]
+            out = np.array([*(sgn * dd), 0.0])
+            for lv, mat in ((0, "panel"), (1, "rail")):
+                Qs.append([idx(0, lv, i), idx(1, lv, i), idx(1, lv + 1, i), idx(0, lv + 1, i)])
+                Ms.append((mats[mat], out, C[i]))
+        Vs.append(V)
+        base += len(V)
+    V = np.vstack(Vs)
+    Q, M = [], []
+    for q, (mat, out, _mid) in zip(Qs, Ms):
+        Q.append(_quad_out(V, q, out))
+        M.append(mat)
+    return _quads(V, Q, M)
+
+
+def board_meshes(o, lay, mats):
+    """The board's card and its carpet tiles (every other cell a second paper)."""
+    nx, ny = o["cells"]
+    c = o["cell"]
+    W, D = nx * c + 0.24 * c, ny * c + 0.24 * c
+    board = geo.rounded_box((W, D, SLAB), center=(0.0, 0.0, -0.5 * SLAB), r=0.004, mat=mats["board"])
+    V, Q = [], []
+    g = 0.47 * c
+    for x in range(nx):
+        for y in range(ny):
+            if (x + y) % 2:
+                continue
+            p = cell_xy(o, (x, y))
+            k = len(V)
+            V += [[p[0] - g, p[1] - g, 0.0006], [p[0] + g, p[1] - g, 0.0006], [p[0] + g, p[1] + g, 0.0006],
+                  [p[0] - g, p[1] + g, 0.0006]]
+            Q.append([k, k + 1, k + 2, k + 3])
+    tiles = _quads(V, Q, [mats["tile"]] * len(Q))
+    return board, tiles
+
+
+def track_mesh(o, lay, mats):
+    """The slots the pawns ride: a dark line round each loop."""
+    V, Q = [], []
+    for T in lay["tracks"]:
+        n = len(T)
+        d = np.roll(T, -1, axis=0) - np.roll(T, 1, axis=0)
+        d /= np.linalg.norm(d, axis=1)[:, None]
+        nrm = np.stack([-d[:, 1], d[:, 0]], 1) * (0.5 * TRACK_W)
+        k = len(V)
+        for p, q in zip(T + nrm, T - nrm):
+            V += [[p[0], p[1], 0.0012], [q[0], q[1], 0.0012]]
+        for i in range(n):
+            j = (i + 1) % n
+            Q.append([k + 2 * i + 1, k + 2 * j + 1, k + 2 * j, k + 2 * i])
+    return _quads(V, Q, [mats["track"]] * len(Q))
+
+
+def desk_meshes(o, lay, mats):
+    """A little desk in every dead end: a folded card table against the end's back wall, a screen on it facing the
+    way in, a stool before it."""
+    c = o["cell"]
+    w, dd, hd = 0.56 * c, 0.30 * c, 0.55 * o["wall"]
+    out = []
+    for cell, (dx, dy) in lay["desks"]:
+        p = cell_xy(o, cell)
+        d = np.array([dx, dy], float)
+        a = np.array([-dy, dx], float)
+        ctr = p - d * (0.5 * c - 0.5 * dd - 0.012)
+
+        def box(across, depth, height, at_d, at_a, z0, mat, r=0.002):
+            sx = abs(a[0]) * across + abs(d[0]) * depth
+            sy = abs(a[1]) * across + abs(d[1]) * depth
+            q = ctr + d * at_d + a * at_a
+            return geo.rounded_box((sx, sy, height), center=(q[0], q[1], z0 + 0.5 * height), r=r, mat=mat)
+        out += [box(w, dd, 0.008, 0.0, 0.0, hd - 0.008, mats["desk"]),
+                box(0.008, dd * 0.92, hd - 0.008, 0.0, 0.5 * w - 0.01, 0.0, mats["desk"]),
+                box(0.008, dd * 0.92, hd - 0.008, 0.0, -0.5 * w + 0.01, 0.0, mats["desk"]),
+                box(0.42 * w, 0.01, 0.42 * hd, -0.28 * dd, 0.0, hd, mats["rail"]),
+                box(0.36 * w, 0.004, 0.34 * hd, -0.28 * dd + 0.006, 0.0, hd + 0.04 * hd, mats["screen"], r=0.001),
+                box(0.30 * w, 0.30 * w, 0.5 * hd, 0.5 * dd + 0.2 * w, 0.0, 0.0, mats["rail"])]
+    return out
+
+
+def carrot_mesh(size, mats):
+    """A paper carrot: a tapering root and three leaves, card in the x-z plane facing -y, its origin the leaves' top
+    (where its thread is tied)."""
+    t = 0.0025
+    n = 24
+    u = np.linspace(0.0, 1.0, n)
+    top, tip = -0.30 * size, -size
+    half = 0.15 * size * (1.0 - u) ** 0.8 * (0.85 + 0.15 * np.sin(math.pi * np.minimum(u * 3.0, 1.0)))
+    zs = top + (tip - top) * u
+    right = np.stack([half, zs], 1)
+    left = np.stack([-half[::-1], zs[::-1]], 1)
+    shoulder = np.stack([0.15 * size * np.cos(np.linspace(0.0, math.pi, 9)),
+                         top + 0.04 * size * np.sin(np.linspace(0.0, math.pi, 9))], 1)
+    body = np.vstack([right[::-1], shoulder[1:-1], left[::-1]])
+    meshes = [geo.slab(ccw(body), lambda x, z: np.full_like(x, -0.5 * t), lambda x, z: np.full_like(x, 0.5 * t),
+                   r=0.001, n=1, spacing=0.01 * size + 0.002, mat=mats["carrot"])]
+    for ang, ln in ((-28.0, 0.30), (0.0, 0.34), (28.0, 0.30)):
+        s = np.linspace(0.0, 1.0, 12)
+        wv = 0.045 * size * np.sin(math.pi * s) ** 0.7
+        r = np.radians(ang)
+        ax, az = math.sin(r), math.cos(r)
+        L = ln * size
+        cx, cz = s * L * ax, top + s * L * az
+        pts = np.vstack([np.stack([cx + wv * az, cz - wv * ax], 1), np.stack([cx - wv * az, cz + wv * ax], 1)[::-1]])
+        meshes.append(geo.slab(ccw(pts), lambda x, z: np.full_like(x, 0.5 * t), lambda x, z: np.full_like(x, 1.5 * t),
+                           r=0.0008, n=1, spacing=0.008 * size + 0.002, mat=mats["leaf"]))
+    m = geo.merge(meshes)
+    tie = top + 0.32 * size
+    return geo.Mesh(m.V - np.array([0.0, 0.0, tie]), m.Q, m.T, m.Qm, m.Tm, UV=m.UV)
+
+
+# ===================================================================================================================
+# the builder
+# ===================================================================================================================
+
+
+name = kit.name
+root = kit.root
+slots = dict(slots or {})
+O = options(slots)
+lay = layout(O)
+O["_walls"] = lay["walls"]
+roles = kit.roles(slots, ROLES, "paper_maze")
+order = list(MATS)
+mlist = [_paper(f"{name}_{r}", roles[r], slots, f"paper_maze: {r}") for r in order]
+mats = {r: i for i, r in enumerate(order)}
+clock = kit.clock
+f0, fps = clock.frame0, clock.fps
+grid = Grid(clock.start, clock.end, f0, fps, O["step"], O["step_from"], O["on"])
+
+aeul, piv = axis_frame(O)
+axis = _empty(f"{name}_axis", root, piv, aeul)
+spin = _empty(f"{name}_spin", axis)
+Rx = _rodrigues([1.0, 0.0, 0.0], aeul[0])
+Ry = _rodrigues([0.0, 1.0, 0.0], aeul[1])
+Rz = _rodrigues([0.0, 0.0, 1.0], aeul[2])
+Ra = Rz @ Ry @ Rx
+board = _empty(f"{name}_board", spin, -(Ra.T @ piv), euler_xyz(Ra.T))
+if O["turn"] is not None:
+    T = O["turn"]
+    fa = math.floor(f0 + T["from"] * fps) - 1
+    fb = math.floor(f0 + T["to"] * fps) + 1
+    fr = np.arange(fa, fb + 1, dtype=float)
+    kit.set_fcurve(spin, "rotation_euler", 2, fr, turn_angle(O, (fr - f0) / fps), interp="LINEAR")
+
+slab_m, tiles = board_meshes(O, lay, mats)
+_obj(f"{name}_slab", slab_m, board, mlist)
+_obj(f"{name}_tiles", tiles, board, mlist)
+_obj(f"{name}_walls", wall_mesh(O, mats), board, mlist)
+if O["desks"] and lay["desks"]:
+    _obj(f"{name}_desks", geo.merge(desk_meshes(O, lay, mats)), board, mlist)
+_obj(f"{name}_track", track_mesh(O, lay, mats), board, mlist)
+objects = {"board": board.name, "spin": spin.name, "pawns": [], "threads": []}
+
+pawns = []
+if O["count"]:
+    pics = [_picture(p, "paper_maze") for p in O["picture"]]
+    if any(p.shape != pics[0].shape for p in pics):
+        raise ValueError("paper_maze: the pictures are not all of one size")
+    alpha0 = pics[0][..., 3]
+    mpp, ax, _hands, head = figure(alpha0, O["height"])
+    paper = tuple(float(v) for v in kit.resolve_colour(roles["card_edge"], kit.palette(slots, False)))
+    shape = alpha0.shape
+    cards = []
+    for k, rgba in enumerate(pics):
+        art = _print(f"{name}_print{k + 1}", on_card(rgba, paper))
+        alpha = rgba[..., 3]
+        outline = card_outline(alpha, alpha[:, ::-1], mpp, ax)
+        per = []
+        for mirror in (False, True):
+            sgn = -1.0 if mirror else 1.0
+            plate = _plate("card_edge", ccw(outline * (sgn, 1.0)), -0.5 * CARD, CARD, SNIP_FINE)
+
+            def uv(V, sgn=sgn):
+                return card_uv(V * (sgn, 1.0, 1.0), mpp, ax, shape)
+            m = card_mesh(plate, kit.seed_of(O["seed"], name, k, mirror), uv, uv)
+            per.append((geo.Mesh(m.V, m.Q, m.T, np.where(m.Qm == 2, 1, 0), np.where(m.Tm == 2, 1, 0), UV=m.UV),
+                        [art, mlist[mats["card_edge"]]]))
+        cards.append(per)
+    pawns = pawn_motion(O, lay, grid, head)
+    for p, pw in enumerate(pawns, start=1):
+        e = _empty(f"{name}_pawn{p}", board, size=0.1)
+        _key(e, "location", grid.keys, pw["loc"], grid.interp)
+        _key(e, "rotation_euler", grid.keys, pw["euler"], grid.interp)
+        for k, per in enumerate(cards):
+            for mirror, (mesh, order_k) in zip((False, True), per):
+                nm = f"{name}_pawn{p}_{k + 1}{'m' if mirror else ''}"
+                o = kit.exempt(kit.mesh_object(nm, mesh, e, lambda i, ok=order_k: ok[i]), FLAT)
+                _key_shown(o, grid.keys, (pw["pose"] == k) & (pw["mirror"] == mirror))
+        objects["pawns"].append(e.name)
+    if O["control"] is not None:
+        run = O["run"]
+        if run is None:
+            fr = np.arange(clock.start, clock.end + 1, dtype=float)
+        else:
+            fr = np.arange(math.floor(f0 + run[0] * fps) - 1, math.floor(f0 + run[1] * fps) + 2, dtype=float)
+        for p, (eul, ln, shown, knot) in enumerate(thread_keys(O, grid, fr, f0, fps, pawns), start=1):
+            th = _obj(f"{name}_thread{p}", thread_mesh(O["thread_r"], mats["thread"]), root, mlist,
+                      loc=tuple(O["control"]))
+            _key(th, "location", fr, knot, "LINEAR")
+            _key(th, "rotation_euler", fr, eul, "LINEAR")
+            _key(th, "scale", fr, ln, "LINEAR", index=2)
+            _key_shown(th, fr - 0.5, shown)
+            objects["threads"].append(th.name)
+if O["bait"] is not None:
+    B, beul, c = bait_motion(O, grid)
+    bait = _obj(f"{name}_bait", carrot_mesh(O["bait"]["size"], mats), root, mlist)
+    _key(bait, "location", grid.keys, B, grid.interp)
+    _key(bait, "rotation_euler", grid.keys, beul, grid.interp)
+    eul, ln = aim(c, B)
+    th = _obj(f"{name}_bait_thread", thread_mesh(O["thread_r"], mats["thread"]), root, mlist,
+              loc=tuple(O["control"]))
+    _key(th, "location", grid.keys, c, grid.interp)
+    _key(th, "rotation_euler", grid.keys, eul, grid.interp)
+    _key(th, "scale", grid.keys, ln, grid.interp, index=2)
+    objects["bait"] = bait.name
+if O["shadow"] is not None:
+    sh = O["shadow"]
+    rgba = _picture(sh["picture"], "paper_maze")
+    alpha = rgba[..., 3]
+    mpp, ax, _hands, _head = figure(alpha, sh["height"])
+    outline = card_outline(alpha, alpha[:, ::-1], mpp, ax, rim=0.0)
+    outline = outline - np.array([0.0, 0.5 * sh["height"]])        # its origin its middle
+    m = geo.slab(ccw(outline), lambda x, z: np.full_like(x, -0.0005), lambda x, z: np.full_like(x, 0.0005),
+             r=0.0003, n=1, spacing=0.01 * sh["height"] + 0.004, mat=mats["shade"])
+    flat = geo.Mesh(np.stack([m.V[:, 0], m.V[:, 2], -m.V[:, 1]], 1), m.Q, m.T, m.Qm, m.Tm, UV=m.UV)
+    so = _obj(f"{name}_shadow", flat, board, mlist)
+    loc, eul, shown = shadow_motion(O, grid)
+    _key(so, "location", grid.keys, loc, grid.interp)
+    _key(so, "rotation_euler", grid.keys, eul, grid.interp)
+    _key_shown(so, grid.keys, shown)
+    objects["shadow"] = so.name
+del O["_walls"]
+kit.card(card(name, O, roles, lay, objects))

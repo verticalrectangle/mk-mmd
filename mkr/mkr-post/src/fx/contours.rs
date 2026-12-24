@@ -1,5 +1,5 @@
 //! contours: bands leaving a figure's outline and travelling outward as contours of her silhouette, laid behind her
-//! (mkmmd.core.contours; mkmmd.gpufx.contours gives each band's place). The figure layer's coverage seeds a jump flood
+//! (contours; contours gives each band's place). The figure layer's coverage seeds a jump flood
 //! (each pixel's nearest pixel of the figure, by passes of halving steps), each pixel outside her lies that far from
 //! her outline, and a band `r` .. `r + w` px out is painted there in its stripes, from the outline outward, their edges
 //! antialiased; the bands are laid oldest first and kept off the figure by her coverage (shaders/fx_contours.wgsl).

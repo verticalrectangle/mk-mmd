@@ -1,4 +1,4 @@
-//! pixels: the picture as chunky pixel art (mkmmd.gpufx.pixels works out the numbers; shaders/fx_pixels.wgsl). The
+//! pixels: the picture as chunky pixel art (pixels works out the numbers; shaders/fx_pixels.wgsl). The
 //! frame is cut into cells of `cell` px from its top-left corner, and every cell is one flat colour: the most common
 //! colour of its samples (never their mean). A figure (its layer, carried by the map that lays it: a sheet's, or none
 //! for the cut's own shot) is redrawn on that grid with a canvas pixel of outline round it and a checker for its drop
@@ -17,7 +17,7 @@ use super::{Ctx, Decoded, Drawn, Effect, Input};
 
 const SRC: &str = include_str!("../shaders/fx_pixels.wgsl");
 
-/// The palette's ramps a ground is dithered through (mkmmd.core.pixels.ramps): each stop (r, g, b, its luma), the cool
+/// The palette's ramps a ground is dithered through (pixels.ramps): each stop (r, g, b, its luma), the cool
 /// ramp's then the warm's; which one (`mode`: 0 cool, 1 warm, 2 each cell's warmth picks, times `warmth` plus `lean`),
 /// the luma levels stretched to 0..1 and the picture held for (`hold`: its key and the frame it is of: a step of the
 /// ground's pictures a second; None: every frame its own).

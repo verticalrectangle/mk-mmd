@@ -295,7 +295,7 @@ pub(crate) struct SceneBuffers<'a> {
 
 /// One indirect draw (the draw's index rides as its instance: the shaders' `instance_index`).
 pub(crate) type IndirectArgs = wgpu::util::DrawIndexedIndirectArgs;
-const INDIRECT_STRIDE: u64 = std::mem::size_of::<IndirectArgs>() as u64;
+pub(crate) const INDIRECT_STRIDE: u64 = std::mem::size_of::<IndirectArgs>() as u64;
 
 /// A pipeline multi-draws use.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -319,7 +319,7 @@ pub(crate) struct Group {
 }
 
 /// The indirect record of triangles `first`.. `first + count` of a shape, drawn as draw `di`.
-fn indirect(shape: &crate::scene::Shape, first: u32, count: u32, di: usize) -> IndirectArgs {
+pub(crate) fn indirect(shape: &crate::scene::Shape, first: u32, count: u32, di: usize) -> IndirectArgs {
     IndirectArgs {
         index_count: count * 3,
         instance_count: 1,
@@ -487,7 +487,7 @@ impl<'b> Renderer<'b> {
         let mat_of: Vec<usize> = geo.materials.iter().map(|n| mats.index(n)).collect::<Result<_>>()?;
         let (lut_recs, lut_spans) = lit.view.luts();
         let luts = lut_recs.iter()
-            .map(|(r, zero)| ViewLut::load(&bake.dir.join(&r.file), r.n, r.lo as f32, r.hi as f32, *zero))
+            .map(|(r, zero)| ViewLut::load(bake, &r.file, r.n, r.lo as f32, r.hi as f32, *zero))
             .collect::<Result<Vec<_>>>()?;
         let filter = Filter { radius: lit.film.filter_size as f32 * params.filter_scale, sigma: params.filter_sigma };
         let eevee_f = |key: &str, d: f64| lit.eevee.get(key).and_then(|v| v.as_f64()).unwrap_or(d);
@@ -851,8 +851,31 @@ impl<'b> Renderer<'b> {
             aspect: wgpu::TextureAspect::DepthOnly,
             ..Default::default()
         });
-        let gb_base = tex("gbuffer", pipelines::GB_BASE_FORMAT, att);
-        let gb_motion = tex("gbuffer motion", pipelines::GB_MOTION_FORMAT, att);
+        // The lighting, a compute pass, reads the G-buffer straight after its draws: its colour targets are the first
+        // level of the first of two layers of two mip levels. RADV never colour-compresses such a texture (DCC;
+        // radv_use_dcc_for_image_early), and compressed, a 64-byte block of a sample came out otherwise now and then
+        // (four or five pixels of one frame in some thousands by a few levels).
+        let plain = |label: &str, format: wgpu::TextureFormat| {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 2 },
+                    mip_level_count: 2,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: att,
+                    view_formats: &[],
+                })
+                .create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(wgpu::TextureViewDimension::D2),
+                    array_layer_count: Some(1),
+                    mip_level_count: Some(1),
+                    ..Default::default()
+                })
+        };
+        let gb_base = plain("gbuffer", pipelines::GB_BASE_FORMAT);
+        let gb_motion = plain("gbuffer motion", pipelines::GB_MOTION_FORMAT);
         let n = (w * h) as u64;
         let gb_extras = sized(device, "gbuffer extras", n * 32, wgpu::BufferUsages::STORAGE);
         let film = sized(device, "film", n * 16, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
@@ -1136,7 +1159,12 @@ impl<'b> Renderer<'b> {
         }
         self.targets(w, h);
         self.render_bind_group(opts.samples as usize);
-        self.timers(opts.samples as usize);
+        // a frame taken on the GPU is not waited for, so its times are read only when asked for
+        let taken = writer.taken();
+        let watched = !taken || std::env::var_os("MKR_TIMES").is_some();
+        if watched {
+            self.timers(opts.samples as usize);
+        }
         // mkr's own motion blur draws each sample at its time in the shutter; EEVEE's all at the shutter's middle
         let timed = opts.shutter.filter(|_| self.time_sampled());
         let samples = film::samples(opts.samples, &self.filter, self.params.jitter, timed);
@@ -1156,10 +1184,14 @@ impl<'b> Renderer<'b> {
                                             job.frame, job.camera));
             }
             let t_enc = Instant::now();
-            let (index, stage_ms, submit_ms) = self.encode_frame(output, job, &samples, opts, w, h, slot)?;
+            let (index, stage_ms, submit_ms) = self.encode_frame(output, job, &samples, opts, w, h, slot, writer)?;
             stats.encode_ms.push(t_enc.elapsed().as_secs_f64() * 1e3);
             stats.stage_ms.push(stage_ms);
             stats.submit_ms.push(submit_ms);
+            if !watched {
+                stats.rendered += 1;
+                continue;
+            }
             if let Some((ps, path, idx)) = pending.take() {
                 self.collect(ps, &path, idx, w, h, writer, &mut stats)?;
             }
@@ -1178,9 +1210,11 @@ impl<'b> Renderer<'b> {
         let t = self.targets.as_ref().unwrap();
         let buf = &t.readback[slot];
         let (tx, rx) = std::sync::mpsc::channel();
-        buf.slice(..).map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
+        if !writer.taken() {
+            buf.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+                let _ = tx.send(r);
+            });
+        }
         let timing = self.timers.as_ref().map(|q| {
             let (ttx, trx) = std::sync::mpsc::channel();
             let n = q[slot].marks.len() as u64 * 8;
@@ -1213,6 +1247,11 @@ impl<'b> Renderer<'b> {
                 stats.gpu_ms.push(v[n - 1].wrapping_sub(v[0]) as f64 * period);
             }
             stats.phases.push(phases);
+        }
+        if writer.taken() {
+            stats.collect_ms.push(t_collect.elapsed().as_secs_f64() * 1e3);
+            stats.rendered += 1;
+            return Ok(());
         }
         rx.recv()?.map_err(|e| anyhow::anyhow!("readback: {e}"))?;
         let rgbx = buf.slice(..).get_mapped_range().map_err(|e| anyhow::anyhow!("readback: {e:?}"))?
@@ -1732,8 +1771,8 @@ impl<'b> Renderer<'b> {
     /// samples), and no sample takes that long. Returns the last submission, and the CPU milliseconds spent posing the
     /// frame (`stage`) and finishing and submitting its commands.
     #[allow(clippy::too_many_arguments)]
-    fn encode_frame(&mut self, output: &str, job: &Job, samples: &[Sample], opts: &Options, w: u32, h: u32, slot: usize)
-                    -> Result<(wgpu::SubmissionIndex, f64, f64)> {
+    fn encode_frame(&mut self, output: &str, job: &Job, samples: &[Sample], opts: &Options, w: u32, h: u32, slot: usize,
+                    writer: &Writer) -> Result<(wgpu::SubmissionIndex, f64, f64)> {
         let lit = self.bake.lit()?;
         let k = job.k;
         let kf = k as f64;
@@ -2149,7 +2188,10 @@ impl<'b> Renderer<'b> {
             pass.set_immediates(0, bytemuck::bytes_of(&r));
             pass.dispatch_workgroups(gw, gh, 1);
         }
-        enc.copy_buffer_to_buffer(&t.pixels, 0, &t.readback[slot], 0, (w * h * 4) as u64);
+        let handed = writer.hand(&self.gpu.device, &mut enc, &t.pixels, w, h, crate::output::Layout::Rgbx);
+        if handed.is_none() {
+            enc.copy_buffer_to_buffer(&t.pixels, 0, &t.readback[slot], 0, (w * h * 4) as u64);
+        }
         if let Some(fr) = &t.film_read {
             enc.copy_buffer_to_buffer(self.film.as_ref().unwrap(), 0, &fr[slot], 0, (w * h * 16) as u64);
         }
@@ -2163,6 +2205,9 @@ impl<'b> Renderer<'b> {
         }
         let t_submit = Instant::now();
         let index = self.gpu.queue.submit(Some(enc.finish()));
+        if let Some(picture) = handed {
+            writer.give(job.path.clone(), picture, index.clone());
+        }
         Ok((index, stage_ms, submit_ms + t_submit.elapsed().as_secs_f64() * 1e3))
     }
 }

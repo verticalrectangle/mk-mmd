@@ -1,0 +1,266 @@
+"""    [[prop]]
+    name = "disk"
+    card = "library:floppy_disk"
+    slots = { shutter = [[20.3, 20.6]], step = 12, step_from = 18.25 }
+
+    [[prop]]
+    name = "diskbox"
+    card = "library:disk_box"
+    slots = { lid = [[15.0, 0.0], [15.08, 1.0]], rise = [[15.5, 0.0], [15.6, 0.05]], gone = 15.7, step = 12 }
+
+The disk: origin its middle, flat, label up (+Z), the shutter's edge toward +Y. The box: origin the middle of its
+underside, front toward -Y. Options and anchors: docs/design.md, the library table."""
+import math
+
+import numpy as np
+
+SIZE = (0.090, 0.094, 0.0033)                   # width (x), length (y, the shutter's edge at +y), thickness
+R_CORNER = 0.003
+CHAMFER = 0.005                                 # the cut corner at (+x, +y)
+SHUTTER = (0.004, 0.050, 0.033)                 # its middle x, its width, its length in from the leading edge
+SHUTTER_OPEN = 0.0165                           # how far it slides (toward -x) to open
+WINDOW = (0.0095, 0.022)                        # its window's width and length (the slot the head reads through)
+WINDOW_Y = SIZE[1] / 2 - 0.0105                 # the window's middle, y
+MEDIA_X = SHUTTER[0] - SHUTTER_OPEN             # the media's opening under it, x: the window lies over it when open
+LABEL = (0.0, -0.0205, 0.068, 0.049)            # the label's middle x, y, width, length on the top face
+HUB = (0.0, -0.002, 0.0125)                     # the metal hub underneath: x, y, radius
+CORNER_HOLES = ((-0.0385, -0.0405), (0.0385, -0.0405))   # write-protect and density windows (x, y), 4 mm squares
+PEN = 0.0009                                    # the doodle's pen width
+
+
+def floppy_disk_doodle():
+    """The doodle's strokes: [(points (n, 2) in the label's plane, metres from the label's middle, closed)]: a round
+    head, two curling horns, eyes (one cocked brow), a wide grin with teeth, two stubby arms waving."""
+    cx, cy = -0.012, -0.002                    # the monster sits left of the label's middle
+    out = []
+    a = np.linspace(0.0, 2.0 * math.pi, 40, endpoint=False)
+    r = 0.0105 * (1.0 + 0.04 * np.sin(3.0 * a + 0.7))                     # a hand-drawn head, a little lumpy
+    out.append((np.stack([cx + 1.08 * r * np.cos(a), cy + 0.92 * r * np.sin(a)], 1), True))
+    for s in (-1.0, 1.0):                                                   # horns: out, up, the tips curling in
+        t = np.linspace(0.0, 1.0, 9)
+        hx = cx + s * (0.0055 + 0.0055 * t - 0.002 * t ** 3)
+        hy = cy + 0.0085 + 0.0085 * np.sin(0.5 * math.pi * t)
+        out.append((np.stack([hx, hy], 1), False))
+        out.append((np.array([[hx[-1], hy[-1]], [cx + s * 0.0040, cy + 0.0093]]), False))   # its inner edge back
+    for s in (-1.0, 1.0):                                                   # eyes: small closed loops
+        e = np.linspace(0.0, 2.0 * math.pi, 10, endpoint=False)
+        out.append((np.stack([cx + s * 0.0038 + 0.0011 * np.cos(e), cy + 0.0022 + 0.0014 * np.sin(e)], 1), True))
+    out.append((np.array([[cx - 0.0062, cy + 0.0052], [cx - 0.0022, cy + 0.0044]]), False))    # a cocked brow
+    g = np.linspace(-1.0, 1.0, 15)                                                            # the grin
+    out.append((np.stack([cx + 0.0068 * g, cy - 0.0030 - 0.0042 * (1.0 - g ** 2) + 0.0010 * g], 1), False))
+    out.append((np.array([[cx - 0.0068, cy - 0.0040], [cx + 0.0068, cy - 0.0020]]), False))    # its top lip
+    for u in (-0.4, 0.0, 0.4):                                                                # three teeth
+        x = cx + 0.0068 * u
+        y0 = cy - 0.0030 + 0.0010 * u
+        out.append((np.array([[x, y0], [x + 0.0004, y0 - 0.0022]]), False))
+    for s in (-1.0, 1.0):                                                   # stubby arms, waving
+        out.append((np.array([[cx + s * 0.0108, cy - 0.0030], [cx + s * 0.0150, cy + 0.0010],
+                              [cx + s * 0.0162, cy + 0.0045]]), False))
+    return out
+
+
+DEFAULTS = {"shutter": False, "doodle": True, "step": 12.0, "step_from": 0.0}
+ROLES = {"body": "iris", "label": "surface", "metal": "muted:overlay:0.35", "ink": "text", "hub": "overlay:text:0.35",
+         "media": "text:gold:0.3"}
+MATS = tuple(ROLES)
+MI = {k: i for i, k in enumerate(MATS)}
+BOX_ROLES = {"box": "gold:base:0.62", "cover": "gold:base:0.55", "inside": "gold:text:0.25",
+             "disks": ["pine:base:0.25", "muted", "foam:base:0.2", "rose:base:0.2", "subtle", "gold:base:0.3"],
+             "label": "surface", "metal": "muted:overlay:0.35", "ink": "text", "hub": "overlay:text:0.35",
+             "media": "text:gold:0.3", "body": "iris"}
+BOX_MATS = ("box", "cover", "inside", "label", "metal", "ink", "hub", "media", "body") + \
+    tuple(f"disks{i}" for i in range(len(BOX_ROLES["disks"])))
+BOX_MI = {k: i for i, k in enumerate(BOX_MATS)}
+
+
+def _num(v, what, lo=-math.inf, hi=math.inf):
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not lo <= v <= hi:
+        raise ValueError(f"floppy_disk: {what} = {v!r}: a number from {lo:g} to {hi:g}")
+    return float(v)
+
+
+def windows(v, what, err=ValueError):
+    """True (always), False (never) or [[from, to], ...] clip seconds."""
+    if isinstance(v, bool):
+        return v
+    if not isinstance(v, (list, tuple)) or any(not isinstance(w, (list, tuple)) or len(w) != 2 for w in v):
+        raise err(f"{what} = {v!r}: true, false or [[from, to], ...]")
+    out = []
+    for a, b in v:
+        for x in (a, b):
+            if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x):
+                raise err(f"{what} = {v!r}: clip seconds")
+        if b <= a:
+            raise err(f"{what} = {v!r}: each window's `to` after its `from`")
+        out.append((float(a), float(b)))
+    return out
+
+
+def options(slots):
+    s = dict(slots or {})
+    bad = sorted(set(s) - set(DEFAULTS) - set(ROLES) - set(kit.PALETTES["rose-pine-dawn"]))
+    if bad:
+        raise ValueError(f"floppy_disk: unknown {bad}; known {sorted(set(DEFAULTS) | set(ROLES))}")
+    g = lambda k: s.get(k, DEFAULTS[k])
+    if not isinstance(g("doodle"), bool):
+        raise ValueError(f"floppy_disk: doodle = {g('doodle')!r}: true or false")
+    return {"shutter": windows(g("shutter"), "floppy_disk: shutter"), "doodle": g("doodle"),
+            "step": _num(g("step"), "step", 0.0, 240.0), "step_from": _num(g("step_from"), "step_from")}
+
+
+def snap(O, t):
+    if O["step"] <= 0.0:
+        return float(t)
+    return O["step_from"] + math.floor((float(t) - O["step_from"]) * O["step"] + 2e-3) / O["step"]
+
+
+def opened(O, times):
+    """The shutter's slide (0 shut .. 1 open) per time: open from the step that holds a window's `from` to the one
+    that holds its `to` (a step at least)."""
+    t = np.asarray(times, float)
+    w = O["shutter"]
+    if w is True:
+        return np.ones(len(t))
+    m = np.zeros(len(t), bool)
+    one = 1.0 / O["step"] if O["step"] > 0.0 else 1.0 / 12.0
+    for a, b in w or ():
+        a0 = snap(O, a)
+        b0 = max(snap(O, b), a0 + one)
+        m |= (t >= a0 - 1e-6) & (t < b0 - 1e-6)
+    return m.astype(float)
+
+
+def outline(n_corner=6):
+    """The shell's outline (CCW, (n, 2)): a rounded rectangle with the (+x, +y) corner cut."""
+    w, h = SIZE[0] / 2, SIZE[1] / 2
+    r, c = R_CORNER, CHAMFER
+    pts = []
+
+    def arc(cx, cy, a0, a1):
+        for a in np.linspace(a0, a1, n_corner):
+            pts.append((cx + r * math.cos(a), cy + r * math.sin(a)))
+    arc(-w + r, -h + r, math.pi, 1.5 * math.pi)
+    arc(w - r, -h + r, 1.5 * math.pi, 2.0 * math.pi)
+    pts += [(w, h - c), (w - c, h)]
+    arc(-w + r, h - r, 0.5 * math.pi, math.pi)
+    return np.array(pts)
+
+
+def anchors():
+    w, L, th = SIZE
+    return {"thumb": ([0.0, -0.036, th / 2], [0.0, 0.0, 1.0]), "finger": ([0.0, -0.036, -th / 2], [0.0, 0.0, -1.0]),
+            "lead": ([0.0, L / 2, 0.0], [0.0, 1.0, 0.0]), "trail": ([0.0, -L / 2, 0.0], [0.0, -1.0, 0.0]),
+            "label": ([LABEL[0], LABEL[1], th / 2], [0.0, 0.0, 1.0])}
+
+
+def grip():
+    w, L, th = SIZE
+    return {"name": "edge", "type": "pinch", "width": th, "span": 0.02, "length": 0.03,
+            "center": [0.0, round(-L / 2 + 0.01, 5), 0.0], "axis": [1.0, 0.0, 0.0], "normal": [0.0, -1.0, 0.0]}
+
+
+def objects(name):
+    return {"body": f"{name}_body", "shutter": f"{name}_shutter", "label": f"{name}_label"}
+
+
+def card(name, O, roles):
+    w, L, th = SIZE
+    lo, hi = [-w / 2 - SHUTTER_OPEN, -L / 2, -th / 2 - 0.0005], [w / 2, L / 2, th / 2 + 0.0005]
+    A = anchors()
+    return {"size": [round(b - a, 5) for a, b in zip(lo, hi)], "origin": "keep", "front": "-Y", "blocks": False,
+            "bounds": {"min": lo, "max": hi}, "layers": [], "colliders": [], "slots": dict(roles),
+            "use": {"anchor": [{"name": k, "point": p, "dir": d} for k, (p, d) in A.items()],
+                    "look": [{"name": "label", "point": A["label"][0]}], "grip": [grip()]},
+            "disk": {"objects": objects(name), "shutter": O["shutter"]}}
+
+
+def _plate(outline, thick, z, mat, r=0.0001):
+    """A thin plate of `outline` from z to z + thick (its rim rolled by r)."""
+    return geo.rounded_panel(outline, thick, r_edge=r, r_back=min(r, 0.5 * thick), n=1, mat=mat).moved((0.0, 0.0, z))
+
+
+def _flip(m):
+    """The mesh turned over onto the disk's underside (about Y: x and z change sign)."""
+    return m.rot(ry=180.0)
+
+
+def body(mi):
+    """The shell (its cut corner, rolled rims), the media under the shutter's window, the hub underneath, the two
+    corner windows on both faces."""
+    w, L, th = SIZE
+    out = [geo.rounded_panel(outline(), th, r_edge=0.0006, r_back=0.0006, n=2, mat=mi["body"]).moved((0, 0, -th / 2))]
+    win = geo.rrect(WINDOW[0], WINDOW[1], 0.0015, 3)
+    for side in (1.0, -1.0):
+        m = _plate(win + [MEDIA_X * side, WINDOW_Y], 0.00006, th / 2 - 0.00002, mi["media"])
+        out.append(m if side > 0 else _flip(m))
+        for x, y in CORNER_HOLES:
+            m = _plate(geo.rrect(0.004, 0.004, 0.0006, 2) + [x * side, y], 0.00006, th / 2 - 0.00002, mi["hub"])
+            out.append(m if side > 0 else _flip(m))
+    hx, hy, hr = HUB
+    hub = geo.rounded_panel(geo.ellipse(hr, hr, 32), 0.0004, r_edge=0.0002, n=2, mat=mi["hub"])
+    out.append(_flip(hub.moved((-hx, hy, th / 2 - 0.0001))))
+    return geo.merge(out)
+
+
+def shutter(mi):
+    """The metal shutter at rest (shut): two plates over the faces with the head's window through each, joined over
+    the leading edge. It slides toward -x by F.SHUTTER_OPEN to open."""
+    w, L, th = SIZE
+    sx, sw, sl = SHUTTER
+    outer = geo.rrect(sw, sl, 0.001, 3) + [sx, L / 2 - sl / 2]
+    inner = geo.rrect(WINDOW[0], WINDOW[1], 0.0015, 3) + [sx, WINDOW_Y]
+    plate = geo.rounded_frame(outer, inner, 0.0003, r_out=0.0001, r_in=0.0001, n=1, mat=mi["metal"])
+    edge = geo.rounded_box((sw, 0.0004, th + 0.0006), (sx, L / 2 + 0.0002, 0.0), r=0.00015, mat=mi["metal"])
+    top = plate.moved((0.0, 0.0, th / 2))
+    bottom = plate.rot(ry=180.0).moved((2.0 * sx, 0.0, -th / 2))
+    return geo.merge([top, bottom, edge])
+
+
+def label(mi, doodle=True):
+    """The label on the top face's trailing half, and the doodle drawn on it in pen."""
+    w, L, th = SIZE
+    lx, ly, lw, ll = LABEL
+    out = [_plate(geo.rrect(lw, ll, 0.002, 3) + [lx, ly], 0.00012, th / 2 - 0.00002, mi["label"], r=0.00005)]
+    if doodle:
+        z = th / 2 + 0.0001 + 0.00002
+        for pts, closed in floppy_disk_doodle():
+            P = np.column_stack([pts[:, 0] + lx, pts[:, 1] + ly, np.full(len(pts), z)])
+            out.append(geo.ribbon(P, PEN, (0.0, 0.0, 1.0), thick=0.00004, mat=mi["ink"], closed=closed))
+    return geo.merge(out)
+
+
+def materials(name, roles, slots, what):
+    out = []
+    for k in roles:
+        col = kit.rgb(roles[k], slots, f"{what}: {k}")
+        out.append(kit.materials.parent_cutout_mats.paper(f"{name}_{k}", col, tuple(min(1.0, 1.1 * v + 0.03) for v in col)))
+    return out
+
+
+def _clock(O):
+    clock = kit.clock
+    f0, fps = clock.frame0, clock.fps
+    keys, times, interp = kit.key_times(clock.start, clock.end, f0, fps, O["step"], O["step_from"])
+    return keys, np.asarray(times), interp
+
+
+def floppy_disk(name, root, slots=None):
+    slots = dict(slots or {})
+    O = options(slots)
+    roles = kit.roles(slots, ROLES, "floppy_disk")
+    mats = materials(name, roles, slots, "floppy_disk")
+    mi = MI
+
+    def obj(nm, mesh):
+        return kit.mesh_object(f"{name}_{nm}", mesh, root, lambda i: mats[i])
+
+    obj("body", body(mi))
+    obj("label", label(mi, O["doodle"]))
+    o = obj("shutter", shutter(mi))
+    if O["shutter"]:
+        keys, times, _ = _clock(O)
+        kit.set_fcurve(o, "location", 0, keys, -SHUTTER_OPEN * opened(O, times), interp="CONSTANT")
+    return card(name, O, roles)
+
+
+kit.card(floppy_disk(kit.name, kit.root, slots))

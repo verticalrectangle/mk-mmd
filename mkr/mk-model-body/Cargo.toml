@@ -1,0 +1,22 @@
+[package]
+name = "mk-model-body"
+description = "The model maker's body parts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+glam.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+image.workspace = true
+mk-base.workspace = true
+mk-geo.workspace = true
+mk-model-core.workspace = true
+
+[dev-dependencies]
+flate2.workspace = true

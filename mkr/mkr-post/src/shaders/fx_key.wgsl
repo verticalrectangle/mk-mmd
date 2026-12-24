@@ -1,4 +1,4 @@
-// key (mkmmd.colorkey; FrameFx._key): a colour of the picture keyed out and what lies behind laid in plane by plane.
+// key (colorkey; FrameFx._key): a colour of the picture keyed out and what lies behind laid in plane by plane.
 //   matte_now    each pixel's distance from the key colour (`distance`: RGB, chroma or luma) and its three planes'
 //                mattes (`matte`: each at its own tolerance, a hard step or soft, crushed into bands), into `acc`
 //                (the mattes in xyz, the distance in w)
@@ -12,7 +12,7 @@
 //                D.g, D.b px back (bilinearly between pixels, the frame's edge repeated), its fourth component its own
 // Each step in numpy's order and float32.
 //
-// A grown key (KeyFx._key_grown: mkmmd.colorkey key_mattes, key_ember) is read in blocks of G.b px (a grid of G.gw x
+// A grown key (KeyFx._key_grown: colorkey key_mattes, key_ember) is read in blocks of G.b px (a grid of G.gw x
 // G.gh cells; 1 px: every pixel its own):
 //   grid         each cell's tolerance (key_mattes' T): the tolerance less `spread` for every frame height its middle
 //                lies past the front (front_past: a ring, a line in from an edge, a wedge; or how far past `reach` it lies
@@ -77,7 +77,7 @@ struct Params {
     stain: vec4<f32>,   // the spill's colour
 }
 
-// A grown key's numbers (fx/key.rs Grown; mkmmd.gpufx.key).
+// A grown key's numbers (fx/key.rs Grown; key).
 struct Grown {
     gw: u32,            // the grid of cells
     gh: u32,
@@ -126,7 +126,7 @@ struct Grown {
     colors: array<vec4<f32>, 4>,
 }
 
-// Round a kept figure (fx/key.rs Round; mkmmd.gpufx.key, from KeyFx.key_round and own_distance's constants).
+// Round a kept figure (fx/key.rs Round; key, from KeyFx.key_round and own_distance's constants).
 struct Round {
     w: u32,
     h: u32,
@@ -195,7 +195,7 @@ fn unpacked(p: u32) -> vec3<f32> {
     return vec3<f32>(lut[p & 255u], lut[(p >> 8u) & 255u], lut[(p >> 16u) & 255u]);
 }
 
-// mkmmd.colorkey.distance
+// colorkey.distance
 fn distance(c: vec3<f32>) -> f32 {
     if (P.space == 0u) {
         let d = c - P.color.xyz;
@@ -228,7 +228,7 @@ fn lay_tolerance(x: u32, y: u32) -> f32 {
     return tolerance(x, y);
 }
 
-// mkmmd.colorkey.matte, at tolerance `tol`
+// colorkey.matte, at tolerance `tol`
 fn matte(d: f32, tol: f32) -> vec3<f32> {
     let t = vec3<f32>(tol) + P.split.xyz;
     var a: vec3<f32>;
@@ -435,7 +435,7 @@ fn luma_np(c: vec3<f32>) -> f32 {
     return exact(exact(exact(c.x * G.l0) + exact(c.y * G.l1)) + exact(c.z * G.l2));
 }
 
-// mkmmd.colorkey.distance in numpy's order (each product and sum rounded, the roots correctly rounded).
+// colorkey.distance in numpy's order (each product and sum rounded, the roots correctly rounded).
 fn distance_np(c: vec3<f32>) -> f32 {
     if (P.space == 0u) {
         let d = exact3(c - P.color.xyz);
@@ -504,7 +504,7 @@ fn fused(w: vec4<f32>, v: vec4<f32>) -> f32 {
     return exact(fma(w.x, v.x, exact(w.y * v.y)) + fma(w.z, v.z, exact(w.w * v.w)));
 }
 
-// mkmmd.colorkey.noise_field at cell (i, j): the inner cells as IPP's separable passes work them (rows summed in pairs,
+// colorkey.noise_field at cell (i, j): the inner cells as IPP's separable passes work them (rows summed in pairs,
 // then the four rows by fused pairs), the cells by the edge as its border code (each row a fused chain, then pairs).
 fn noise_at(i: u32, j: u32) -> f32 {
     let ex = j;
@@ -531,7 +531,7 @@ fn noise_at(i: u32, j: u32) -> f32 {
     return pairs02(wy, r);
 }
 
-// ---------------------------------------------------------------- the front (mkmmd.colorkey.front_past)
+// ---------------------------------------------------------------- the front (colorkey.front_past)
 // Frame heights the point (x, y) lies past the front (with `lead` a wedge's tip alone).
 fn past_at(x: f32, y: f32, lead: bool) -> f32 {
     if (G.front == 4u) {
@@ -689,7 +689,7 @@ fn ember_val(what: u32, x0: u32, y0: u32) -> f32 {
     return v;
 }
 
-// numpy's pairwise sum of a block's row (n <= 128 px: eight running sums, then pairs, then the rest in order).
+// The sum of a block's row: eight running sums, then pairs, then the rest in order (up to 128 px as numpy adds it).
 fn row_sum(what: u32, x0: u32, y: u32) -> f32 {
     let n = G.b;
     if (n < 8u) {
@@ -960,7 +960,7 @@ fn round_rows(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 
 // rb2: bit 0 the body (the erosion's columns), bit 1 the drawn figure swept out to its shadow (drawn here or a shift
-// back from here, the shifts' sources inside the frame: mkmmd.colorkey.drawn's loop).
+// back from here, the shifts' sources inside the frame: colorkey.drawn's loop).
 @compute @workgroup_size(16, 16)
 fn round_cols(@builtin(global_invocation_id) id: vec3<u32>) {
     if (id.x >= R.w || id.y >= R.h) {
@@ -1111,12 +1111,12 @@ fn round_paper_cols(@builtin(global_invocation_id) id: vec3<u32>) {
     rb1[id.y * R.w + id.x] = hit;
 }
 
-// mkmmd.colorkey.distance(d, (0, 0, 0), "rgb") in numpy's order.
+// colorkey.distance(d, (0, 0, 0), "rgb") in numpy's order.
 fn rgb_np(d: vec3<f32>) -> f32 {
     return sqrt_rn(exact(exact(exact(exact(d.x * d.x) + exact(d.y * d.y)) + exact(d.z * d.z)) * G.third));
 }
 
-// mkmmd.colorkey.own_distance at pixel i (colour p, its cell's tolerance t): the key colour in the look's shadow
+// colorkey.own_distance at pixel i (colour p, its cell's tolerance t): the key colour in the look's shadow
 // (the pixel brightened back by its share of light), the figure's own colour (its nearest body pixel's, past the
 // key's reach there) never keying.
 fn own_distance(p: vec3<f32>, i: u32, t: f32) -> f32 {

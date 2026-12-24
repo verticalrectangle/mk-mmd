@@ -1,4 +1,4 @@
-//! One GPU job at a time (docs/design.md: The GPU lock; the Python side is mkmmd/gpulock.py). The card's memory is shared
+//! One GPU job at a time (docs/design.md: The GPU lock; the Python side is gpulock). The card's memory is shared
 //! by every job on it and what does not fit spills into system memory, which cannot be swapped, so a process that opens
 //! the GPU calls [`hold`] first: an exclusive `flock` on `$MK_GPU_LOCK`, else `$MK_CACHE/gpu.lock`, else
 //! `~/.cache/mk/gpu.lock`, waited for in turn and kept until the process exits (the kernel releases it however the
@@ -22,7 +22,7 @@ pub const ENV_PATH: &str = "MK_GPU_LOCK";
 static HELD: Mutex<Option<File>> = Mutex::new(None);
 
 /// The lock file: `$MK_GPU_LOCK`, else `<cache>/gpu.lock` with the cache `$MK_CACHE` or `~/.cache/mk` (as
-/// mkmmd.config.cache_dir).
+/// config.cache_dir).
 pub fn path() -> PathBuf {
     resolve(std::env::var_os(ENV_PATH), std::env::var_os("MK_CACHE"), std::env::var_os("HOME"))
 }
@@ -169,10 +169,17 @@ fn holder_text(path: &PathBuf) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Mutex, PoisonError};
+
     use super::*;
+
+    /// One at a time: a process started in one test holds, until it is the program it was started for, a copy of every
+    /// file open in this one, and with it the lock another test has just let go.
+    static ALONE: Mutex<()> = Mutex::new(());
 
     #[test]
     fn a_second_job_cannot_take_the_gpu_until_the_first_lets_go() {
+        let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
         let dir = std::env::temp_dir().join(format!("mkr_gpulock_test_{}", std::process::id()));
         let path = dir.join("gpu.lock");
         let first = try_acquire(&path).unwrap().expect("a free lock is taken");
@@ -184,6 +191,7 @@ mod tests {
 
     #[test]
     fn a_job_that_queued_first_goes_first() {
+        let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
         // a live job (a sleeping process) has a ticket older than ours: we wait for its turn even though nobody holds
         // the lock, and get the GPU once that job is gone (its ticket is dropped as stale)
         let dir = std::env::temp_dir().join(format!("mkr_gpulock_fifo_{}", std::process::id()));

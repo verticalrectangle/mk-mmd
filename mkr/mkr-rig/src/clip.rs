@@ -1,17 +1,17 @@
 //! The clip stage's depth search (docs/design.md: Shots: Clip ranges): on every frame a shot camera is keyed over, its
 //! `clip_start` is half the depth of the nearest geometry inside its view (never under 1 mm; 1 m where it sees none),
 //! the view widened by a tenth on each side; through a fisheye, half the distance of the nearest geometry whose
-//! bounding sphere reaches into its cone of sight. A port of `mkmmd/core/clip.py` (the search, numpy) and of what
-//! `mkmmd/blender/depth.py` and `mkmmd/blender/build/clip.py` do round it in Blender (the walk over the frames, the
+//! bounding sphere reaches into its cone of sight. A port of `clip` (the search, numpy) and of what
+//! `depth` and `clip` do round it in Blender (the walk over the frames, the
 //! keys, `Reach`), step for step: the same chunks of 256 triangles, the same order of refinement (objects by the
-//! nearest corner of their boxes, then their chunks' boxes, then the chunks' triangles 2048 at a time, until no box
+//! nearest corner of their boxes, then their chunks' boxes, then the chunks' triangles, until no box
 //! left can hold anything nearer), the same `near` from a depth.
 //!
 //! - [`View`], [`Cone`], [`near`], [`near_of`]: a perspective camera's widened pyramid of sight, a fisheye's cone.
 //! - [`search`]: `tri_depth`, `box_depth`, `corner_bounds`, `chunks`, [`Piece`], `least_depth_of`; for a fisheye
-//!   `sphere_bounds`, `tri_distance`, `least_distance_of` (`mkmmd.core.clip`'s functions of the same names, one item
+//!   `sphere_bounds`, `tri_distance`, `least_distance_of` (`clip`'s functions of the same names, one item
 //!   at a time where numpy takes arrays).
-//! - [`lens`]: what the search needs of a fisheye (`mkmmd.core.fisheye`: `params`, `Lens.reach`).
+//! - [`lens`]: what the search needs of a fisheye (`fisheye`: `params`, `Lens.reach`).
 //! - [`walk`]: the stage over the frames, in parallel, behind the [`Scene`] trait a caller implements: the depth each
 //!   live camera finds on each frame, the keys `Clip.key` writes, the `Reach` records, the bake's `camera_clip` value
 //!   of a frame.
@@ -20,7 +20,7 @@
 //! OpenBLAS compute it on an x86-64 with FMA (`tests/clip_cases.py` measured it; every search result over the cases is
 //! the Python's to the bit): a matrix product (`@`: a point's sides of the view, the vertices taken to the camera) is a
 //! chain of fused multiply-adds along each row (`f64::mul_add`: a call, not an instruction, in a build without the
-//! `fma` target feature), `einsum` sums its three products as `(p0 + p2) + p1`, a sum of three runs left to right, a
+//! `fma` target feature; the search itself runs with it where the processor has it), `einsum` sums its three products as `(p0 + p2) + p1`, a sum of three runs left to right, a
 //! mean adds left to right and divides. Numpy on a machine without FMA rounds those products apart, and parts from
 //! these by units in the last place. Two steps are not numpy's: the camera's place in a box's frame (LAPACK's inverse
 //! there, glam's here), which only decides whether a camera within 1e-9 m of a solid box's side is inside it, and a
@@ -53,8 +53,6 @@ pub const NEAR_NONE: f64 = 1.0;
 pub const MARGIN: f64 = 1.1;
 /// Triangles in a chunk of an object.
 pub const CHUNK: usize = 256;
-/// Triangles taken at a time.
-pub const BATCH: usize = 2048;
 /// m: a point this far outside a side of the view is on it.
 pub const TOL: f64 = 1e-9;
 

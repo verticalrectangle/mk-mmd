@@ -1,271 +1,298 @@
-//! The strap solver (mkmmd/solvers/strap.py: a position-based band held by a prop and carried by its wearer, its runs
-//! between the two hanging, with rounds of segment lengths, the band's length to either end of a run and her surface)
-//! on the GPU in 64-bit floats: `strap.wgsl`, one workgroup per strap, every strap of a run in the same dispatches, a
-//! dispatch covering many substeps.
-//!
-//! mkmmd/solvers/strap_gpu.py works out everything but the stepping with strap.py's own code (the band's lengths and
-//! runs, where the prop and her skin put the points on every frame, her skin under them and the way out of her, the
-//! model's constants) and writes it as a plan ([`Bundle`] with the scalar `solver = "strap"`); this module reads such
-//! plans, steps them on the card and gives back every frame's points.
+//! The band of a worn prop's strap (strap: its doc comment describes the model): set-up, every substep,
+//! the facings and the report. The same operations in the same order as the numpy form. Grade B.
 
+use std::path::Path;
 use std::time::Instant;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
+use mk_base::{np, npz};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
 
-use crate::{Bundle, Gpu, Timing};
+use crate::geom::{V3, add, dot, norm, scale, sub, unit};
+use crate::strands_setup::{rows, spec_text};
 
-/// The kernel.
-pub const SHADER: &str = include_str!("strap.wgsl");
-/// Points of a strap (strap.wgsl's MAXN).
-pub const MAXN: usize = 256;
-const HW: usize = 16;
-/// Floats a point a frame: target (3), her skin under it (3), the way out of her (3), 1 where she is under it.
-const PF: usize = 10;
-/// The constants the plan gives (the array `c`, exact where a scalar of the JSON header need not be), in the kernel's
-/// order (strap.wgsl: C_*).
-pub const CONSTANTS: [&str; 4] = ["decay", "gdt2", "bend", "standoff"];
+pub const VERSION: i64 = 3;
+/// Constraint rounds a substep.
+const ITERS: usize = 12;
+/// 1/s: a free point's motion relative to its run's ends dies at this rate.
+const DRAG: f64 = 9.0;
+/// The share of a free point's offset from its neighbours' middle a substep removes.
+const BEND: f64 = 0.08;
+/// Metres: a run bowed this far from the straight way faces half way into its bow.
+const BOW: f64 = 0.03;
+const GRAVITY: f64 = -9.81;
 
-/// A strap as strap_gpu.py plans it.
-#[derive(Clone, Debug, Default)]
-pub struct StrapPlan {
-    /// points, frames
-    pub n: usize,
-    pub f: usize,
-    /// substeps of the settle (on the first frame), substeps a frame, constraint rounds a substep
-    pub settle: usize,
-    pub substeps: usize,
-    pub iters: u32,
-    /// CONSTANTS' values
-    pub consts: Vec<f64>,
-    /// per substep of a frame: how far from the frame before to this one its targets are (s + 1) / substeps
-    pub w: Vec<f64>,
-    /// per segment: its length (n - 1); per point: how far along its run (u), the band's length to either end (sa, sb)
-    pub len: Vec<f64>,
-    pub u: Vec<f64>,
-    pub sa: Vec<f64>,
-    pub sb: Vec<f64>,
-    /// per point: the ends of its run (itself if not free), whether it is free
-    pub a: Vec<i32>,
-    pub b: Vec<i32>,
-    pub free: Vec<i32>,
-    /// the segments (by their first point) whose length is kept, even then odd ones
-    pub pairs: [Vec<i32>; 2],
-    /// per frame and point: target, her skin under it, the way out of her, 1 where she is under it (f, n, 10)
-    pub frames: Vec<f64>,
+fn d_fps() -> f64 {
+    30.0
+}
+fn d_substeps() -> usize {
+    8
+}
+fn d_slack() -> f64 {
+    0.006
+}
+fn d_standoff() -> f64 {
+    0.007
+}
+fn d_settle() -> f64 {
+    1.0
 }
 
-impl StrapPlan {
-    pub fn from_bundle(b: &Bundle) -> Result<StrapPlan> {
-        let n = b.uint("n")?;
-        let f = b.uint("f")?;
-        let substeps = b.uint("substeps")?;
-        let count = |name: &str| b.shape(name).map(|s| s.iter().product::<usize>()).unwrap_or(0);
-        Ok(StrapPlan {
-            n,
-            f,
-            settle: b.uint("settle")?,
-            substeps,
-            iters: b.uint("iters")? as u32,
-            consts: b.f64s("c", CONSTANTS.len())?,
-            w: b.f64s("w", substeps)?,
-            len: b.f64s("L", n.saturating_sub(1))?,
-            u: b.f64s("u", n)?,
-            sa: b.f64s("sa", n)?,
-            sb: b.f64s("sb", n)?,
-            a: b.i32s("a", n)?,
-            b: b.i32s("b", n)?,
-            free: b.i32s("free", n)?,
-            pairs: [b.i32s("pairs0", count("pairs0"))?, b.i32s("pairs1", count("pairs1"))?],
-            frames: b.f64s("frames", f * n * PF)?,
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct Spec {
+    #[serde(default = "d_fps")]
+    pub fps: f64,
+    #[serde(default = "d_substeps")]
+    pub substeps: usize,
+    /// How much longer than the straight way a free run is.
+    #[serde(default = "d_slack")]
+    pub slack: f64,
+    /// Metres a run stays off her surface.
+    #[serde(default = "d_standoff")]
+    pub standoff: f64,
+    #[serde(default = "d_settle")]
+    pub settle_s: f64,
+}
+
+pub struct Input {
+    pub spec: Spec,
+    /// The line at rest, and each point's kind: 0 held by the prop, 1 carried by the wearer, 2 free.
+    pub rest: Vec<V3>,
+    pub kind: Vec<u8>,
+    /// Over frames and points: where the prop and her skin take it, its facing likewise, and her skin under it (nan:
+    /// nothing there).
+    pub held: Vec<V3>,
+    pub carried: Vec<V3>,
+    pub held_n: Vec<V3>,
+    pub carried_n: Vec<V3>,
+    pub under: Vec<V3>,
+}
+
+impl Input {
+    pub fn read(path: &Path) -> Result<Input> {
+        let z = npz::read_npz(path)?;
+        let kind = z.get("kind").ok_or_else(|| anyhow::anyhow!("no array \"kind\""))?.f64()?;
+        Ok(Input {
+            spec: serde_json::from_str(spec_text(&z)?)?,
+            rest: rows(&z, "rest")?,
+            kind: kind.iter().map(|&k| k as u8).collect(),
+            held: rows(&z, "held")?,
+            carried: rows(&z, "carried")?,
+            held_n: rows(&z, "held_n")?,
+            carried_n: rows(&z, "carried_n")?,
+            under: rows(&z, "under")?,
         })
     }
-
-    pub fn rows(&self) -> usize {
-        self.settle + self.f * self.substeps
-    }
-
-    fn check(&self) -> Result<()> {
-        ensure!(self.n >= 3 && self.n <= MAXN, "{} points: the GPU solver takes 3 to {MAXN}", self.n);
-        ensure!(self.f >= 1 && self.substeps >= 1, "no frames or no substeps");
-        let n = self.n as i32;
-        let free = |i: i32| self.free[i as usize] != 0;
-        ensure!(!free(0) && !free(n - 1), "a strap's ends are held");
-        for i in 0..n {
-            let (a, b) = (self.a[i as usize], self.b[i as usize]);
-            ensure!((0..n).contains(&a) && (0..n).contains(&b), "point {i}: its run's ends are past the strap");
-            ensure!(!free(i) || (!free(a) && !free(b)), "point {i}: its run's ends are free");
-        }
-        for p in &self.pairs {
-            ensure!(p.len() <= MAXN && p.iter().all(|&i| i >= 0 && i + 1 < n), "a segment past the strap");
-        }
-        Ok(())
-    }
 }
 
-/// Every strap's records: frames x points x position.
-pub struct StrapSolved {
-    pub x: Vec<f64>,
+/// The line and its facing on every frame (frames x points), and the report.
+pub struct Output {
+    pub points: usize,
+    pub x: Vec<V3>,
+    pub n: Vec<V3>,
+    pub report: Map<String, Value>,
 }
 
-/// Step every strap on the card, all in the same dispatches (a workgroup each), and read the records back once.
-/// Dispatches cover as many rows as keep one submission near `MKR_SOLVE_MS` (default 150) milliseconds.
-pub fn run(gpu: &Gpu, plans: &[StrapPlan], log: &mut dyn FnMut(&str)) -> Result<(Vec<StrapSolved>, Timing)> {
-    let t0 = Instant::now();
-    ensure!(gpu.f64, "{} has no 64-bit floats in shaders: the straps' kernel needs them", gpu.adapter);
-    let (mut hdr, mut cf, mut ix, mut frm, mut st) = (vec![], vec![], vec![], vec![], vec![]);
-    let mut outv = 0usize;
-    let mut out_at = vec![];
-    for (i, pl) in plans.iter().enumerate() {
-        pl.check().with_context(|| format!("strap {i}"))?;
-        let n = pl.n;
-        let nfree = pl.free.iter().filter(|&&v| v != 0).count();
-        let mut h = [0u32; HW];
-        h[0] = n as u32;
-        h[1] = pl.rows() as u32;
-        h[2] = pl.settle as u32;
-        h[3] = pl.substeps as u32;
-        h[4] = pl.iters;
-        h[5] = nfree as u32;
-        h[6] = pl.pairs[0].len() as u32;
-        h[7] = pl.pairs[1].len() as u32;
-        h[8] = cf.len() as u32;
-        cf.extend_from_slice(&pl.consts);
-        cf.extend_from_slice(&pl.w);
-        cf.extend_from_slice(&pl.len);
-        cf.push(0.0);
-        for v in [&pl.u, &pl.sa, &pl.sb] {
-            cf.extend_from_slice(v);
-        }
-        h[9] = ix.len() as u32;
-        for v in [&pl.a, &pl.b, &pl.free] {
-            ix.extend(v.iter().map(|&k| k as u32));
-        }
-        ix.extend((0..n as u32).filter(|&i| pl.free[i as usize] != 0));
-        for p in &pl.pairs {
-            ix.extend(p.iter().map(|&k| k as u32));
-        }
-        h[10] = frm.len() as u32;
-        frm.extend_from_slice(&pl.frames);
-        h[11] = st.len() as u32;
-        for _ in 0..2 {                                  // the points, and the free ones' previous positions: the targets
-            for i in 0..n {
-                st.extend_from_slice(&pl.frames[PF * i..PF * i + 3]);
+struct Band {
+    n: usize,
+    free: Vec<bool>,
+    /// The first and the last point of each free run.
+    runs: Vec<(usize, usize)>,
+    len: Vec<f64>,
+    loose: Vec<bool>,
+    /// Of a free point: how far along its run it is, the points that hold the run, the band's length to each.
+    u: Vec<f64>,
+    a: Vec<usize>,
+    b: Vec<usize>,
+    sa: Vec<f64>,
+    sb: Vec<f64>,
+    /// The share of a point's place that is her skin's.
+    hers: Vec<f64>,
+}
+
+impl Band {
+    fn new(rest: &[V3], kind: &[u8], slack: f64) -> Result<Band> {
+        let n = kind.len();
+        ensure!(n >= 2 && rest.len() == n, "a strap's line and kinds do not match");
+        let free: Vec<bool> = kind.iter().map(|&k| k == 2).collect();
+        ensure!(!free[0] && !free[n - 1], "a strap's ends are held: its first and last points cannot be free");
+        let seg: Vec<f64> = rest.windows(2).map(|w| norm(sub(w[1], w[0]))).collect();
+        let loose: Vec<bool> = free.windows(2).map(|f| f[0] || f[1]).collect();
+        let len: Vec<f64> = seg.iter().zip(&loose).map(|(s, &l)| s * if l { 1.0 + slack } else { 1.0 }).collect();
+        let mut runs = Vec::new();
+        for i in 1..n {
+            if free[i] && !free[i - 1] {
+                runs.push((i, i));
+            } else if free[i] {
+                runs.last_mut().unwrap().1 = i;
             }
         }
-        h[12] = outv as u32;
-        out_at.push(outv);
-        outv += 3 * pl.f * n;
-        hdr.extend_from_slice(&h);
-    }
-    for (what, len) in [("frames", frm.len()), ("records", outv)] {
-        ensure!(len < u32::MAX as usize, "{what}: {len} values, past the kernel's 32-bit indices");
-    }
-    let dev = &gpu.device;
-    use wgpu::util::DeviceExt;
-    let init = |label: &str, bytes: &[u8], usage: wgpu::BufferUsages| {
-        let mut contents = bytes.to_vec();
-        contents.resize(bytes.len().max(16), 0);
-        dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents: &contents, usage })
-    };
-    let ro = wgpu::BufferUsages::STORAGE;
-    let b_hdr = init("hdr", bytemuck::cast_slice(&hdr), ro);
-    let b_cf = init("cf", bytemuck::cast_slice(&cf), ro);
-    let b_ix = init("ix", bytemuck::cast_slice(&ix), ro);
-    let b_frm = init("frm", bytemuck::cast_slice(&frm), ro);
-    let b_st = init("st", bytemuck::cast_slice(&st), ro);
-    let b_out = dev.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("out"),
-        size: (8 * outv).max(16) as u64,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-        mapped_at_creation: false,
-    });
-    let b_span = dev.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("span"),
-        size: 16,
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    let module =
-        dev.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("strap"), source: wgpu::ShaderSource::Wgsl(SHADER.into()) });
-    let pipeline = dev.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: Some("strap"),
-        layout: None,
-        module: &module,
-        entry_point: Some("main"),
-        compilation_options: Default::default(),
-        cache: None,
-    });
-    let bufs = [&b_hdr, &b_cf, &b_ix, &b_frm, &b_st, &b_out, &b_span];
-    let entries: Vec<wgpu::BindGroupEntry> = bufs
-        .iter()
-        .enumerate()
-        .map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() })
-        .collect();
-    let bind = dev.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("strap"),
-        layout: &pipeline.get_bind_group_layout(0),
-        entries: &entries,
-    });
-    dev.poll(wgpu::PollType::wait_indefinitely()).context("GPU wait")?;
-    let t1 = Instant::now();
-    let total = plans.iter().map(|p| p.rows()).max().unwrap_or(0);
-    let target_ms: f64 = std::env::var("MKR_SOLVE_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(150.0);
-    let mut chunk = 64usize;
-    let mut at = 0usize;
-    let mut submissions = 0usize;
-    let mut last_log = Instant::now();
-    while at < total {
-        let end = (at + chunk).min(total);
-        gpu.queue.write_buffer(&b_span, 0, bytemuck::cast_slice(&[at as u32, end as u32, 0, 0]));
-        let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("strap") });
-        {
-            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("strap"), timestamp_writes: None });
-            pass.set_pipeline(&pipeline);
-            pass.set_bind_group(0, &bind, &[]);
-            pass.dispatch_workgroups(plans.len() as u32, 1, 1);
+        let mut b = Band {
+            n,
+            u: vec![0.0; n],
+            a: (0..n).collect(),
+            b: (0..n).collect(),
+            sa: vec![0.0; n],
+            sb: vec![0.0; n],
+            hers: kind.iter().map(|&k| if k == 1 { 1.0 } else { 0.0 }).collect(),
+            free,
+            runs,
+            len,
+            loose,
+        };
+        for &(i, j) in &b.runs {
+            let whole: f64 = seg[i - 1..=j].iter().sum();
+            let long: f64 = b.len[i - 1..=j].iter().sum();
+            let (mut d, mut s) = (0.0, 0.0);
+            for p in i..=j {
+                d += seg[p - 1];
+                s += b.len[p - 1];
+                b.u[p] = d / whole;
+                (b.a[p], b.b[p]) = (i - 1, j + 1);
+                (b.sa[p], b.sb[p]) = (s, long - s);
+                b.hers[p] = if kind[i - 1] == 1 { 1.0 - b.u[p] } else { 0.0 } + if kind[j + 1] == 1 { b.u[p] } else { 0.0 };
+            }
         }
-        let ts = Instant::now();
-        gpu.queue.submit([enc.finish()]);
-        dev.poll(wgpu::PollType::wait_indefinitely()).context("GPU wait")?;
-        let ms = ts.elapsed().as_secs_f64() * 1000.0;
-        submissions += 1;
-        let done = end - at;
-        at = end;
-        let per_row = ms / done as f64;
-        chunk = ((target_ms / per_row.max(1e-6)) as usize).clamp(1, 4 * done.max(1)).min(65536);
-        if last_log.elapsed().as_secs_f64() > 2.0 {
-            log(&format!("mkr-solve: straps: row {at} of {total} ({per_row:.3} ms a row)"));
-            last_log = Instant::now();
+        Ok(b)
+    }
+
+    /// The facing along the line `x` of one frame: the prop's and her skin's at the points they hold, along a free run
+    /// from one end's to the other's, leaning into the run's bow (a hanging band bends about its flat side).
+    fn faces(&self, kind: &[u8], x: &[V3], held: &[V3], carried: &[V3], out: &mut Vec<V3>) {
+        let first = out.len();
+        out.extend((0..self.n).map(|i| if kind[i] == 0 { held[i] } else { carried[i] }));
+        let n = &mut out[first..];
+        for &(i, j) in &self.runs {
+            let (a, b) = (i - 1, j + 1);
+            let (na, nb) = (n[a], n[b]);
+            let chord = unit(sub(x[b], x[a]));
+            for p in i..=j {
+                let face = add(scale(na, 1.0 - self.u[p]), scale(nb, self.u[p]));
+                let off = sub(x[p], x[a]);
+                let bow = sub(off, scale(chord, dot(off, chord)));
+                let lean = if dot(face, bow) < 0.0 { -1.0 } else { 1.0 };
+                n[p] = add(unit(face), scale(bow, lean / BOW));
+            }
+        }
+        for i in 0..self.n {
+            let (l, r) = (i.saturating_sub(1), (i + 1).min(self.n - 1));
+            let t = unit(scale(sub(x[r], x[l]), if r - l == 2 { 0.5 } else { 1.0 }));
+            n[i] = unit(sub(n[i], scale(t, dot(n[i], t))));
         }
     }
-    let t2 = Instant::now();
-    let out: Vec<f64> = bytemuck::pod_collect_to_vec(&crate::read_back(gpu, &b_out, 8 * outv)?);
-    let solved = plans
-        .iter()
-        .zip(&out_at)
-        .map(|(pl, &o)| StrapSolved { x: out[o..o + 3 * pl.f * pl.n].to_vec() })
-        .collect();
-    let t3 = Instant::now();
-    Ok((
-        solved,
-        Timing {
-            upload: (t1 - t0).as_secs_f64(),
-            gpu: (t2 - t1).as_secs_f64(),
-            readback: (t3 - t2).as_secs_f64(),
-            submissions,
-        },
-    ))
 }
 
-/// The result file of a strap: x (frames, points, 3) f64.
-pub fn write_result(
-    path: &std::path::Path,
-    pl: &StrapPlan,
-    s: &StrapSolved,
-    scalars: serde_json::Map<String, serde_json::Value>,
-) -> Result<()> {
-    let mut b = Bundle::new();
-    b.scalars = scalars;
-    b.put("x", "<f8", &[pl.f, pl.n, 3], &s.x);
-    b.write(path)
+/// The band through every frame. The first frame is held for `settle_s`.
+pub fn simulate(input: &Input) -> Result<Output> {
+    let t0 = Instant::now();
+    let spec = &input.spec;
+    let band = Band::new(&input.rest, &input.kind, spec.slack)?;
+    let n = band.n;
+    let frames = input.held.len() / n;
+    ensure!(
+        frames > 0 && [&input.held, &input.carried, &input.held_n, &input.carried_n, &input.under].iter().all(|v| v.len() == frames * n),
+        "a strap's arrays are not (frames, {n} points, 3)"
+    );
+    ensure!(spec.substeps > 0, "a strap needs substeps");
+    let dt = 1.0 / (spec.fps * spec.substeps as f64);
+    let settle = np::rint(spec.settle_s * spec.fps * spec.substeps as f64) as usize;
+    let keep = (1.0 - DRAG * dt).max(0.0);
+    let fall = GRAVITY * dt * dt;
+    let target = |f: usize, i: usize| {
+        let k = f * n + i;
+        add(scale(input.held[k], 1.0 - band.hers[i]), scale(input.carried[k], band.hers[i]))
+    };
+    // her skin carries both the point and what lies under it: from one to the other is the way out of her
+    let up = |f: usize, i: usize| unit(sub(input.carried[f * n + i], input.under[f * n + i]));
+    let free: Vec<usize> = (0..n).filter(|&i| band.free[i]).collect();
+    let pairs: Vec<usize> = (0..2).flat_map(|p| (p..n - 1).step_by(2)).filter(|&i| band.loose[i]).collect();
+    let mut x: Vec<V3> = (0..n).map(|i| target(0, i)).collect();
+    let mut before = x.clone();
+    let mut at = x.clone(); // the targets on the last substep
+    let mut to = x.clone();
+    let mut new = x.clone();
+    let mut skin: Vec<Option<(V3, V3)>> = vec![None; n];
+    let mut bent = vec![[0.0; 3]; n];
+    let mut step = |f0: usize, f1: usize, w: f64, x: &mut Vec<V3>| {
+        let go = |a: V3, b: V3| -> V3 { std::array::from_fn(|k| a[k] + (b[k] - a[k]) * w) };
+        for i in 0..n {
+            to[i] = go(target(f0, i), target(f1, i));
+            new[i] = to[i];
+        }
+        for &i in &free {
+            let u = go(input.under[f0 * n + i], input.under[f1 * n + i]);
+            skin[i] = u.iter().all(|v| v.is_finite()).then(|| (u, unit(go(up(f0, i), up(f1, i)))));
+            let (a, b) = (band.a[i], band.b[i]);
+            let u = band.u[i];
+            let ends = add(scale(sub(to[a], at[a]), 1.0 - u), scale(sub(to[b], at[b]), u));
+            let own = sub(sub(x[i], before[i]), ends);
+            new[i] = add(x[i], add(ends, scale(own, keep)));
+            new[i][2] += fall;
+        }
+        for &i in &free {
+            bent[i] = scale(sub(scale(add(new[i - 1], new[i + 1]), 0.5), new[i]), BEND);
+        }
+        for &i in &free {
+            new[i] = add(new[i], bent[i]);
+        }
+        for _ in 0..ITERS {
+            for &i in &pairs {
+                let d = sub(new[i + 1], new[i]);
+                let dist = norm(d).max(1e-9);
+                let (wa, wb) = (band.free[i] as u8 as f64, band.free[i + 1] as u8 as f64);
+                let c = scale(d, (dist - band.len[i]) / dist / (wa + wb));
+                new[i] = add(new[i], scale(c, wa));
+                new[i + 1] = sub(new[i + 1], scale(c, wb));
+            }
+            for (ends, far) in [(&band.a, &band.sa), (&band.b, &band.sb)] {
+                for &i in &free {
+                    let d = sub(new[i], new[ends[i]]);
+                    let dist = norm(d).max(1e-9);
+                    new[i] = sub(new[i], scale(d, (dist - far[i]).max(0.0) / dist));
+                }
+            }
+            for &i in &free {
+                if let Some((under, up)) = skin[i] {
+                    let short = spec.standoff - dot(sub(new[i], under), up);
+                    new[i] = add(new[i], scale(up, short.max(0.0)));
+                }
+            }
+        }
+        std::mem::swap(&mut before, x);
+        std::mem::swap(x, &mut new);
+        std::mem::swap(&mut at, &mut to);
+    };
+    for _ in 0..settle {
+        step(0, 0, 1.0, &mut x);
+    }
+    let (mut line, mut faces) = (Vec::with_capacity(frames * n), Vec::with_capacity(frames * n));
+    let (mut bow, mut stretch) = (0.0f64, f64::NEG_INFINITY);
+    for f in 0..frames {
+        for i in 1..=spec.substeps {
+            step(f.saturating_sub(1), f, i as f64 / spec.substeps as f64, &mut x);
+        }
+        line.extend_from_slice(&x);
+        let row = f * n..(f + 1) * n;
+        band.faces(&input.kind, &x, &input.held_n[row.clone()], &input.carried_n[row], &mut faces);
+        for &(i, j) in &band.runs {
+            let chord = unit(sub(x[j + 1], x[i - 1]));
+            for p in &x[i..=j] {
+                let off = sub(*p, x[i - 1]);
+                bow = bow.max(norm(sub(off, scale(chord, dot(off, chord)))));
+            }
+        }
+        for (i, w) in x.windows(2).enumerate().filter(|(i, _)| band.loose[*i]) {
+            stretch = stretch.max(norm(sub(w[1], w[0])) / band.len[i] - 1.0);
+        }
+    }
+    let r = np::py_round;
+    let Value::Object(report) = json!({
+        "version": VERSION, "engine": "cpu", "points": n, "free": free.len(), "runs": band.runs.len(),
+        "bow_mm_max": r(bow * 1000.0, 1), "stretch_pct_max": r(stretch.max(0.0) * 100.0, 2),
+        "seconds": r(t0.elapsed().as_secs_f64(), 2),
+    }) else {
+        unreachable!()
+    };
+    Ok(Output { points: n, x: line, n: faces, report })
 }

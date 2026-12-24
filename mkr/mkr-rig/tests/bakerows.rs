@@ -1,21 +1,18 @@
 #![cfg(feature = "bakerows")]
 //! The bake's per-frame rows: a tiny bake made here (a plan read off its bake.json against the small scene file of
-//! `tests/data/scene/small`, frames made up) checked against the formulas computed here; and the bench
-//! (`#[ignore]`): its rows from Blender's truth dump into `~/mk-scratch/native/rows/bench.bake`, which
-//! `python -m mkmmd.bakediff` then compares with Blender's bake.
+//! `tests/data/scene/small`, frames made up) checked against the formulas computed here; the clip search on the same.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::sync::Arc;
 
 use anyhow::Result;
 use mkr_rig::anim::Animation;
-use mkr_rig::bakerows::{self, Frames, Inputs, Plan, Src, TruthFrames};
+use mkr_rig::bakerows::{self, Frames, Inputs, Maker, Plan, Shape, Shaped, Src};
 use mkr_rig::curvemesh::Tube;
 use mkr_rig::frame::{Frame, Layout};
 use mkr_rig::math::{mat4_rows, DMat3, DMat4, DQuat, DVec3, DVec4};
 use mkr_rig::scene::Scene;
-use mkr_rig::truth::Truth;
 use serde_json::{json, Value};
 
 const N: usize = 6;
@@ -28,6 +25,7 @@ struct Fake {
     bones: usize,
     blocks: usize,
     points: Vec<usize>,
+    slots: usize,
 }
 
 impl Fake {
@@ -48,6 +46,7 @@ impl Fake {
             bones: scene.armatures[0].bones.len(),
             blocks: scene.shape_keys[0].blocks.len(),
             points,
+            slots: Animation::new(scene).unwrap().len(),
         }
     }
 }
@@ -76,7 +75,7 @@ impl Frames for Fake {
             cameras: vec![[0.0; 6]],
             curves: self.points.iter().map(|&p| vec![[0.0; 4]; p]).collect(),
             influences: vec![],
-            slots: vec![],
+            slots: vec![0.0; self.slots],
         }
     }
     fn frame(&self, _: &mut (), frame: f64, out: &mut Frame) -> Result<()> {
@@ -101,6 +100,9 @@ impl Frames for Fake {
                 *q = [p as f64 + c as f64, 0.1 * k.min(3.0) * p as f64, 1.0, 1.0];
             }
         }
+        for (i, x) in out.slots.iter_mut().enumerate() {
+            *x = i as f64 + 0.25 * k;
+        }
         Ok(())
     }
 }
@@ -119,9 +121,9 @@ fn xyz(v: DVec3) -> Vec<f64> {
     vec![v.x, v.z, -v.y]
 }
 
-fn template(dir: &Path) {
+fn template() -> Value {
     let frames_of = |v: &[i64]| json!(v);
-    let doc = json!({
+    json!({
         "version": 5, "fps": 60.0, "frame0": 10, "frames": N, "duration": 0.1, "freezes": [],
         "armatures": [{"name": "Rig", "bones": ["root", "upper", "lower", "tip", "side"], "offset": 0}],
         "nodes": [
@@ -164,13 +166,15 @@ fn template(dir: &Path) {
             "objects": {"Pole": {"offset": 902, "frames": 6}, "Holder": {"offset": 974, "frames": 1}}
         },
         "per_frame": []
-    });
-    std::fs::remove_dir_all(dir).ok();
-    std::fs::create_dir_all(dir).unwrap();
-    std::fs::write(dir.join("bake.json"), serde_json::to_string(&doc).unwrap()).unwrap();
-    let bin: Vec<u8> = (0..986).flat_map(|i| (i as f32).to_le_bytes()).collect();
-    std::fs::write(dir.join("bake.bin"), bin).unwrap();
-    std::fs::write(dir.join("lit.bin"), b"static").unwrap();
+    })
+}
+
+/// The small scene's keyed level on frame `k`.
+fn slot_of(plan: &Plan, fake: &Fake, k: usize) -> f64 {
+    match plan.tints[0].value {
+        Src::Slot(i) => fake_frame(fake, k).slots[i],
+        ref v => panic!("a keyed value is {v:?}"),
+    }
 }
 
 struct Out {
@@ -194,23 +198,59 @@ fn close(got: &[f32], want: &[f64], what: &str) {
     }
 }
 
+/// A triangle as high as its number, gone on even frames.
+#[derive(Debug)]
+struct Sail;
+
+impl Shaped for Sail {
+    fn key(&self, v: &[f64]) -> Vec<u64> {
+        vec![v[0].to_bits()]
+    }
+    fn surface(&self, v: &[f64]) -> Shape {
+        if (v[0] * 4.0) as i64 % 2 == 0 {
+            return Shape::default();
+        }
+        let h = v[0] as f32;
+        Shape {
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, h]],
+            normals: vec![[0.0, -1.0, 0.0]; 3],
+            triangles: vec![[0, 1, 2]],
+            slots: vec![[1, 0, 1]],
+            columns: vec![vec![0.0, 0.0, h]],
+        }
+    }
+}
+
 #[test]
 fn small_bake() {
     let scene = Scene::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/scene/small")).unwrap();
-    let tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("bakerows");
-    let (src, dst) = (tmp.join("src.bake"), tmp.join("out.bake"));
-    template(&src);
-    let plan = Plan::from_bake(&src, &scene, &Inputs::default()).unwrap();
-    assert!(matches!(plan.tints[0].value, Src::Unfed(_)), "a keyed custom property without the store is unfed");
+    let anim = Animation::new(&scene).unwrap();
+    let level = mkr_rig::scene::Owner { collection: "objects".into(), name: "Switch".into(), embedded: None };
+    let arc = Maker { by: Arc::new(Sail), values: vec![(level, "[\"level\"]".into(), 0.0)], follows: None, attrs: vec![("attr:h".into(), 1)] };
+    let inputs = Inputs { anim: Some(&anim), shaped: HashMap::from([("Arc".to_string(), arc)]), ..Inputs::default() };
+    let mut doc = template();
+    let plan = Plan::from_doc(&doc, &scene, &inputs).unwrap();
     assert_eq!(plan.lit_meshes[0].attrs[0].value[3], Src::Const(1.0));
     let fake = Fake::new(&scene);
-    let report = bakerows::write(&plan, &scene, &fake, &src, &dst).unwrap();
-    let out = Out {
-        doc: serde_json::from_str(&std::fs::read_to_string(dst.join("bake.json")).unwrap()).unwrap(),
-        bin: std::fs::read(dst.join("bake.bin")).unwrap().chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect(),
+    let made = bakerows::rows(&plan, &scene, &fake, &mut doc, None, None).unwrap();
+    let part = |name: &str| &made.lit.iter().find(|l| l.0 == name).unwrap().1;
+    let sail = part("Arc");
+    assert_eq!((&sail.frames[..], &sail.slots[..]), (&[-1, 0, -1, 1, -1, 2][..], &[1][..]));
+    assert_eq!(sail.geoms[1]["slots"], json!([[0, 0, 1]]), "runs number the slots shown");
+    let at = sail.geoms[1]["attributes"]["attr:h"]["offset"].as_u64().unwrap() as usize + 8;
+    let height = f32::from_le_bytes(sail.bytes[at..at + 4].try_into().unwrap()) as f64;
+    assert_eq!(height, slot_of(&plan, &fake, 3), "its number on frame 3");
+    assert_eq!(sail.geoms[0]["triangles"]["offset"], sail.geoms[2]["triangles"]["offset"], "equal triangles shared");
+    let lit = part("Wire");
+    for r in doc["lit"]["meshes"].as_array_mut().unwrap().iter_mut().filter(|r| r["name"] == "Wire") {
+        r["by_frame"] = json!({"geoms": lit.geoms, "frames": lit.frames});
+    }
+    let lit = &lit.bytes;
+    let out = Out { doc, bin: made.bin };
+    let slot = |v: &Src, k: usize| match v {
+        Src::Slot(i) => fake_frame(&fake, k).slots[*i],
+        v => panic!("a keyed value is {v:?}"),
     };
-    let lit = std::fs::read(dst.join("lit.bin")).unwrap();
-    assert_eq!(&lit[..6], b"static", "lit.bin's static part kept");
     let d = &out.doc;
     let idx = |name: &str| scene.objects.iter().position(|o| o.name == name).unwrap();
     let w = |name: &str, k: usize| fake_frame(&fake, k).matrix_world[idx(name)];
@@ -317,8 +357,8 @@ fn small_bake() {
     assert_eq!(got, t.concat(), "lit Wire triangles");
     assert_eq!(lw["by_frame"]["geoms"][0]["triangles"]["offset"], lg["triangles"]["offset"], "equal triangles shared");
 
-    // a tint fed by nothing: copied
-    close(out.rows(&d["looks"]["tints"][0]["offset"], N, 1), &(574..580).map(f64::from).collect::<Vec<_>>(), "tints");
+    let want: Vec<f64> = (0..N).map(|k| slot(&plan.tints[0].value, k)).collect();
+    close(out.rows(&d["looks"]["tints"][0]["offset"], N, 1), &want, "tints");
     mark(&d["looks"]["tints"][0]["offset"], 1, "");
 
     // shows
@@ -343,7 +383,9 @@ fn small_bake() {
     let ls = &d["lit"]["meshes"][1];
     let gain = &ls["object_attrs"]["OBJECT:gain"];
     assert_eq!(gain["frames"], N);
-    close(out.rows(&gain["offset"], N, 4), &(668..692).map(f64::from).collect::<Vec<_>>(), "copied gain");
+    let of = &plan.lit_meshes[1].attrs[0].value;
+    let want: Vec<f64> = (0..N).flat_map(|k| [slot(&of[0], k), slot(&of[1], k), slot(&of[2], k), 1.0]).collect();
+    close(out.rows(&gain["offset"], N, 4), &want, "object_attrs gain");
     mark(&gain["offset"], 4, "mesh:Switch");
     // Switch's keyed hide_render: hidden on k 5 (no mk_aspect)
     close(out.rows(&ls["shown"], N, 1), &[1.0, 1.0, 1.0, 1.0, 1.0, 0.0], "lit Switch shown");
@@ -411,9 +453,7 @@ fn small_bake() {
     got.sort();
     marks.sort();
     assert_eq!(got, marks);
-    assert_eq!(report.marks, marks.len());
-    assert_eq!(report.copied.len(), 3, "the tint, the gain and the Bezier arc: {:?}", report.copied);
-    // the layout keeps the source's order: Holder's held node before the camera rows, the lit objects last
+    // the layout keeps the document's order: Holder's held node before the camera rows, the lit objects last
     assert!(d["nodes"][1]["offset"].as_u64() < cam["offset"].as_u64());
     assert!(lo["Holder"]["offset"].as_u64().unwrap() + 12 == out.bin.len() as u64);
 }
@@ -432,84 +472,6 @@ fn held_once() {
     assert!(!bakerows::held(&[f64::NAN, f64::NAN], 1, 1e-5, 1e-7));
     assert_eq!(bakerows::ranges([false, true, true, false, true]), [[1, 3], [4, 5]]);
     assert_eq!(bakerows::ranges([true; 3]), [[0, 3]]);
-}
-
-fn home(p: &str) -> PathBuf {
-    PathBuf::from(std::env::var("HOME").unwrap()).join(p)
-}
-
-/// The bench build's one file with this extension (its bake folder, its wear table).
-fn bench_build(ext: &str) -> PathBuf {
-    let build = home("mk-scratch/perf/bench13/proj/build");
-    std::fs::read_dir(&build)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .find(|p| p.extension().is_some_and(|x| x == ext))
-        .unwrap_or_else(|| panic!("{}: no .{ext}", build.display()))
-}
-
-/// The bench's wear table where its scene's Mesh Cache modifiers name it, and where the copy of its build keeps it.
-fn bench_wear(scene: &Scene) -> (String, String) {
-    let file = scene
-        .objects
-        .iter()
-        .flat_map(|o| o.modifiers.iter())
-        .find(|m| m.kind == "MESH_CACHE")
-        .map(|m| mkr_rig::meshcache::Settings::from_modifier(m).unwrap().file)
-        .expect("the bench's scene has a Mesh Cache modifier");
-    let from = Path::new(&file).parent().unwrap().to_string_lossy().into_owned();
-    (from, bench_build("wear").to_string_lossy().into_owned())
-}
-
-/// The bench: rerun with `cargo test --release -p mkr-rig --no-default-features --features bakerows --offline --test
-/// bakerows -- --ignored --nocapture`, then at the repository's root `uv run python -m mkmmd.bakediff
-/// ~/mk-scratch/perf/bench13/proj/build/<its>.bake ~/mk-scratch/native/rows/bench.bake`. Its points' semantic
-/// bone names come from `~/mk-scratch/native/rows/bone_names.json` (`rows/bone_names.py`: mkmmd.core.bonemap).
-#[test]
-#[ignore = "needs the bench's bake, scene file and truth dump"]
-fn bench() {
-    let src = bench_build("bake");
-    let out = home("mk-scratch/native/rows/bench.bake");
-    let t = Instant::now();
-    let scene = Scene::read(home("mk-scratch/native/scenes/bench13")).unwrap();
-    let t_scene = t.elapsed().as_secs_f64();
-    let t = Instant::now();
-    let truth = Truth::read(home("mk-scratch/native/truth/bench13")).unwrap();
-    let t_truth = t.elapsed().as_secs_f64();
-    let t = Instant::now();
-    let anim = Animation::new(&scene).unwrap();
-    let t_anim = t.elapsed().as_secs_f64();
-    let names: HashMap<String, HashMap<String, String>> =
-        serde_json::from_reader(std::fs::File::open(home("mk-scratch/native/rows/bone_names.json")).unwrap()).unwrap();
-    let t = Instant::now();
-    let inputs = Inputs {
-        anim: Some(&anim),
-        bone_names: names,
-        meshes: Some(home("mk-scratch/native/cache/straps")),
-        remap: vec![bench_wear(&scene)],
-        ..Inputs::default()
-    };
-    let plan = Plan::from_bake(&src, &scene, &inputs).unwrap();
-    let t_plan = t.elapsed().as_secs_f64();
-    let frames = TruthFrames::new(&truth, &scene, Some(&anim)).unwrap();
-    let r = bakerows::write(&plan, &scene, &frames, &src, &out).unwrap();
-    println!(
-        "read: scene {t_scene:.2} s, truth {t_truth:.2} s, anim {t_anim:.2} s, plan (bake.json) {t_plan:.2} s; \
-         compute {:.2} s (summed over the threads: frames {:.2} s, rows {:.2} s, joints' writes {:.2} s), \
-         write {:.2} s, static copy {:.2} s; bake.bin {} bytes, {} marks",
-        r.compute_s, r.frames_cpu_s, r.rows_cpu_s, r.joints_write_cpu_s, r.write_s, r.copy_s, r.bytes, r.marks
-    );
-    for f in &r.families {
-        println!("{f:?}");
-    }
-    let mut why: HashMap<&str, usize> = HashMap::new();
-    for (_, w) in &r.copied {
-        *why.entry(w.as_str()).or_default() += 1;
-    }
-    println!("copied: {why:?}");
-    for n in &r.notes {
-        println!("note: {n}");
-    }
 }
 
 /// The small scene's values for the clip search: Face (shape keys, and an Armature modifier added on Rig) moving
@@ -608,7 +570,7 @@ impl Frames for ClipFake<'_> {
 /// clip_start 1 m), frames searched before the bake's first, rows after the last key holding it; who, report, Reach.
 #[test]
 fn clip_search() {
-    use mkr_rig::bakerows::clipwalk::{self, Meshes};
+    use mkr_rig::bakerows::clipwalk;
     use mkr_rig::meshcache::{Mesh, NormalsDomain};
     let small = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/scene/small");
     let tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("clipwalk");
@@ -660,12 +622,12 @@ fn clip_search() {
         tri_corners: vec![[0, 1, 2], [3, 4, 5]],
         tri_faces: vec![0, 1],
         rest_corner_normals: vec![0.0; 18],
+        ..Mesh::default()
     };
-    let meshes = Meshes::from_meshes(&scene, vec![("Face".into(), mesh)]).unwrap();
     let frames = ClipFake::new(&scene, &anim);
-    let inputs = Inputs { anim: Some(&anim), ..Inputs::default() };
+    let inputs = Inputs { anim: Some(&anim), meshes: HashMap::from([("Face".to_string(), Arc::new(mesh))]), ..Inputs::default() };
     let outputs = vec![("o".to_string(), Some([1080.0, 1920.0]))];
-    let c = clipwalk::search(&scene, &inputs, &meshes, &frames, &outputs).unwrap();
+    let c = clipwalk::search(&scene, &inputs, &frames, &outputs).unwrap();
 
     // the depths here: Face's vertices keyed, skinned (Rig's world the identity: Σ w D (W v) / Σ w), in Cam's axes
     let world_vertices = |f: f64| -> Vec<DVec3> {
@@ -701,8 +663,8 @@ fn clip_search() {
         let who = seen[0].who.map(|w| c.names[w].as_str());
         assert_eq!(who, if *f == 11 { None } else { Some("Face") }, "frame {f}");
     }
-    let r = c.report().text();
-    assert!(r.starts_with(r#"{"in": "bake", "cameras": 1, "frames": 6, "near_m": ["#) && r.ends_with(r#""touching": 0}"#), "{r}");
+    let r = c.report();
+    assert_eq!((&r["in"], &r["cameras"], &r["frames"], &r["touching"]), (&json!("bake"), &json!(1), &json!(6), &json!(0)));
     // Reach: Face's world box over the frames of block 0 it is drawn on, Wire's (its mesh, drawn on every frame)
     let names: Vec<&str> = c.run.reach.names.iter().map(|&n| c.names[n].as_str()).collect();
     assert_eq!(names, ["Face", "Wire"]);
@@ -724,134 +686,14 @@ fn clip_search() {
     close(&got, &[lo.to_array(), hi.to_array()].concat(), "reach Face");
 
     // the bake's camera_clip rows: frames 10 to 15, after the last key (13) its value
-    let (src, dst) = (tmp.join("src.bake"), tmp.join("out.bake"));
-    template(&src);
-    let mut bake: Value = serde_json::from_str(&std::fs::read_to_string(src.join("bake.json")).unwrap()).unwrap();
-    bake["outputs"] = json!([{"name": "o", "size": [1080, 1920]}]);
-    std::fs::write(src.join("bake.json"), bake.to_string()).unwrap();
-    let mut plan = Plan::from_bake(&src, &scene, &inputs).unwrap();
+    let mut out = template();
+    out["outputs"] = json!([{"name": "o", "size": [1080, 1920]}]);
+    out["lit"]["meshes"].as_array_mut().unwrap().retain(|m| m["name"] != "Arc");
+    let plan = Plan::from_doc(&out, &scene, &inputs).unwrap();
     assert_eq!(plan.outputs, outputs);
-    assert_eq!(c.rows(&mut plan, &scene).unwrap(), 1);
-    bakerows::write(&plan, &scene, &frames, &src, &dst).unwrap();
-    let out: Value = serde_json::from_str(&std::fs::read_to_string(dst.join("bake.json")).unwrap()).unwrap();
-    let bin: Vec<f32> =
-        std::fs::read(dst.join("bake.bin")).unwrap().chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
+    let search = clipwalk::Searcher::new(&scene, &inputs, &frames, &outputs).unwrap();
+    let bin = bakerows::rows(&plan, &scene, &frames, &mut out, None, Some(search)).unwrap().bin;
     let at = out["cameras"][0]["clip_at"].as_u64().unwrap() as usize;
     let want: Vec<f64> = (0..N as i64).flat_map(|k| [near((10 + k).min(13)), 100.0]).collect();
     close(&bin[at..at + 2 * N], &want, "camera_clip/Cam");
-}
-
-/// The clip stage's search on the bench against Blender's: every camera's `camera_clip` rows from the native search
-/// (`clipwalk`) against the ones in Blender's bake (what Blender's search found riding its walk). Frames from the
-/// evaluator, or from Blender's truth dump with `MK_CLIP_FRAMES=truth`; the mesh dumps from
-/// `~/mk-scratch/native/clipwire/meshes` (`clipwire/dump_meshes.py`). Writes `clipwire/bench_clip.json` (per camera
-/// and frame both values, per live frame what the search found) and prints the table per camera. Rerun with
-/// `cargo test --release -p mkr-rig --no-default-features --features bakerows --offline --test bakerows bench_clip --
-/// --ignored --nocapture`.
-#[test]
-#[ignore = "needs the bench's bake, scene file, mesh dumps (and truth dump)"]
-fn bench_clip() {
-    use mkr_rig::bakerows::clipwalk::{self, Meshes};
-    use std::os::unix::fs::FileExt;
-    let src = bench_build("bake");
-    let scene = Scene::read(home("mk-scratch/native/scenes/bench13")).unwrap();
-    let anim = Animation::new(&scene).unwrap();
-    let inputs = Inputs {
-        anim: Some(&anim),
-        bone_names: HashMap::new(),
-        meshes: Some(home("mk-scratch/native/clipwire/meshes")),
-        remap: vec![bench_wear(&scene)],
-        ..Inputs::default()
-    };
-    let doc: Value = serde_json::from_str(&std::fs::read_to_string(src.join("bake.json")).unwrap()).unwrap();
-    let mut plan = Plan::default();
-    plan.frame0 = doc["frame0"].as_f64().unwrap();
-    plan.frames = doc["frames"].as_u64().unwrap() as usize;
-    plan.outputs = doc["outputs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|o| (o["name"].as_str().unwrap().to_string(), Some([o["size"][0].as_f64().unwrap(), o["size"][1].as_f64().unwrap()])))
-        .collect();
-    for c in doc["cameras"].as_array().unwrap() {
-        let name = c["name"].as_str().unwrap();
-        let object = scene.objects.iter().position(|o| o.name == name).unwrap();
-        plan.cameras.push(bakerows::Camera { name: name.into(), object, order: 0, clip: None });
-    }
-    let t = Instant::now();
-    let meshes = Meshes::read(&scene, inputs.meshes.as_deref()).unwrap();
-    let truth_frames = std::env::var("MK_CLIP_FRAMES").as_deref() == Ok("truth");
-    let drawn: Vec<i64> = std::env::var("MK_CLIP_DRAWN").map(|l| l.split(',').map(|s| s.parse().unwrap()).collect()).unwrap_or_default();
-    fn go<F: Frames>(scene: &Scene, inputs: &Inputs, meshes: &Meshes, frames: &F, outputs: &[(String, Option<[f64; 2]>)], drawn: &[i64]) -> (clipwalk::Clip, Value) {
-        let c = clipwalk::search(scene, inputs, meshes, frames, outputs).unwrap();
-        let mut d = serde_json::Map::new();
-        for &f in drawn {
-            let got = clipwalk::drawn_on(scene, inputs, meshes, frames, f).unwrap();
-            let rows: Vec<Value> = got.iter().map(|(n, lo, hi, k)| json!([n, lo.to_array(), hi.to_array(), k])).collect();
-            d.insert(f.to_string(), Value::Array(rows));
-        }
-        (c, Value::Object(d))
-    }
-    let (c, drawn_lists) = if truth_frames {
-        let truth = Truth::read(home("mk-scratch/native/truth/bench13")).unwrap();
-        let frames = TruthFrames::new(&truth, &scene, Some(&anim)).unwrap();
-        go(&scene, &inputs, &meshes, &frames, &plan.outputs, &drawn)
-    } else {
-        let ev = mkr_rig::eval::Evaluator::new(&scene, false).unwrap();
-        go(&scene, &inputs, &meshes, &ev, &plan.outputs, &drawn)
-    };
-    let t_all = t.elapsed().as_secs_f64();
-    c.rows(&mut plan, &scene).unwrap();
-    let tm = &c.times;
-    println!(
-        "frames from {}: mesh dumps {:.2} s, things {:.2} s, walk {:.2} s ({} evaluations {:.2} s; made {:?} (skinned, \
-         cached, curves) in {:.2?} s; summed over {} threads); total {t_all:.2} s",
-        if truth_frames { "the truth dump" } else { "the evaluator" },
-        meshes.read_s, tm.build_s, tm.walk_s, tm.evals, tm.eval_cpu_s, tm.made, tm.make_cpu_s, tm.threads
-    );
-    println!("report {}", c.report().text());
-    let bin = std::fs::File::open(src.join("bake.bin")).unwrap();
-    let n = plan.frames;
-    let mut out = serde_json::Map::new();
-    let mut table = Vec::new();
-    for (cam, rec) in plan.cameras.iter().zip(doc["cameras"].as_array().unwrap()) {
-        let at = rec["clip_at"].as_u64().unwrap();
-        let mut b = vec![0u8; n * 8];
-        bin.read_exact_at(&mut b, at * 4).unwrap();
-        let blender: Vec<f32> = b.chunks_exact(4).step_by(2).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
-        let native = cam.clip.as_ref().expect("every bench camera keyed");
-        let (mut abs, mut rel, mut at_frame, mut over) = (0f64, 0f64, 0usize, 0usize);
-        for k in 0..n {
-            let (a, b) = (blender[k] as f64, native[k] as f64);
-            let d = (a - b).abs();
-            let r = d / a.abs().max(1e-12);
-            if r > 1e-4 {
-                over += 1;
-            }
-            if r > rel {
-                (rel, at_frame) = (r, k);
-            }
-            abs = abs.max(d);
-        }
-        table.push((cam.name.clone(), abs, rel, plan.frame0 as usize + at_frame, over));
-        out.insert(cam.name.clone(), json!({"blender": blender, "native": native}));
-    }
-    let seen: Vec<Value> = c
-        .run
-        .frames
-        .iter()
-        .flat_map(|(f, s)| {
-            let cams = &c.live[f];
-            s.iter().zip(cams).map(|(x, l)| json!([f, l.camera, x.depth.map(|d| if d.is_finite() { d } else { -1.0 }), x.who.map(|w| c.names[w].clone())])).collect::<Vec<_>>()
-        })
-        .collect();
-    let file = home("mk-scratch/native/clipwire/bench_clip.json");
-    std::fs::write(&file, serde_json::to_string(&json!({"rows": out, "seen": seen, "frame0": plan.frame0})).unwrap()).unwrap();
-    println!("{:24} {:>12} {:>12} {:>7} {:>6}", "camera", "max |d| m", "max rel", "frame", ">1e-4");
-    for (name, abs, rel, f, over) in &table {
-        println!("{name:24} {abs:12.3e} {rel:12.3e} {f:7} {over:6}");
-    }
-    if !drawn.is_empty() {
-        std::fs::write(home("mk-scratch/native/clipwire/bench_drawn.json"), serde_json::to_string(&drawn_lists).unwrap()).unwrap();
-    }
 }

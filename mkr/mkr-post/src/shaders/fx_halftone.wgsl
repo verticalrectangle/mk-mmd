@@ -1,4 +1,4 @@
-// halftone (mkmmd.framefx.halftone; FrameFx._halftone): comic print. `halftone` lifts the darks toward white and
+// halftone (framefx.halftone; FrameFx._halftone): comic print. `halftone` lifts the darks toward white and
 // screens them with round ink dots on a turned grid; `halftone_plates` prints the red plate from a copy shifted one way
 // and the blue from one shifted the other (fx/halftone.rs warps them), then mixes the print in by the strength.
 

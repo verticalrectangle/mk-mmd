@@ -1,7 +1,7 @@
-//! mosh (mkmmd.framefx.mosh_step, mosh_carry, FrameFx._moshed, _mosh, mkmmd.gpufx.mosh): a held picture carried along
+//! mosh (framefx.mosh_step, mosh_carry, FrameFx._moshed, _mosh, mosh): a held picture carried along
 //! block moves from frame to frame, mixed over the frame by the strength (shaders/fx_mosh.wgsl). Without a made-up
 //! flow, the cut's frame before the span (or the one its `hold` names) is held and carried along the cut's own motion:
-//! mkmmd.gpufx.mosh works the motion out on the CPU (optical flow at a quarter size, its blocks); when what is held is
+//! mosh works the motion out on the CPU (optical flow at a quarter size, its blocks); when what is held is
 //! of the frame before, only this frame's step is taken, else the whole way from the start, as FrameFx._moshed does.
 //! With a flow, the picture as it reaches the op on the span's first frame (or the held second's frame) is held and
 //! carried its `carries` whole-pixel steps along the flow's fixed block moves on every frame; with `add` the flow is
@@ -19,12 +19,12 @@ use serde::Deserialize;
 
 use super::figure::{self, BORDER_REPLICATE, plane_bytes};
 use super::pixelsort::Mask;
-use super::{Ctx, Decoded, Drawn, Effect, Input, sky};
+use super::{Ctx, Decoded, Drawn, Effect, Input, Op, kit, sky};
 use crate::pngio::Kind;
 
 const SRC: &str = concat!(include_str!("../shaders/sample.wgsl"), "\n", include_str!("../shaders/fx_mosh.wgsl"));
 
-/// A made-up flow (mkmmd.framefx.mosh_flow): `moves`, its blocks' whole-pixel moves (gw x gh x 2 float32 kept on
+/// A made-up flow (framefx.mosh_flow): `moves`, its blocks' whole-pixel moves (gw x gh x 2 float32 kept on
 /// disk); `fresh` on the span's first frame (the picture it starts from is held), else what is held is of the frame
 /// before; `carries` steps along the moves a frame.
 #[derive(Debug, Clone, Deserialize)]
@@ -47,6 +47,9 @@ pub struct Mosh {
     pub frame: i64,
     #[serde(default)]
     pub start: Option<String>,
+    /// What is drawn on `start` first: the effects on that frame before this one.
+    #[serde(default)]
+    pub before: Vec<Op>,
     pub steps: Vec<(i64, String)>,
     #[serde(default)]
     pub flow: Option<Flow>,
@@ -90,6 +93,7 @@ impl Effect for Mosh {
     fn inputs(&self) -> Vec<Input> {
         let n = (self.gw * self.gh * 2) as usize;
         let mut out: Vec<Input> = self.start.iter().map(|p| Input::Png(p.clone(), Kind::Picture)).collect();
+        self.before.iter().for_each(|op| out.extend(op.effect().inputs()));
         out.extend(self.plate.iter().map(|p| Input::Png(p.clone(), Kind::Own)));
         out.extend(self.steps.iter().map(|(_, p)| Input::Kept { path: p.clone(), count: n }));
         out.extend(self.flow.iter().map(|f| Input::Kept { path: f.moves.clone(), count: n }));
@@ -118,7 +122,8 @@ impl Effect for Mosh {
         let tmp = cx.scratch("mosh_tmp", plane_bytes(w, h));
         // where each kind of input starts in `all`
         let start_k = 0usize;
-        let plate_k = start_k + self.start.is_some() as usize;
+        let before_k = start_k + self.start.is_some() as usize;
+        let plate_k = before_k + self.before.iter().map(|op| op.effect().inputs().len()).sum::<usize>();
         let steps_k = plate_k + self.plate.is_some() as usize;
         let flow_k = steps_k + self.steps.len();
         let sweeps_k = flow_k + self.flow.is_some() as usize;
@@ -144,7 +149,14 @@ impl Effect for Mosh {
                 let target = if self.alpha { &tmp } else { &held };
                 if self.start.is_some() {
                     let b = cx.upload(&all[start_k], &inputs[start_k]);
-                    figure::unpack(cx, &b, target, w, h);
+                    if self.before.is_empty() {
+                        figure::unpack(cx, &b, target, w, h);
+                    } else {
+                        let first = cx.scratch("mosh_start", plane_bytes(w, h));
+                        figure::unpack(cx, &b, &first, w, h);
+                        let drawn = kit::over(cx, first, &self.before, &inputs[before_k..plate_k])?;
+                        figure::copy(cx, &drawn, target, w, h);
+                    }
                 } else {
                     let src = cx.src.clone();
                     figure::copy(cx, &src, target, w, h);

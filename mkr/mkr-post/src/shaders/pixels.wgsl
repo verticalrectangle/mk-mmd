@@ -1,4 +1,4 @@
-// Per-pixel passes of mk post (mkmmd/post.py, mkmmd/core/screentype.py, mkmmd/cli/post.py's quantisation), on pictures
+// Per-pixel passes of mk post (post, screentype, post's quantisation), on pictures
 // held as one vec4<f32> per pixel (rgb, the fourth component unused), row by row. Every operation follows the numpy
 // expression it stands for, in the same order, in float32; constants come from the Python side as numpy rounds them.
 

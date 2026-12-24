@@ -1,0 +1,112 @@
+"""Cafe mug set: a cream saucer, and a hand-built speckled mug with a D handle, amber tea, a paper tea-bag tag on a cotton
+string and a wisp of steam. Two builders, each in its own frame (+Z up, metres):
+
+    cafe_saucer   origin = centre of the underside, on the table top (the contact point). Hand-thrown wobble, cream satin
+                  glaze with sparse speckles, bare foot ring. The well floor is MUG_SEAT_Z (5.8 mm) above the origin.
+    cafe_mug      origin = centre of the foot ring base, where the mug stands in the saucer well: a project places it at
+                  `saucer at + (0, 0, 0.0058)`; yawing the root spins it in place. Handle azimuth -25 deg (0 = +X, -90 = -Y),
+                  tag and string at 215 deg (opposite the handle). The mug (speckled stoneware, 95 mm tall: rose outside,
+                  cream inside, bare-clay foot, throwing rings), the tea (surface 13.5 mm below the lip), the paper tag, the
+                  cotton string over the lip and the steam are separate objects, all children of the root with identity
+                  transforms (their meshes live in the mug frame).
+
+Custom properties (cafe_mug root):
+    steam   0..1, default 0.6   steam strength: plume alpha and wisp density. Key it on the root; when a cafe_room set is
+                                in the scene its `steam` property drives this one (one control for the whole scene).
+
+The steam noise scrolls with the scene time (frame / fps) and the plume sways through two shape keys driven by sin(time),
+so both follow the scene's frame rate. The materials are procedural in object space (metres); the shaders read the vertex
+attributes `glaze_in` (mug: 0 = outside glaze, 1 = inside glaze, blended over the lip) and `seed` (steam: one per piece).
+"""
+import math
+
+import numpy as np
+
+MUG_SAUCER_R = 0.078                      # saucer outer radius
+MUG_SAUCER_H = 0.016                      # saucer height
+MUG_SEAT_Z = 0.0058                       # height of the saucer well floor above the saucer origin = mug origin height
+_MG_SEGS = 120
+
+
+def _mg_prof_smooth(pts, n=4):
+    """Catmull-Rom through (r, z) key points -> dense (r, z) list."""
+    sm = geo.catmull([(r, z, 0.0) for r, z in pts], n)
+    return [(p.x, p.y) for p in sm]
+
+
+# ---------------------------------------------------------------- colours
+def _mg_colors(K):
+    """The set's colours as linear RGBA: palette blends fitted to the reference hand-picked values (Rose Pine Dawn)."""
+    b = K.blend
+    return {
+        "rose": K.slot("rose"),                                           # mug glaze outside
+        "love": K.slot("love"),                                           # deeper pooled glaze, tag text bars
+        "oat": b(overlay=.75, gold=.25, hue=10, chroma=.9, k=.95),        # pale clay mixed into the thin glaze
+        "speck": b(text=.75, gold=.25, k=1.05),                           # muted plum-brown speckle
+        "cream_lo": b(surface=.75, gold=.25, hue=10, chroma=1.2),         # inside glaze, saucer glaze (dark end)
+        "cream_hi": b(surface=.95, gold=.05, chroma=1.3),                 # inside glaze (light end), string highlight
+        "clay_lo": b(overlay=.65, gold=.35, hue=10, chroma=.9, k=.85),    # bare oatmeal clay (dark end)
+        "clay_hi": b(overlay=.85, gold=.15, hue=10, chroma=1.1, k=.95),   # bare oatmeal clay (light end)
+        "tea_lo": b(gold=1.0, k=.83),                                     # tea in the middle of the cup
+        "tea_mid": b(gold=1.0, k=.71),
+        "tea_hi": b(gold=1.0, hue=-5, chroma=1.1, k=.45),                 # tea at the wall (deeper)
+        "string_lo": b(base=.65, gold=.35, hue=15, chroma=.9),            # cotton ply shadow
+        "paper_lo": b(gold=.6, overlay=.4, hue=20, chroma=1.5),           # pastel-gold paper
+        "paper_hi": b(overlay=.6, gold=.4, hue=20, chroma=2),
+        "eyelet": b(gold=.9, overlay=.1, hue=10, k=.9),                   # darker ring round the punched hole
+        "leaf": b(pine=.85, foam=.15),                                    # the printed leaf
+        "steam_lo": b(hl_med=.65, iris=.35),                              # thin steam veil, cool lilac grey
+        "steam_hi": K.slot("surface"),                                    # dense steam core, warm white
+    }
+
+
+# ---------------------------------------------------------------- saucer
+def _mg_saucer(K, mat_glaze):
+    prof = [(0.0, 0.0030), (0.0300, 0.0030), (0.0368, 0.0029), (0.0382, 0.0018), (0.0390, 0.0006), (0.0402, 0.0),
+            (0.0436, 0.0), (0.0450, 0.0007), (0.0458, 0.0022), (0.0468, 0.0036)]
+    # underside rising to the rim
+    under = _mg_prof_smooth([(0.0468, 0.0036), (0.0520, 0.0056), (0.0620, 0.0088), (0.0710, 0.0120), (0.0760, 0.0136),
+                             (0.0779, 0.0146)], 4)
+    prof += under[1:]
+    # rounded lip (radius 1.4 mm), then down the inside
+    cr, cz, lr = 0.0766, 0.0146, 0.0014
+    for k in range(1, 10):
+        a = math.pi * k / 9.0
+        prof.append((cr + lr * math.cos(a), cz + lr * math.sin(a)))
+    inner = _mg_prof_smooth([(cr - lr, cz), (0.0725, 0.0132), (0.0660, 0.0112), (0.0585, 0.0090), (0.0515, 0.0073),
+                             (0.0462, 0.0064), (0.0435, 0.0060), (0.0400, 0.0058)], 4)
+    prof += inner[1:]
+    prof += [(0.0200, 0.0058), (0.0, 0.0058)]
+    bm = geo.Poly()
+    rings = geo.bm_lathe(bm, prof, segs=_MG_SEGS, mat=0)
+    V, th = bm.V, 2 * math.pi * np.arange(_MG_SEGS) / _MG_SEGS
+    for ring, (r, z) in zip(rings, prof):          # hand-thrown: slightly out of round, rim a little uneven (well stays flat)
+        if len(ring) > 1:
+            w = (r / MUG_SAUCER_R) ** 3
+            rr = r * (1.0 + w * (0.0022 * np.cos(2 * th + 0.4) + 0.0012 * np.cos(3 * th + 1.7)))
+            V[ring] = np.stack([rr * np.cos(th), rr * np.sin(th),
+                                z + w * (0.00025 * np.sin(th + 1.1) + 0.00012 * np.sin(2 * th + 2.3))], 1)
+    bm.V = V
+    return K.to_obj("body", bm, [mat_glaze])
+
+
+# ---------------------------------------------------------------- use points (the same maths as the geometry)
+def _mg_cylinder_bm(radius, depth, segments=32):
+    return geo.cone(segments, radius, radius, depth)
+
+
+name = kit.name
+root = kit.root
+K = kit.Kit(name, root, slots)
+C = _mg_colors(K)
+_mg_saucer(K, kit.materials.cafe_mug.mg_mat_glaze(K, C, "glaze", saucer=True))
+col = K.collider(K.to_obj("col", _mg_cylinder_bm(MUG_SAUCER_R, MUG_SAUCER_H), loc=(0.0, 0.0, MUG_SAUCER_H / 2)))
+use = {
+    "rest": [{"name": "well_floor", "type": "plane", "center": [0.0, 0.0, MUG_SEAT_Z], "normal": [0.0, 0.0, 1.0],
+              "radius": 0.040}],
+    "look": [{"name": "well", "point": [0.0, 0.0, MUG_SEAT_Z]}],
+    "anchor": [{"name": "mug", "point": [0.0, 0.0, MUG_SEAT_Z]}],
+}
+kit.card(K.card(use=use, origin="table_top", front="-Y",
+              colliders=[{"type": "cylinder", "object": col.name, "R": MUG_SAUCER_R, "half_h": MUG_SAUCER_H / 2,
+                          "rnd": 0.002, "tag": name}]))

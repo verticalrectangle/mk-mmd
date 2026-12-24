@@ -1,5 +1,5 @@
-//! shapes: the picture as flat shapes (mkmmd.shapes.picture; FrameFx._shapes), a cell each (shaders/fx_shapes.wgsl).
-//! Python (mkmmd.gpufx.shapes) writes the frame's tables for the layout (and, while its shapes pop in, the layout before:
+//! shapes: the picture as flat shapes (shapes.picture; FrameFx._shapes), a cell each (shaders/fx_shapes.wgsl).
+//! Python (shapes) writes the frame's tables for the layout (and, while its shapes pop in, the layout before:
 //! it shows where a cell's new shape has not begun): each cell's shape, turn, size and ink, and each pixel's cell and
 //! place in it; here each cell's colour is the picture's box blur at its middle (its ink, or skipped near a flat back),
 //! then every pixel draws its cell's shape as a signed distance, over the picture or the flat back, kept to the mask's

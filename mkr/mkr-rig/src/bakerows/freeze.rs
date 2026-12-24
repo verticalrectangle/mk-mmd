@@ -1,4 +1,4 @@
-//! Freezes (`[[freeze]]`, docs/design.md: Shots: Freezes; `mkmmd.core.freeze`, `mkmmd.blender.freeze`): on a frame
+//! Freezes (`[[freeze]]`, docs/design.md: Shots: Freezes; `freeze`, `freeze`): on a frame
 //! inside a window `[f0, f1)` Blender's bake sets the scene to `f0` and writes onto every camera object and its data
 //! the values its own action has on the real frame, so the world holds and the cameras go on. [`Frozen`] is that
 //! rule over any [`Frames`]: a held frame is the world's frame `f0` (evaluated once per window and thread, then
@@ -14,7 +14,7 @@ use crate::frame::{Frame, Layout};
 use crate::scene::Scene;
 
 /// The frame the world is evaluated at on `frame`: the start of the window it falls in, else the frame itself
-/// (`mkmmd.core.freeze.source`).
+/// (`freeze.source`).
 fn source(windows: &[[f64; 2]], frame: f64) -> f64 {
     windows.iter().find(|w| w[0] <= frame && frame < w[1]).map_or(frame, |w| w[0])
 }
@@ -38,8 +38,12 @@ pub struct State<S> {
 }
 
 impl<'a, F: Frames> Frozen<'a, F> {
-    /// `slots`: the property store's slots (`Animation::slots`) the frames' `slots` follow, empty without one.
+    /// `slots`: the property store's slots (`Animation::slots`) the frames' `slots` follow, empty without one. With no
+    /// `windows` they are `inner`'s frames as they are.
     pub fn new(inner: &'a F, scene: &Scene, slots: &[crate::anim::Slot], windows: Vec<[f64; 2]>) -> Result<Frozen<'a, F>> {
+        if windows.is_empty() {
+            return Ok(Frozen { inner, windows, objects: Vec::new(), slots: Vec::new() });
+        }
         let layout = inner.layout();
         let objects = layout.cameras.clone();
         let mut owners = Vec::new();
@@ -86,6 +90,15 @@ impl<F: Frames> Frames for Frozen<'_, F> {
 
     fn state(&self) -> Self::State {
         State { inner: self.inner.state(), clock: self.inner.new_frame(), world: self.inner.new_frame(), at: None }
+    }
+
+    fn beside(&self, frames: &[f64]) -> Result<Vec<Vec<u32>>> {
+        self.inner.beside(&frames.iter().map(|&f| source(&self.windows, f)).collect::<Vec<_>>())
+    }
+
+    fn place(&self, st: &mut Self::State, beside: &[u32], frame: f64, out: &mut Frame) -> Result<()> {
+        // in a window the frame's own channels are the real frame's: the held world's are those of its start
+        if source(&self.windows, frame) == frame { self.inner.place(&mut st.inner, beside, frame, out) } else { Ok(()) }
     }
 
     fn frame(&self, st: &mut Self::State, frame: f64, out: &mut Frame) -> Result<()> {

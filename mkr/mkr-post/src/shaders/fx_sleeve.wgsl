@@ -1,4 +1,4 @@
-// sleeve (mkmmd.core.sleeve; fx/sleeve.rs): a record sleeve's hard copy.
+// sleeve (sleeve; fx/sleeve.rs): a record sleeve's hard copy.
 //   prep      the picture's luma, the figure's coverage and the spot part's (its layer, or the colours near `match`)
 //   mean_h/v  the luma's mean over a box of `radius` px: the mean the detail threshold follows
 //   body_h/v  her hardened coverage over a box of `body` px: a relief of her silhouette, lit by the light

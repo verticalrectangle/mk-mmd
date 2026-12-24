@@ -44,19 +44,14 @@ pub fn supported_colorspace(colorspace: &str) -> bool {
     linear_fn(colorspace).is_some()
 }
 
-/// Load an image of the bake (`file` absolute or relative to the bake). The format comes from the file's content, as
-/// Blender reads it (MMD models name BMPs `.bm`, `.spa`, `.sph` and PNGs `.pn`); a file the bake says Blender loaded and
-/// mkr cannot decode is an error.
+/// Load an image of the bake (`file` absolute or relative to the bake). A file that was
+/// there when the scene was built and cannot be read is an error.
 pub fn load(bake_dir: &Path, rec: &ImageRec) -> Result<Pixels> {
     if rec.missing {
         return Ok(magenta());
     }
     let path = if Path::new(&rec.file).is_absolute() { rec.file.clone().into() } else { bake_dir.join(&rec.file) };
-    let img = image::ImageReader::open(&path)
-        .and_then(|r| r.with_guessed_format())
-        .with_context(|| format!("cannot read image {}", path.display()))?
-        .decode()
-        .with_context(|| format!("image {}: Blender reads it, mkr cannot decode it", path.display()))?;
+    let img = mk_base::picture::open(&path)?;
     let lin = linear_fn(&rec.colorspace)
         .with_context(|| format!("image {}: colour space {} is not one mkr converts", path.display(), rec.colorspace))?;
     let (w, h) = (img.width(), img.height());

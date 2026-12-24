@@ -74,6 +74,7 @@ pub fn emit(g: &mut Gen, n: usize) -> Outs {
             vec![Some(Expr::new(crate::codegen::const_of(&s.value, "RGBA", Ty::Color), Ty::Color))]
         }
         "NORMAL" => normal_node(g, n),
+        "MK_FORMULA" => formula(g, n),
         "MATH" => math(g, n),
         "VECT_MATH" => vect_math(g, n),
         "MIX_RGB" => mix_rgb(g, n),
@@ -396,6 +397,18 @@ pub fn emit(g: &mut Gen, n: usize) -> Outs {
 }
 
 // --------------------------------------------------------------------------------------------------- Math
+/// A formula of a shape file: its text is a function of its inputs in order, `NAME` standing for the name it gets here.
+fn formula(g: &mut Gen, n: usize) -> Outs {
+    let Some(code) = g.node(n).prop_str("wgsl").map(str::to_owned) else {
+        g.unsupported("MK_FORMULA without its text");
+        return vec![None; g.node(n).outputs.len()];
+    };
+    let args: Vec<String> = (0..g.node(n).inputs.len()).map(|i| g.input_idx(n, i, Ty::Float)).collect();
+    let name = g.helper(format!("formula:{code}"), |name| code.replace("NAME", name));
+    let c = g.bind("c", format!("{name}({})", args.join(", ")), Ty::Color);
+    set(g, n, vec![("Value", Expr::new(format!("{}.x", c.code), Ty::Float)), ("Color", c)])
+}
+
 fn math(g: &mut Gen, n: usize) -> Outs {
     let op = g.node(n).prop_str("operation").unwrap_or("ADD").to_string();
     let clamp = g.node(n).prop_bool("use_clamp").unwrap_or(false);

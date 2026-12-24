@@ -1,17 +1,17 @@
-//! PNG files as mk post reads them with Pillow (mkmmd.post.read / read_rgba): 8-bit samples (16-bit ones cut to their
+//! PNG files as mk post reads them with Pillow (post.read / read_rgba): 8-bit samples (16-bit ones cut to their
 //! high byte, as Pillow does), grey and palettes widened to RGB, alpha dropped from a picture read as RGB. Each pixel
 //! comes out as one little-endian word r | g << 8 | b << 16 | a << 24, the layout the unpack kernels read; a figure
 //! layer's luma (Kind::Luma) as one byte (`read_luma`), widened on the GPU (fx::Ctx::upload).
 
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufReader, Read};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 
 /// How a file is read: a picture (RGB: alpha 255), a layer (straight RGBA, cut to the size when a pixel or two larger,
-/// as read_rgba does), a mask (grey: its first channel), a luma (Pillow's convert("L"): (19595 r + 38470 g + 7471 b
-/// + 0x8000) >> 16, one byte a pixel: `read_luma`; a figure's coverage as mkmmd.cutfx.read_figure reads it) or a
+/// as read_rgba does), a mask (grey: its first channel), a luma (Pillow's convert("L"): (19595 r + 38470 g + 7471 b +
+/// 0x8000) >> 16, one byte a pixel: `read_luma`; a figure's coverage as cutfx.read_figure reads it) or a
 /// picture at its own size (straight RGBA, any size: `read_own`; a mosh's held picture file).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -41,8 +41,14 @@ pub fn read_luma(path: &Path, w: u32, h: u32) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// The file at `path` at its own size (Kind::Own): its packed RGBA8 words, straight, and that size (w, h).
+/// The picture file at `path`, a PNG or of another format, at its own size (Kind::Own): its packed RGBA8 words, straight, and that size (w, h).
 pub fn read_own(path: &Path) -> Result<(Vec<u32>, [u32; 2])> {
+    let mut head = [0; 8];
+    let png = File::open(path).and_then(|mut f| f.read_exact(&mut head)).is_ok() && head == *b"\x89PNG\r\n\x1a\n";
+    if !png {
+        let pic = image::ImageReader::open(path)?.with_guessed_format()?.decode().with_context(|| path.display().to_string())?.into_rgba8();
+        return Ok((pic.as_chunks::<4>().0.iter().map(|p| u32::from_le_bytes(*p)).collect(), [pic.width(), pic.height()]));
+    }
     let mut out = Vec::new();
     let size = rows(path, 0, 0, Kind::Own, |row, channels| pack_row(row, &mut out, channels, Kind::Own))?;
     Ok((out, size))
@@ -95,7 +101,7 @@ fn rows(path: &Path, w: u32, h: u32, kind: Kind, mut each: impl FnMut(&[u8], usi
 }
 
 /// Pillow's convert("L") of an 8-bit RGB pixel.
-fn luma(r: u8, g: u8, b: u8) -> u32 {
+pub fn luma(r: u8, g: u8, b: u8) -> u32 {
     (r as u32 * 19595 + g as u32 * 38470 + b as u32 * 7471 + 0x8000) >> 16
 }
 
@@ -116,13 +122,13 @@ fn pack_row(row: &[u8], out: &mut Vec<u32>, channels: usize, kind: Kind) {
     let grey = |v: u32| v | v << 8 | v << 16;
     match (channels, kind) {
         (1, _) => out.extend(row.iter().map(|&v| grey(v as u32) | OPAQUE)),
-        (2, Kind::Picture) => out.extend(row.chunks_exact(2).map(|s| grey(s[0] as u32) | OPAQUE)),
-        (2, _) => out.extend(row.chunks_exact(2).map(|s| grey(s[0] as u32) | (s[1] as u32) << 24)),
-        (3, _) => out.extend(row.chunks_exact(3)
+        (2, Kind::Picture) => out.extend(row.as_chunks::<2>().0.iter().map(|s| grey(s[0] as u32) | OPAQUE)),
+        (2, _) => out.extend(row.as_chunks::<2>().0.iter().map(|s| grey(s[0] as u32) | (s[1] as u32) << 24)),
+        (3, _) => out.extend(row.as_chunks::<3>().0.iter()
             .map(|s| s[0] as u32 | (s[1] as u32) << 8 | (s[2] as u32) << 16 | OPAQUE)),
-        (_, Kind::Picture) => out.extend(row.chunks_exact(4)
+        (_, Kind::Picture) => out.extend(row.as_chunks::<4>().0.iter()
             .map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]) | OPAQUE)),
-        (_, _) => out.extend(row.chunks_exact(4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))),
+        (_, _) => out.extend(row.as_chunks::<4>().0.iter().map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))),
     }
 }
 
@@ -130,9 +136,9 @@ fn pack_row(row: &[u8], out: &mut Vec<u32>, channels: usize, kind: Kind) {
 fn luma_row(row: &[u8], out: &mut Vec<u8>, channels: usize) {
     match channels {
         1 => out.extend(row.iter().map(|&v| luma(v, v, v) as u8)),
-        2 => out.extend(row.chunks_exact(2).map(|s| luma(s[0], s[0], s[0]) as u8)),
-        3 => out.extend(row.chunks_exact(3).map(|s| luma(s[0], s[1], s[2]) as u8)),
-        _ => out.extend(row.chunks_exact(4).map(|s| luma(s[0], s[1], s[2]) as u8)),
+        2 => out.extend(row.as_chunks::<2>().0.iter().map(|s| luma(s[0], s[0], s[0]) as u8)),
+        3 => out.extend(row.as_chunks::<3>().0.iter().map(|s| luma(s[0], s[1], s[2]) as u8)),
+        _ => out.extend(row.as_chunks::<4>().0.iter().map(|s| luma(s[0], s[1], s[2]) as u8)),
     }
 }
 
@@ -163,6 +169,18 @@ mod tests {
     fn grey_word(l: u8) -> u32 {
         let l = l as u32;
         l | l << 8 | l << 16 | 0xff00_0000
+    }
+
+    #[test]
+    fn a_photograph_that_is_no_png_is_read_at_its_own_size() {
+        let path = std::env::temp_dir().join(format!("photo-{}.jpg", std::process::id()));
+        image::RgbImage::from_pixel(40, 24, image::Rgb([200, 90, 40])).save(&path).unwrap();
+        let got = read_own(&path);
+        std::fs::remove_file(&path).unwrap();
+        let (px, size) = got.unwrap();
+        assert_eq!((size, px.len()), ([40, 24], 960));
+        let [r, g, b, a] = px[500].to_le_bytes();
+        assert!(r.abs_diff(200) < 4 && g.abs_diff(90) < 4 && b.abs_diff(40) < 4 && a == 255, "{r} {g} {b} {a}");
     }
 
     #[test]

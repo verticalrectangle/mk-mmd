@@ -136,12 +136,12 @@ fn refusals() {
     assert!(err.contains("points"), "{err}");
     // Parallel axes, an animated setting that is not a number, a missing vertex group.
     let mut m = case.modifier.clone();
-    m.props.0.insert("up_axis".into(), "NEG_Y".into());
+    m.props.0.insert("up_axis", "NEG_Y".into());
     assert!(Settings::from_modifier(&m).unwrap_err().to_string().contains("parallel"));
     let mut values = Settings::from_modifier(&case.modifier).unwrap().values;
     assert!(values.set("forward_axis", 1.0).is_err());
     let mut m = case.modifier.clone();
-    m.props.0.insert("vertex_group".into(), "nowhere".into());
+    m.props.0.insert("vertex_group", "nowhere".into());
     let mesh = Mesh::read(data().join(&case.mesh)).unwrap();
     let settings = Settings::from_modifier(&m).unwrap();
     let cache = PointCache::open(data().join(&case.cache), settings.format).unwrap();

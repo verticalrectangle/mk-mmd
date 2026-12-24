@@ -1,6 +1,6 @@
-// The grade after the halation (mkmmd.post.Grade.__call__): saturation (the keep mask's share at its own), contrast
+// The grade after the halation (post.Grade.__call__): saturation (the keep mask's share at its own), contrast
 // about the pivot, split toning, clip and vignette, the floor's toe, grain, the final clip. `vig` and `grain` are
-// the arrays Python made (mkmmd.post.Grade.vig, .grain[k % n]); every constant is float32 as numpy uses it.
+// the arrays Python made (post.Grade.vig, .grain[k % n]); every constant is float32 as numpy uses it.
 
 struct Params {
     w: u32,

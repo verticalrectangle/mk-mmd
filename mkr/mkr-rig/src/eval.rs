@@ -51,8 +51,10 @@
 //! influences from the slots).
 
 mod build;
+mod changes;
 mod ik;
 mod order;
+mod still;
 
 use std::sync::Arc;
 
@@ -69,11 +71,13 @@ use crate::frame::{Frame, Layout, Unsupported};
 use crate::math::{DMat4, DQuat, DVec3, RotationMode};
 use glam::Mat4;
 use crate::object::{self, BoneParent, Parent};
-use crate::scene::{self, Scene};
+use crate::scene::{self, Scene, Val};
 use crate::shapes;
 use crate::values::Values;
 
 use build::{Arm, BoneNode, Con, ConKind, ObjParent, ObjectNode, RotSrc, Target};
+pub use changes::Changes;
+pub use still::{Place, Walk};
 use order::{DriverDeps, Graph, Reads, Step, Tree};
 
 /// What a scoped evaluator computes: objects' `matrix_world`, armatures' every bone (and their `matrix_world`), single
@@ -198,6 +202,7 @@ struct Aside {
 pub struct Cut {
     steps: Vec<Step>,
     part: anim::Part,
+    plan: still::Lazy,
 }
 
 impl Cut {
@@ -227,11 +232,11 @@ pub struct State {
     obj_space: Vec<ObjectSpaces>,
     /// Per armature: its object's world matrix in 32 bits and its 32-bit inverse (`bone::inverse_f32`) this frame.
     arm32: Vec<(Mat4, Mat4)>,
-    /// An IK tree's bones and goals, reused.
-    ik_bones: Vec<crate::ik::Bone>,
+    /// An IK tree's goals and its result, reused.
     ik_goals: Vec<crate::ik::Goal>,
+    ik_poses: Vec<Mat4>,
     /// The IK solver's memory, reused.
-    ik: crate::ik::Scratch,
+    ik: crate::ik::Batch,
     /// A driver's targets, reused.
     targets: Vec<shapes::Target>,
     kept: Vec<KeptCache>,
@@ -342,7 +347,7 @@ impl<'a> Evaluator<'a> {
     /// - objects' channels (location, rotations, scale, deltas) and saved `matrix_world` (every other field the same,
     ///   and no driver variable naming the object, whose stored value a variable may hold): their nodes' stored
     ///   channels and saved matrices, and their slots' stored values, are read again;
-    /// - appended records (empties without data, actions, F-curves, collections, and the animation data of new
+    /// - appended records (empties without data, cameras, actions, F-curves, collections, and the animation data of new
     ///   objects and of old objects that had none: an action at most), objects' collections, the collections and the
     ///   view layers: the new objects'
     ///   nodes are built, their action curves compiled and appended to the store (their slots appended: the slot list
@@ -375,28 +380,84 @@ impl<'a> Evaluator<'a> {
         fn same<T: PartialEq>(a: &[Arc<T>], b: &[Arc<T>]) -> bool {
             a.len() == b.len() && prefix(a, b)
         }
+        // Which camera is the scene's, its markers, the frame it stands on and the texts it keeps (a build's tables) say
+        // nothing an evaluator reads, unless a driver names the text.
+        fn same_scene(a: &Scene, b: &Scene) -> bool {
+            let (old, new) = (&a.scene, &b.scene);
+            old == new || {
+                let text = |v: Option<&Val>| matches!(v, None | Some(Val::Str(_)));
+                let named = |k: &str| {
+                    let q = format!("[{}]", crate::values::quote(k));
+                    b.anim.iter().flat_map(|a| &a.drivers).flat_map(|d| &d.variables).flat_map(|v| &v.targets).any(|t| t.data_path.contains(&q))
+                };
+                let mut x = new.clone();
+                x.camera.clone_from(&old.camera);
+                x.markers.clone_from(&old.markers);
+                x.frame_current = old.frame_current;
+                let keys: std::collections::BTreeSet<&str> = new.custom.0.keys().chain(old.custom.0.keys()).map(|k| k.as_str()).collect();
+                for k in keys {
+                    let (is, was) = (new.custom.0.get(k), old.custom.0.get(k));
+                    if is != was && text(is) && text(was) && !named(k) {
+                        for (to, from) in [(&mut x.custom, &old.custom), (&mut x.custom_defaults, &old.custom_defaults)] {
+                            match from.0.get(k) {
+                                Some(v) => _ = to.0.set(k, v.clone()),
+                                None => _ = to.0.remove(k),
+                            }
+                        }
+                    }
+                }
+                x == *old
+            }
+        }
         let old = self.scene;
         if !(same(&old.armatures, &scene.armatures)
             && same(&old.meshes, &scene.meshes)
             && same(&old.shape_keys, &scene.shape_keys)
             && same(&old.curves, &scene.curves)
-            && same(&old.cameras, &scene.cameras)
+            && prefix(&old.cameras, &scene.cameras)
             && same(&old.lights, &scene.lights)
             && same(&old.worlds, &scene.worlds)
             && same(&old.materials, &scene.materials)
-            && prefix(&old.actions, &scene.actions)
+            && old.actions.len() <= scene.actions.len()
             && prefix(&old.anim, &scene.anim)
-            && old.scene == scene.scene
+            && same_scene(old, scene)
             && old.fcurves.len() <= scene.fcurves.len()
             && old.objects.len() <= scene.objects.len()
             && old.collections.len() <= scene.collections.len())
         {
             return None;
         }
+        // Actions given more curves at their ends: (action, how many it had).
+        let mut longer: Vec<(&str, usize)> = Vec::new();
+        for (a, b) in old.actions.iter().zip(&scene.actions) {
+            if Arc::ptr_eq(a, b) || a == b {
+                continue;
+            }
+            let mut x = (**b).clone();
+            x.fcurves.clone_from(&a.fcurves);
+            if x != **a || !b.fcurves.starts_with(&a.fcurves) {
+                return None;
+            }
+            longer.push((&b.name, a.fcurves.len()));
+        }
+        // The old animation data that play them; not through strips.
+        let mut extended: Vec<(usize, usize)> = Vec::new();
+        if !longer.is_empty() {
+            for (i, ad) in scene.anim[..old.anim.len()].iter().enumerate() {
+                if !ad.nla_tracks.is_empty() {
+                    return None;
+                }
+                if let Some(&(_, n)) = longer.iter().find(|l| ad.action.as_deref() == Some(l.0)) {
+                    extended.push((i, n));
+                }
+            }
+        }
         let grown = scene.objects.len() > old.objects.len()
             || scene.anim.len() > old.anim.len()
             || scene.actions.len() > old.actions.len()
-            || scene.fcurves.len() > old.fcurves.len();
+            || scene.fcurves.len() > old.fcurves.len()
+            || scene.cameras.len() > old.cameras.len()
+            || !extended.is_empty();
         let mut regroup = !same(&old.collections, &scene.collections) || !same(&old.view_layers, &scene.view_layers);
         // Old curves: only what `set_keys` writes may differ.
         let mut curves = Vec::new();
@@ -410,6 +471,7 @@ impl<'a> Evaluator<'a> {
             let mut x = (**b).clone();
             x.keys = a.keys;
             x.ext = a.ext;
+            x.own.clone_from(&a.own);
             x.extrapolation.clone_from(&a.extrapolation);
             x.discrete = a.discrete;
             x.integer = a.integer;
@@ -433,8 +495,8 @@ impl<'a> Evaluator<'a> {
             }
             // `props` mirrors typed fields: the channels and matrices (read by nothing: a path to a channel reads the
             // typed field, the matrices are not animatable) and the parent's (rebuilt with the node).
-            let mut props: Vec<&str> = b.props.0.iter().filter(|(k, v)| a.props.0.get(*k) != Some(*v)).map(|(k, _)| k.as_str()).collect();
-            props.extend(a.props.0.keys().filter(|k| !b.props.0.contains_key(*k)).map(|k| k.as_str()));
+            let mut props: Vec<&str> = b.props.0.iter().filter(|(k, v)| a.props.0.get(k) != Some(*v)).map(|(k, _)| k.as_str()).collect();
+            props.extend(a.props.0.keys().filter(|k| !b.props.0.contains_key(k)).map(|k| k.as_str()));
             if props.iter().any(|k| !MIRRORED.contains(k) && !PARENT.contains(k)) {
                 return None;
             }
@@ -477,7 +539,7 @@ impl<'a> Evaluator<'a> {
                     return None;
                 }
                 if let (true, Some(p), Some(q)) = (pose, &a.pose, &b.pose) {
-                    let changed = p.bones.iter().zip(&q.bones).map(|(x, y)| x != y).collect();
+                    let changed: Vec<bool> = p.bones.iter().zip(&q.bones).map(|(x, y)| x != y).collect();
                     arms_of.push((self.layout.armatures.iter().position(|&x| x == o)?, changed));
                 }
                 rebuilt.push(o);
@@ -488,26 +550,44 @@ impl<'a> Evaluator<'a> {
         // An old object given animation data (its first keys, written after this evaluator was built): its node, and
         // an armature's bones, take their channels' slots when they are built, so they are built again with the
         // slots appended; else they would keep evaluating their stored channels.
-        for ad in &scene.anim[old.anim.len()..] {
+        // So are those whose action got more curves: of an armature, the bones these name.
+        let given = extended.iter().copied().chain((old.anim.len()..scene.anim.len()).map(|i| (i, 0)));
+        for (i, from) in given {
+            let ad = &scene.anim[i];
+            let vars = scene.anim.iter().flat_map(|ad| &ad.drivers).flat_map(|d| &d.variables);
+            let named = |n: &str| {
+                vars.clone().filter(|v: &&scene::DriverVar| v.kind == "SINGLE_PROP").any(|v| v.targets.iter().any(|t| t.id.as_ref().is_some_and(|id| id.name == n))) || quoted(n)
+            };
             if ad.owner.collection != "objects" || ad.owner.embedded.is_some() {
+                if i < old.anim.len() && named(&ad.owner.name) {
+                    return None;
+                }
                 continue;
             }
             let Some(o) = old.objects.iter().position(|x| x.name == ad.owner.name) else { continue };
-            if rebuilt.contains(&o) {
-                continue;
-            }
-            let vars = scene.anim.iter().flat_map(|ad| &ad.drivers).flat_map(|d| &d.variables);
-            let name = &scene.objects[o].name;
-            if vars.filter(|v| v.kind == "SINGLE_PROP").any(|v| v.targets.iter().any(|t| t.id.as_ref().is_some_and(|id| &id.name == name)))
-                || quoted(name)
-            {
+            if named(&scene.objects[o].name) {
                 return None;
             }
             if let Some(p) = &scene.objects[o].pose {
-                arms_of.push((self.layout.armatures.iter().position(|&x| x == o)?, vec![true; p.bones.len()]));
+                let keyed: std::collections::HashSet<&str> = scene.action(ad.action.as_deref().unwrap_or("")).map_or_else(
+                    |_| Default::default(),
+                    |a| a.fcurves[from.min(a.fcurves.len())..].iter().map(|&c| scene.fcurves[c].data_path.as_str()).collect(),
+                );
+                let hit = |b: &str| {
+                    let q = format!("[{}]", crate::values::quote(b));
+                    keyed.iter().any(|p| p.contains(&q))
+                };
+                let changed: Vec<bool> = p.bones.iter().map(|b| hit(&b.name)).collect();
+                let a = self.layout.armatures.iter().position(|&x| x == o)?;
+                match arms_of.iter_mut().find(|x| x.0 == a) {
+                    Some((_, was)) => was.iter_mut().zip(changed).for_each(|(w, c)| *w |= c),
+                    None => arms_of.push((a, changed)),
+                }
             }
-            objects.retain(|&x| x != o);
-            rebuilt.push(o);
+            if !rebuilt.contains(&o) {
+                objects.retain(|&x| x != o);
+                rebuilt.push(o);
+            }
         }
         let owner = |o: &usize| scene.anim.iter().position(|ad| ad.owner.collection == "objects" && ad.owner.embedded.is_none() && ad.owner.name == scene.objects[*o].name);
         let owners: Vec<usize> = objects.iter().chain(&rebuilt).filter_map(owner).collect();
@@ -557,7 +637,7 @@ impl<'a> Evaluator<'a> {
         }
         // Appended, regrouped and rebuilt records.
         let new_objects = &scene.objects[old.objects.len()..];
-        if new_objects.iter().any(|o| o.kind != "EMPTY" || o.data.is_some() || o.pose.is_some()) {
+        if new_objects.iter().any(|o| !(o.kind == "EMPTY" && o.data.is_none() || o.kind == "CAMERA") || o.pose.is_some()) {
             return None;
         }
         let names = new_objects.iter().map(|o| &o.name).chain(scene.actions[old.actions.len()..].iter().map(|a| &a.name));
@@ -565,7 +645,7 @@ impl<'a> Evaluator<'a> {
             return None;
         }
         let from_slot = anim.len();
-        anim.append(scene, old.anim.len())?;
+        anim.append(scene, old.anim.len(), &extended)?;
         let mut arms = self.arms.clone();
         let armatures = &self.layout.armatures;
         let built =
@@ -582,10 +662,24 @@ impl<'a> Evaluator<'a> {
                 && a.pose.as_ref().zip(b.pose.as_ref()).is_none_or(|(p, q)| p.bones.iter().zip(&q.bones).all(|(x, y)| grew(&x.constraints, &y.constraints)));
             !stacks_grew && owner(&o).is_some_and(|ad| paths(scene, &scene.anim[ad]).any(|p| p.contains("constraints[")))
         };
+        // New objects alone, that read nothing and that nothing reads, with animation of their own: a cut's cameras.
+        let alone = rebuilt.is_empty()
+            && extended.is_empty()
+            && self.part.is_none()
+            && new_objects.iter().all(|o| o.parent.is_none() && o.constraints.is_empty())
+            && scene.anim[old.anim.len()..].iter().all(|a| {
+                let new = match a.owner.collection.as_str() {
+                    "objects" => new_objects.iter().any(|o| o.name == a.owner.name),
+                    "cameras" => scene.cameras[old.cameras.len()..].iter().any(|c| c.name == a.owner.name),
+                    _ => false,
+                };
+                new && a.owner.embedded.is_none() && a.drivers.is_empty() && a.nla_tracks.is_empty()
+            })
+            && built.objects[old.objects.len()..].iter().all(|n| n.hide.is_none());
         let (values, layout) = if !grown && anim.len() == from_slot && !rebuilt.iter().any(reads_stack) {
             (self.values.clone(), self.layout.clone())
         } else {
-            let values = Values::new(scene, &anim).ok()?;
+            let values = if alone { self.values.with_objects(scene, &anim, old.objects.len()) } else { Values::new(scene, &anim) }.ok()?;
             if values.unsupported() != self.values.unsupported() {
                 return None;
             }
@@ -629,6 +723,16 @@ impl<'a> Evaluator<'a> {
             frame_start: self.frame_start,
             basis_read: Arc::default(),
         };
+        if alone {
+            let live: Vec<bool> = ev.objects[old.objects.len()..].iter().map(|n| n.live).collect();
+            let with = |v: &[u32]| [v, &vec![u32::MAX; live.len()]].concat();
+            ev.graph = Arc::new(self.graph.with_objects(&live));
+            ev.steps = Arc::new(ev.graph.steps());
+            ev.kept_of = Arc::new(with(&self.kept_of));
+            ev.kept = self.kept.clone();
+            ev.basis_read = Arc::new([&self.basis_read[..], &vec![false; live.len()]].concat());
+            return Some((ev, true));
+        }
         ev.finish().ok()?;
         if self.part.is_some() {
             ev.steps = self.steps.clone();
@@ -688,7 +792,7 @@ impl<'a> Evaluator<'a> {
             let n = &self.objects[o];
             let Some(hide) = n.hide.filter(|_| n.live) else { continue };
             let steps = self.graph.closure(&[o]);
-            let part = self.anim.part(self.slots_of(&steps, &reads));
+            let part = self.anim.part(self.slots_of(&steps));
             let hide_part = self.anim.part(hide.slot());
             kept_of[o] = kept.len() as u32;
             kept.push(Kept { object: o, hide, hide_part, steps, part });
@@ -739,10 +843,9 @@ impl<'a> Evaluator<'a> {
             }
         }
         let steps = self.graph.closure(&wanted);
-        let reads = self.reads();
-        let mut slots = self.slots_of(&steps, &reads);
+        let mut slots = self.slots_of(&steps);
         slots.extend_from_slice(&scope.slots);
-        Ok(Cut { part: self.anim.part(slots), steps })
+        Ok(Cut { part: self.anim.part(slots), steps, plan: Default::default() })
     }
 
     /// A cut of this (whole) evaluator's frame on `frame`: the cut's slots and the matrices of its steps, each as
@@ -754,13 +857,11 @@ impl<'a> Evaluator<'a> {
     }
 
     /// The slots `steps` read.
-    fn slots_of(&self, steps: &[Step], reads: &(Vec<Vec<usize>>, Vec<Vec<Vec<usize>>>, Vec<Vec<usize>>)) -> Vec<usize> {
+    fn slots_of(&self, steps: &[Step]) -> Vec<usize> {
         let mut slots = Vec::new();
         for &s in steps {
             match s {
-                Step::Object(o) => slots.extend_from_slice(&reads.0[o]),
-                Step::Bone(a, b) => slots.extend_from_slice(&reads.1[a][b]),
-                Step::Tree(t) => slots.extend_from_slice(&reads.2[t]),
+                Step::Object(_) | Step::Bone(..) | Step::Tree(_) => self.read_by(s, &mut slots),
                 Step::Driver(i) => {
                     let d = &self.anim.transform_drivers()[i];
                     slots.push(d.slot);
@@ -768,8 +869,8 @@ impl<'a> Evaluator<'a> {
                     for t in &self.drivers[i].targets {
                         // What the target's channels read (its basis and channels are the driver's to read).
                         match *t {
-                            DriverTarget::Object { o, .. } => slots.extend_from_slice(&reads.0[o]),
-                            DriverTarget::Bone { a, b, .. } => slots.extend_from_slice(&reads.1[a][b]),
+                            DriverTarget::Object { o, .. } => self.read_by(Step::Object(o), &mut slots),
+                            DriverTarget::Bone { a, b, .. } => self.read_by(Step::Bone(a, b), &mut slots),
                         }
                     }
                 }
@@ -818,8 +919,8 @@ impl<'a> Evaluator<'a> {
         out
     }
 
-    /// The slots each node reads: per object, per arm and bone, per tree.
-    fn reads(&self) -> (Vec<Vec<usize>>, Vec<Vec<Vec<usize>>>, Vec<Vec<usize>>) {
+    /// Adds the slots the node of an object, a bone or a tree reads.
+    fn read_by(&self, s: Step, v: &mut Vec<usize>) {
         let cons = |cs: &[Con], v: &mut Vec<usize>| {
             for c in cs {
                 v.extend(c.influence.slot());
@@ -828,39 +929,41 @@ impl<'a> Evaluator<'a> {
                 }
             }
         };
-        let objects = self
-            .objects
-            .iter()
-            .map(|n| {
-                let mut v: Vec<usize> = n.ch.iter().chain(&n.hide).filter_map(|s| s.slot()).collect();
-                cons(&n.constraints, &mut v);
-                v
-            })
-            .collect();
-        let bones = self
-            .arms
-            .iter()
-            .map(|arm| {
-                arm.bones
-                    .iter()
-                    .map(|bn| {
-                        let rot: &[build::Src] = match &bn.rotation {
-                            RotSrc::Quaternion(x) | RotSrc::AxisAngle(x) => x,
-                            RotSrc::Euler(x, _) => x,
-                        };
-                        let mut v: Vec<usize> = bn.location.iter().chain(rot).chain(&bn.scale).filter_map(|s| s.slot()).collect();
-                        cons(&bn.constraints, &mut v);
-                        v
-                    })
-                    .collect()
-            })
-            .collect();
-        let trees = self
-            .trees
-            .iter()
-            .map(|t| t.ik.goals.iter().filter_map(|&(k, _)| self.arms[t.arm].iks[k].influence.slot()).collect())
-            .collect();
-        (objects, bones, trees)
+        match s {
+            Step::Object(o) => {
+                let n = &self.objects[o];
+                v.extend(n.ch.iter().chain(&n.hide).filter_map(|s| s.slot()));
+                cons(&n.constraints, v);
+            }
+            Step::Bone(a, b) => {
+                let bn = &self.arms[a].bones[b];
+                let rot: &[build::Src] = match &bn.rotation {
+                    RotSrc::Quaternion(x) | RotSrc::AxisAngle(x) => x,
+                    RotSrc::Euler(x, _) => x,
+                };
+                v.extend(bn.location.iter().chain(rot).chain(&bn.scale).filter_map(|s| s.slot()));
+                cons(&bn.constraints, v);
+            }
+            Step::Tree(t) => {
+                let t = &self.trees[t];
+                v.extend(t.ik.goals.iter().filter_map(|&(k, _)| self.arms[t.arm].iks[k].influence.slot()));
+            }
+            Step::Driver(_) => {}
+        }
+    }
+
+    /// The slots each node reads: per object, per arm and bone, per tree.
+    fn reads(&self) -> (Vec<Vec<usize>>, Vec<Vec<Vec<usize>>>, Vec<Vec<usize>>) {
+        let of = |s: Step| {
+            let mut v = Vec::new();
+            self.read_by(s, &mut v);
+            v
+        };
+        (
+            (0..self.objects.len()).map(|o| of(Step::Object(o))).collect(),
+            self.arms.iter().enumerate().map(|(a, arm)| (0..arm.bones.len()).map(|b| of(Step::Bone(a, b))).collect()).collect(),
+            (0..self.trees.len()).map(|t| of(Step::Tree(t))).collect(),
+        )
     }
 
     /// The property store (its slots index `Frame::slots`, the same for a scoped evaluator).
@@ -888,6 +991,39 @@ impl<'a> Evaluator<'a> {
     /// Per scene object: whether IK moves it (it depends on an IK tree).
     pub fn ik_objects(&self) -> &[bool] {
         &self.graph.ik_objects
+    }
+
+    /// Of the objects `of`, those a keyed `hide_viewport` has hidden on every frame so far, on the evaluated frame `out`:
+    /// where their channels put them. (One that has shown stands where it last did.)
+    pub fn place_kept(&self, st: &mut State, of: &[u32], frame: f64, out: &mut Frame) -> Result<()> {
+        for &k in of.iter().filter_map(|&o| self.kept_of.get(o as usize)).filter(|&&k| k != u32::MAX) {
+            if st.kept[k as usize].last.is_none() {
+                self.run(st, &self.kept[k as usize].steps, frame, out, false)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// An object its keyed `hide_viewport` hides since the scene's first frame stands where a new object does, at the
+    /// origin, until it first shows, whatever its saved matrix. (A build's walks read it there; a hidden collider
+    /// then touches nothing.)
+    pub fn unshown_as_made(&mut self) {
+        self.unshown_at(|_| DMat4::IDENTITY);
+    }
+
+    /// The same where its saved matrix says: a saved scene's walk.
+    pub fn unshown_as_saved(&mut self) {
+        let scene = self.scene;
+        self.unshown_at(|o| crate::math::mat4_rows(&scene.objects[o].matrix_world));
+    }
+
+    fn unshown_at(&mut self, at: impl Fn(usize) -> DMat4) {
+        if self.kept.iter().any(|k| self.objects[k.object].saved != at(k.object)) {
+            let objects = Arc::make_mut(&mut self.objects);
+            for k in self.kept.iter() {
+                objects[k.object].saved = at(k.object);
+            }
+        }
     }
 
     /// Whether a frame depends on the frames before it, so that one `Frame` must walk the frames in order: nothing
@@ -976,8 +1112,8 @@ impl<'a> Evaluator<'a> {
             obj_space: self.objects.iter().map(|o| ObjectSpaces::Free(o.saved)).collect(),
             // An armature object outside the depsgraph keeps its saved matrix.
             arm32: self.arms.iter().map(|a| Self::world32(&self.objects[a.object].saved)).collect(),
-            ik_bones: Vec::new(),
             ik_goals: Vec::new(),
+            ik_poses: Vec::new(),
             ik: Default::default(),
             targets: Vec::new(),
             kept: vec![
@@ -1007,6 +1143,12 @@ impl<'a> Evaluator<'a> {
             None => self.anim.eval_with(&mut st.anim, frame, &mut out.slots),
             Some(p) => self.anim.eval_part(p, &mut st.anim, frame, &mut out.slots),
         }
+    }
+
+    /// [`Evaluator::eval_store`] as far as a cut reads it; every other slot keeps what `out` holds.
+    pub fn eval_store_of(&self, cut: &Cut, st: &mut State, frame: f64, out: &mut Frame) -> Result<()> {
+        out.frame = frame;
+        self.anim.eval_part(&cut.part, &mut st.anim, frame, &mut out.slots)
     }
 
     /// The rest of [`Evaluator::eval_with`] after [`Evaluator::eval_store`]: the steps (every one, or `cut`'s: every
@@ -1079,14 +1221,19 @@ impl<'a> Evaluator<'a> {
             if let Some(&next) = steps.get(i + 2) {
                 self.prefetch(next, out);
             }
-            match step {
-                Step::Object(o) => self.object(st, o, out, kept)?,
-                Step::Bone(a, b) => self.bone(st, a, b, out)?,
-                Step::Tree(t) => self.solve_tree(st, t, out)?,
-                Step::Driver(i) => self.driver(st, i, frame, out)?,
-            }
+            self.step(st, step, frame, out, kept)?;
         }
         Ok(())
+    }
+
+    #[inline]
+    fn step(&self, st: &mut State, step: Step, frame: f64, out: &mut Frame, kept: bool) -> Result<()> {
+        match step {
+            Step::Object(o) => self.object(st, o, out, kept),
+            Step::Bone(a, b) => self.bone(st, a, b, out),
+            Step::Tree(t) => self.solve_tree(st, t, out),
+            Step::Driver(i) => self.driver(st, i, frame, out),
+        }
     }
 
     /// Asks the cache for a later step's node and what it writes (its memory is read once a frame: from the
@@ -1451,7 +1598,10 @@ fn solve(con: &Con, owner: &DMat4, target: &DMat4, slots: &[f64]) -> Result<DMat
 
 /// An object's `props` that mirror its typed channels and its matrices: read by nothing (a path to a channel reads
 /// the typed field; the matrices are not animatable).
-const MIRRORED: [&str; 12] = [
+const MIRRORED: [&str; 14] = [
+    // (its box: the evaluator reads neither)
+    "dimensions",
+    "bound_box",
     "location",
     "rotation_euler",
     "rotation_quaternion",

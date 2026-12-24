@@ -1,7 +1,7 @@
 //! The clip stage on the bake's inputs (docs/native_build.md, "The clip stage's search"): every shot camera's
 //! `clip_start` on every frame it is keyed over, from the nearest geometry it sees there, without Blender. The search
-//! and the stage over the frames are `clip::walk` (`mkmmd/core/clip.py`, `mkmmd/blender/depth.py`,
-//! `mkmmd/blender/build/clip.py`); this is the [`walk::Scene`] it searches, made of what the bake already reads: the
+//! and the stage over the frames are `clip::walk` (`clip`, `depth`,
+//! `clip`); this is the [`walk::Scene`] it searches, made of what the bake already reads: the
 //! frames ([`Frames`]: the evaluator, or Blender's truth dump), the scene file, the property store and the mesh dumps.
 //! Blender's behaviour here is found from its numbers (`~/mk-scratch/native/clipwire/probe_*.py`).
 //!
@@ -53,7 +53,6 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
@@ -62,11 +61,11 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use rayon::prelude::*;
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 
-use super::byframe::{Make, CACHE_VALUES, RIBBON_INPUTS};
-use super::json::J;
-use super::plan::{is_animated, is_ribbon, ribbon_of, DumpExtra, Inputs, Plan, Src};
+use super::byframe::{CACHE_VALUES, RIBBON_INPUTS, Shape, Shaped};
+use super::json::Doc;
+use super::plan::{is_animated, is_ribbon, ribbon_of, shaped_values, Inputs, Src};
 use super::source::Frames;
 use crate::anim::Animation;
 use crate::clip::walk::{self, Drawn, Live, Run, Shot};
@@ -87,15 +86,15 @@ pub fn shots(scene: &Scene, outputs: &[(String, Option<[f64; 2]>)]) -> Result<Ve
     let custom = &scene.scene.custom.0;
     let text = match custom.get("mk_shots") {
         None => return Ok(Vec::new()),
-        Some(Value::String(s)) => s,
+        Some(crate::scene::Val::Str(s)) => s,
         Some(v) => bail!("scene: mk_shots is not a JSON text: {v}"),
     };
-    let doc = J::parse(text).context("scene: mk_shots")?;
+    let doc: Value = serde_json::from_str(text).context("scene: mk_shots")?;
     let mut out = Vec::new();
-    for e in doc.as_arr().ok_or_else(|| anyhow!("scene: mk_shots is not a list"))? {
-        let name = e.get("name").and_then(J::as_str).unwrap_or("?");
+    for e in doc.as_array().ok_or_else(|| anyhow!("scene: mk_shots is not a list"))? {
+        let name = e.get("name").and_then(Value::as_str).unwrap_or("?");
         let k = e.arr_at("keyed", name)?;
-        let num = |j: Option<&J>| j.and_then(J::as_f64).ok_or_else(|| anyhow!("shot '{name}': keyed is not [a, b]"));
+        let num = |j: Option<&Value>| j.and_then(Value::as_f64).ok_or_else(|| anyhow!("shot '{name}': keyed is not [a, b]"));
         let keyed = [num(k.first())?, num(k.get(1))?];
         let mut cameras = Vec::new();
         for (output, cam) in e.obj_at("cameras", name)? {
@@ -109,6 +108,27 @@ pub fn shots(scene: &Scene, outputs: &[(String, Option<[f64; 2]>)]) -> Result<Ve
         out.push(Shot { keyed, cameras });
     }
     Ok(out)
+}
+
+/// Per object whether the search may draw it on one of `frames`: false where its own `hide_render` hides it on all of them.
+/// A curve is drawn whatever that says (its mesh is an instance: the module doc).
+pub fn may_show(scene: &Scene, anim: &Animation, frames: impl IntoIterator<Item = f64>) -> Result<Vec<bool>> {
+    let slot = |o: &crate::scene::Object| anim.slot(&crate::scene::Owner { collection: "objects".into(), name: o.name.clone(), embedded: None }, "hide_render", 0);
+    let slots: Vec<Option<usize>> = scene.objects.iter().map(|o| slot(o)).collect();
+    let curve = |o: &crate::scene::Object| GEOMETRY[1..].contains(&o.kind.as_str());
+    let mut shows: Vec<bool> = scene.objects.iter().zip(&slots).map(|(o, s)| curve(o) || s.is_none() && !o.hide_render).collect();
+    let part = anim.part(slots.iter().flatten().copied());
+    let (mut state, mut values) = (anim.state(), vec![0.0; anim.len()]);
+    for f in frames {
+        if anim.eval_part(&part, &mut state, f, &mut values).is_err() {
+            // a driver that reads a transform is the evaluator's to run
+            return Ok(vec![true; scene.objects.len()]);
+        }
+        for (show, s) in shows.iter_mut().zip(&slots) {
+            *show |= s.is_some_and(|s| values[s] == 0.0);
+        }
+    }
+    Ok(shows)
 }
 
 /// The scene's objects a viewport's dependency graph lists, in its order (the module doc's rule): indices into
@@ -179,147 +199,6 @@ pub fn listed(scene: &Scene) -> Result<Vec<usize>> {
         .collect())
 }
 
-/// The mesh dumps the search reads (`--meshes DIR`: `DIR/<object name>/`), read in parallel; a folder shared by
-/// several objects (a symlink to one dump) is read once.
-pub struct Meshes {
-    by_object: HashMap<usize, std::result::Result<Arc<Mesh>, String>>,
-    /// By-frame lit meshes the walk copies from the source bake, read there ([`Meshes::add_copies`]).
-    copies: HashMap<usize, Arc<Copied>>,
-    /// Seconds reading them, and how many dumps.
-    pub read_s: f64,
-    pub dumps: usize,
-}
-
-/// A by-frame lit mesh the walk copies from the source bake (a text the assembler made frame by frame): per frame its
-/// geometry (`frames`, from `frame0`; `extra`: live frames outside the bake, the assembler's `clip_frames`), each
-/// geometry's positions (Blender's axes) and triangles.
-struct Copied {
-    frame0: f64,
-    frames: Vec<i64>,
-    extra: HashMap<i64, i64>,
-    geoms: Vec<(Vec<[f32; 3]>, Vec<[u32; 3]>)>,
-}
-
-impl Copied {
-    /// The geometry it shows on scene frame `f`, `None` where it shows none: the record's, else `extra`'s, else (a
-    /// frame outside the bake the assembler did not give) the nearest bake frame's.
-    fn geom(&self, f: i64) -> Option<usize> {
-        let k = f as f64 - self.frame0;
-        let g = if k >= 0.0 && (k as usize) < self.frames.len() {
-            self.frames[k as usize]
-        } else if let Some(&g) = self.extra.get(&f) {
-            g
-        } else {
-            self.frames[if k < 0.0 { 0 } else { self.frames.len() - 1 }]
-        };
-        (g >= 0).then_some(g as usize)
-    }
-}
-
-impl Meshes {
-    /// The dumps of every mesh object the search may draw ([`listed`]); one missing is an `Err` only if it is drawn.
-    pub fn read(scene: &Scene, dir: Option<&Path>) -> Result<Meshes> {
-        let t = Instant::now();
-        let mut wanted: Vec<(usize, PathBuf)> = Vec::new();
-        if let Some(d) = dir {
-            for o in listed(scene)? {
-                let ob = &scene.objects[o];
-                if ob.kind == "MESH" {
-                    wanted.push((o, d.join(&ob.name)));
-                }
-            }
-        }
-        let mut by_path: HashMap<PathBuf, Vec<usize>> = HashMap::new();
-        let mut missing = HashMap::new();
-        for (o, p) in wanted {
-            match std::fs::canonicalize(&p) {
-                Ok(c) => by_path.entry(c).or_default().push(o),
-                Err(_) => {
-                    missing.insert(o, Err(format!("no mesh dump {} (--meshes)", p.display())));
-                }
-            }
-        }
-        let paths: Vec<(PathBuf, Vec<usize>)> = by_path.into_iter().collect();
-        let read: Vec<std::result::Result<Arc<Mesh>, String>> =
-            paths.par_iter().map(|(p, _)| Mesh::read(p).map(Arc::new).map_err(|e| format!("{e:#}"))).collect();
-        let dumps = paths.len();
-        let mut by_object = missing;
-        for ((_, objects), m) in paths.into_iter().zip(read) {
-            for o in objects {
-                by_object.insert(o, m.clone());
-            }
-        }
-        Ok(Meshes { by_object, copies: HashMap::new(), read_s: t.elapsed().as_secs_f64(), dumps })
-    }
-
-    /// The by-frame lit meshes `plan` copies from the source bake `src` that are meshes of Geometry Nodes without a
-    /// dump here: their geometries read from the source's bake.json and lit.bin (object space, glTF's axes there).
-    pub fn add_copies(&mut self, scene: &Scene, plan: &Plan, src: &Path) -> Result<()> {
-        let mut want: Vec<(usize, &str, &[i64])> = Vec::new();
-        for b in &plan.by_frame {
-            let ob = &scene.objects[b.object];
-            let nodes = ob.kind == "MESH" && !ob.modifiers.is_empty() && ob.modifiers.iter().all(|m| m.kind == "NODES");
-            if let (true, true, Make::Copy { lit_frames: Some(f), .. }) = (b.lit, nodes, &b.make) {
-                if !matches!(self.by_object.get(&b.object), Some(Ok(_))) {
-                    want.push((b.object, &b.name, f));
-                }
-            }
-        }
-        if want.is_empty() {
-            return Ok(());
-        }
-        let doc = J::read(&src.join("bake.json"))?;
-        let lit = std::fs::read(src.join("lit.bin")).with_context(|| format!("cannot read {}", src.join("lit.bin").display()))?;
-        let words = |off: usize, n: usize| -> Result<Vec<u32>> {
-            let b = lit.get(off..off + 4 * n).ok_or_else(|| anyhow!("lit.bin: {n} words at {off}, past its end"))?;
-            Ok(b.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect())
-        };
-        let recs = doc.at("lit", "the bake")?.arr_at("meshes", "lit")?;
-        // members_in.json "clip_frames": {object: {frame: geometry or -1}}, the live frames outside the bake
-        let members: Value = match std::fs::read(src.join("members_in.json")) {
-            Ok(b) => serde_json::from_slice(&b).context("members_in.json")?,
-            Err(_) => Value::Null,
-        };
-        for (o, name, frames) in want {
-            let rec = recs
-                .iter()
-                .find(|m| m.get("name").and_then(J::as_str) == Some(name))
-                .ok_or_else(|| anyhow!("bake.json: no lit mesh '{name}'"))?;
-            let mut geoms = Vec::new();
-            for g in rec.at("by_frame", name)?.arr_at("geoms", name)? {
-                let nv = g.u64_at("vertices", name)? as usize;
-                let at = g.at("attributes", name)?.at("position", name)?.u64_at("offset", name)? as usize;
-                let tr = g.at("triangles", name)?;
-                let (toff, nt) = (tr.u64_at("offset", name)? as usize, tr.u64_at("count", name)? as usize);
-                // glTF's (x, z, −y) back to Blender's
-                let p = words(at, 3 * nv)?.chunks_exact(3).map(|c| [f32::from_bits(c[0]), -f32::from_bits(c[2]), f32::from_bits(c[1])]).collect();
-                let t = words(toff, 3 * nt)?.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
-                geoms.push((p, t));
-            }
-            let mut extra = HashMap::new();
-            for (f, g) in members.get("clip_frames").and_then(|c| c.get(name)).and_then(Value::as_object).into_iter().flatten() {
-                let f: i64 = f.parse().with_context(|| format!("members_in.json: clip_frames of '{name}': frame '{f}'"))?;
-                let g = g.as_i64().ok_or_else(|| anyhow!("members_in.json: clip_frames of '{name}': frame {f} is not a geometry index"))?;
-                ensure!(g < geoms.len() as i64, "members_in.json: clip_frames of '{name}': geometry {g} of {}", geoms.len());
-                extra.insert(f, g);
-            }
-            self.copies.insert(o, Arc::new(Copied { frame0: plan.frame0, frames: frames.to_vec(), extra, geoms }));
-        }
-        Ok(())
-    }
-
-    /// From dumps already read, by object name (a caller's own, a test's).
-    pub fn from_meshes(scene: &Scene, meshes: Vec<(String, Mesh)>) -> Result<Meshes> {
-        let mut by_object = HashMap::new();
-        let dumps = meshes.len();
-        for (name, m) in meshes {
-            let o = scene.objects.iter().position(|o| o.name == name).ok_or_else(|| anyhow!("no object '{name}'"))?;
-            by_object.insert(o, Ok(Arc::new(m)));
-        }
-        Ok(Meshes { by_object, copies: HashMap::new(), read_s: 0.0, dumps })
-    }
-}
-
 /// A deformed mesh's triangles on a shape.
 enum Tris {
     /// Every face a triangle: the dump's.
@@ -337,11 +216,11 @@ enum Geom<'m> {
     /// A Mesh Cache modifier: its playback and the settings the frames animate ([`CACHE_VALUES`]).
     Cache { mesh: &'m Mesh, player: MeshCache<'m>, values: [Src; 6], tris: Tris },
     /// A bevelled curve: its control points are `Frame::curves[curve]`.
-    Tube { tube: Tube, depth: Src, curve: usize },
+    Tube { tube: Tube, depth: Src, end: Src, curve: usize },
     /// A ribbon's surface (`ribbonmesh`): its tree's inputs Grow, Tail, Thick.
     Ribbon { ribbon: crate::ribbonmesh::Ribbon, inputs: [Src; 3] },
-    /// A by-frame lit mesh copied from the source bake: its geometry of each frame.
-    Frames(Arc<Copied>),
+    /// A surface with a maker of its own: its numbers, the object it follows.
+    Shaped { by: Arc<dyn Shaped>, values: Vec<Src>, follows: Option<usize> },
     /// Not implemented: an `Err` on a frame it is drawn.
     No(String),
 }
@@ -528,10 +407,9 @@ fn in_drawn_collection(scene: &Scene, o: usize) -> bool {
 /// What one listed object is to the search: `None` when it is never drawn.
 fn thing<'m, F: Frames>(
     scene: &Scene,
-    inputs: &Inputs,
+    inputs: &'m Inputs,
     anim: &Animation,
     frames: &F,
-    meshes: &'m Meshes,
     o: usize,
 ) -> Result<Option<Thing<'m>>> {
     let ob = &scene.objects[o];
@@ -549,7 +427,7 @@ fn thing<'m, F: Frames>(
     };
     let thing = |geom: Geom<'m>| Ok(Some(Thing { object: o, own, instance: false, viewport: viewport.clone(), geom }));
     let shown: Vec<&crate::scene::Modifier> =
-        ob.modifiers.iter().filter(|m| m.props.0.get("show_viewport").and_then(Value::as_bool).unwrap_or(true)).collect();
+        ob.modifiers.iter().filter(|m| m.props.0.get("show_viewport").and_then(crate::scene::Val::as_bool).unwrap_or(true)).collect();
     if let Some(m) = shown.iter().find(|m| m.kind == "PARTICLE_SYSTEM") {
         bail!("clip: '{}' has a particle system '{}': instances are not implemented", ob.name, m.name);
     }
@@ -568,24 +446,19 @@ fn thing<'m, F: Frames>(
                     let mut values = Vec::new();
                     for (name, id) in RIBBON_INPUTS.iter().zip(&tree.inputs) {
                         let path = format!("modifiers[\"{}\"][\"{}\"]", esc(&m.name), esc(id));
-                        let stored = m.custom.0.get(id).and_then(Value::as_f64).ok_or_else(|| anyhow!("ribbon '{}' {name}: no stored value", ob.name));
+                        let stored = m.custom.0.get(id).and_then(crate::scene::Val::as_f64).ok_or_else(|| anyhow!("ribbon '{}' {name}: no stored value", ob.name));
                         values.push(src(anim, &modifier_owner, &path, 0, stored, &ob.name)?);
                     }
                     return thing(Geom::Ribbon { ribbon, inputs: values.try_into().expect("three") });
                 }
-                // a mesh whose Geometry Nodes make the same mesh on every frame: its evaluated dump
-                let producer = "the part maker's evaluated dump (part.json `meshes_eval`), given by the bake's assembler";
-                let mesh: &'m Mesh = match meshes.by_object.get(&o) {
-                    Some(Ok(m)) => m,
-                    _ => match meshes.copies.get(&o) {
-                        Some(c) => return thing(Geom::Frames(c.clone())),
-                        None => return no(format!("a mesh of Geometry Nodes without its evaluated mesh's dump (--meshes: {producer})")),
-                    },
-                };
-                let evaluated = inputs.meshes.as_ref().is_some_and(|d| DumpExtra::read(&d.join(&ob.name)).is_ok_and(|e| e.evaluated()));
-                if !evaluated {
-                    return no(format!("a mesh of Geometry Nodes whose dump is its base mesh, not its evaluated one (marked \"evaluated\": {producer})"));
+                if let Some(m) = inputs.shaped.get(&ob.name) {
+                    let (values, follows) = shaped_values(scene, Some(anim), m)?;
+                    return thing(Geom::Shaped { by: m.by.clone(), values, follows });
                 }
+                // a mesh whose Geometry Nodes make the same mesh on every frame: its evaluated one
+                let Some(mesh) = inputs.meshes.get(&ob.name).filter(|m| m.evaluated) else {
+                    return no("a mesh of Geometry Nodes whose evaluated mesh its part does not hold".into());
+                };
                 if scene.shape_keys_of(ob)?.is_some() {
                     return no("a mesh of Geometry Nodes over shape keys".into());
                 }
@@ -595,11 +468,7 @@ fn thing<'m, F: Frames>(
                 let (lo, hi) = bounds(&mesh.positions);
                 return thing(Geom::Still { mesh, tris: rest_tris(mesh), lo, hi });
             }
-            let mesh: &'m Mesh = match meshes.by_object.get(&o) {
-                Some(Ok(m)) => m,
-                Some(Err(why)) => return no(why.clone()),
-                None => return no("no mesh dump (--meshes)".into()),
-            };
+            let Some(mesh) = inputs.meshes.get(&ob.name) else { return no("its rest mesh is not given".into()) };
             if mesh.vertex_count() == 0 {
                 return no("a mesh without vertices (Blender's box of it is not implemented)".into());
             }
@@ -672,7 +541,12 @@ fn thing<'m, F: Frames>(
                             .iter()
                             .position(|&c| c == o)
                             .ok_or_else(|| anyhow!("curve '{}' is not among the frames' curves", ob.name))?;
-                        Geom::Tube { tube, depth, curve }
+                        let end = src(anim, &owner("curves", &cu.name), "bevel_factor_end", 0, cu.f64("bevel_factor_end"), &cu.name)?;
+                        if matches!(end, Src::Const(_)) || tube.can_end().is_some() {
+                            Geom::Tube { tube, depth, end, curve }
+                        } else {
+                            Geom::No("a curve whose bevel_factor_end is animated, but by the length of open splines".into())
+                        }
                     }
                     Err(e) => Geom::No(format!("{e:#}")),
                 }
@@ -715,50 +589,64 @@ fn cam_spec<F: Frames>(scene: &Scene, anim: &Animation, frames: &F, name: &str) 
     })
 }
 
+/// A maker's numbers on a frame.
+fn shaped(values: &[Src], follows: Option<usize>, object: usize, fr: &Frame) -> Vec<f64> {
+    let mut v: Vec<f64> = values.iter().map(|s| value(s, fr)).collect();
+    v.extend(follows.into_iter().flat_map(|o| super::followed(fr, object, o)));
+    v
+}
+
 impl<'a> Searcher<'a> {
     /// The search over the live frames of the scene's shot table (`outputs`: the bake's `(name, size)`): its things
     /// and cameras, and the first live frame's values from `frames`. `inputs.anim` must be the property store the
     /// frames' slots come from.
     pub fn new<F: Frames>(
         scene: &'a Scene,
-        inputs: &Inputs,
-        meshes: &'a Meshes,
+        inputs: &'a Inputs,
         frames: &F,
         outputs: &[(String, Option<[f64; 2]>)],
     ) -> Result<Searcher<'a>> {
-        Searcher::new_for(scene, inputs, meshes, frames, outputs, None)
+        Searcher::new_for(scene, inputs, frames, outputs, None)
     }
 
-    /// [`Searcher::new`] for the cameras `only` alone (all when `None`): their live frames, searched as the whole
-    /// search searches them (the meshes chunked on the first frame any camera is live, as there).
+    /// [`Searcher::new`] for the cameras `only` alone (all when `None`), on their live frames; with it, per object whether it
+    /// may show on one of those ([`may_show`]): the others are not made ready.
     pub fn new_for<F: Frames>(
         scene: &'a Scene,
-        inputs: &Inputs,
-        meshes: &'a Meshes,
+        inputs: &'a Inputs,
         frames: &F,
         outputs: &[(String, Option<[f64; 2]>)],
-        only: Option<&[String]>,
+        only: Option<(&[String], &[bool])>,
+    ) -> Result<Searcher<'a>> {
+        Searcher::new_on(scene, inputs, frames, outputs, |_, l| only.is_none_or(|o| o.0.contains(&l.camera)), only.map(|o| o.1))
+    }
+
+    /// [`Searcher::new_for`] for the live cameras `keep` says on a frame.
+    pub fn new_on<F: Frames>(
+        scene: &'a Scene,
+        inputs: &'a Inputs,
+        frames: &F,
+        outputs: &[(String, Option<[f64; 2]>)],
+        keep: impl Fn(i64, &Live) -> bool,
+        shows: Option<&[bool]>,
     ) -> Result<Searcher<'a>> {
         let t = Instant::now();
         let mut live = walk::live(&shots(scene, outputs)?);
-        let first = live.iter().find(|(_, c)| !c.is_empty()).map(|(&f, _)| f);
-        if let Some(only) = only {
-            for c in live.values_mut() {
-                c.retain(|l| only.contains(&l.camera));
-            }
-            live.retain(|_, c| !c.is_empty());
+        for (f, c) in &mut live {
+            c.retain(|l| keep(*f, l));
         }
-        let mut s = Searcher::build(scene, inputs, meshes, frames, live, first)?;
+        live.retain(|_, c| !c.is_empty());
+        let first = live.keys().next().copied();
+        let mut s = Searcher::build(scene, inputs, frames, live, first, shows)?;
         s.build_s = t.elapsed().as_secs_f64();
         Ok(s)
     }
 
-    fn build<F: Frames>(scene: &'a Scene, inputs: &Inputs, meshes: &'a Meshes, frames: &F, live: BTreeMap<i64, Vec<Live>>, first: Option<i64>) -> Result<Self> {
+    fn build<F: Frames>(scene: &'a Scene, inputs: &'a Inputs, frames: &F, live: BTreeMap<i64, Vec<Live>>, first: Option<i64>, shows: Option<&[bool]>) -> Result<Self> {
         let anim = inputs.anim.ok_or_else(|| anyhow!("clip: the search needs the property store (anim)"))?;
-        let mut things = Vec::new();
-        for o in listed(scene)? {
+        let made: Vec<Option<Thing>> = listed(scene)?.into_par_iter().filter(|&o| shows.is_none_or(|s| s[o])).map(|o| {
             let ob = &scene.objects[o];
-            let inst = ob.props.0.get("instance_type").and_then(Value::as_str).unwrap_or("NONE");
+            let inst = ob.props.0.get("instance_type").and_then(crate::scene::Val::as_str).unwrap_or("NONE");
             let instancing = match inst {
                 "COLLECTION" => ob.props.0.get("instance_collection").is_some_and(|c| !c.is_null()),
                 "VERTS" | "FACES" => scene.objects.iter().any(|c| c.parent.as_deref() == Some(ob.name.as_str())),
@@ -767,10 +655,9 @@ impl<'a> Searcher<'a> {
             if instancing {
                 bail!("clip: '{}' instances ({inst}): instances are not implemented", ob.name);
             }
-            if let Some(t) = thing(scene, inputs, anim, frames, meshes, o)? {
-                things.push(t);
-            }
-        }
+            thing(scene, inputs, anim, frames, o)
+        }).collect::<Result<_>>()?;
+        let things: Vec<Thing> = made.into_iter().flatten().collect();
         let mut cams = HashMap::new();
         for c in live.values().flatten() {
             if !cams.contains_key(&c.camera) {
@@ -877,9 +764,9 @@ impl<'a> Searcher<'a> {
         let t = super::ThreadClock::now();
         m.frame = None;
         let same = match &self.things[i].geom {
-            Geom::Tube { depth, curve, .. } => {
-                let d = value(depth, fr).to_bits();
-                m.same_inputs(std::iter::once(d).chain(fr.curves[*curve].iter().flatten().map(|x| x.to_bits())), full)
+            Geom::Tube { depth, end, curve, .. } => {
+                let d = [value(depth, fr).to_bits(), value(end, fr).to_bits()];
+                m.same_inputs(d.into_iter().chain(fr.curves[*curve].iter().flatten().map(|x| x.to_bits())), full)
             }
             Geom::Ribbon { inputs, .. } => m.same_inputs(inputs.iter().map(|s| (value(s, fr) as f32).to_bits() as u64), full),
             Geom::Skin { skin, .. } if full => {
@@ -887,7 +774,7 @@ impl<'a> Searcher<'a> {
                 skin.input_bits(fr, bits);
                 m.same_inputs(bits.iter().copied(), full)
             }
-            Geom::Frames(c) => m.same_inputs(std::iter::once(c.geom(f).map_or(u64::MAX, |g| g as u64)), full),
+            Geom::Shaped { by, values, follows } => m.same_inputs(by.key(&shaped(values, *follows, self.things[i].object, fr)).into_iter(), full),
             _ => false,
         };
         if same {
@@ -929,8 +816,9 @@ impl<'a> Searcher<'a> {
                 m.full = true;
                 1
             }
-            Geom::Tube { tube, depth, curve } => {
+            Geom::Tube { tube, depth, end, curve } => {
                 let work = tube_work[i].get_or_insert_with(|| tube.work());
+                work.set_end(value(end, fr));
                 m.pos.resize(tube.max_vertices(), [0.0; 3]);
                 let (points, d) = (&fr.curves[*curve], value(depth, fr));
                 let what = || format!("curve '{}' on frame {f}", self.name(i));
@@ -965,21 +853,17 @@ impl<'a> Searcher<'a> {
                 m.full = true;
                 3
             }
-            Geom::Frames(c) => {
-                let g = c.geom(f).ok_or_else(|| anyhow!("clip: '{}' has no geometry on frame {f}", self.name(i)))?;
-                let (p, t) = &c.geoms[g];
-                m.pos.clear();
-                m.pos.extend_from_slice(p);
-                m.tri.clear();
-                m.tri.extend_from_slice(t);
-                (m.nv, m.nt) = (p.len(), t.len());
+            Geom::Shaped { by, values, follows } => {
+                let Shape { positions, triangles, .. } = by.surface(&shaped(values, *follows, self.things[i].object, fr));
+                (m.nv, m.nt) = (positions.len(), triangles.len());
+                (m.pos, m.tri) = (positions, triangles);
                 m.full = true;
                 3
             }
             Geom::Still { .. } | Geom::No(_) => unreachable!("made only for deformed things"),
         };
         // a ribbon before it grows: an empty mesh, its box at its origin (Blender 4.2's `bound_box` of it)
-        let empty_ok = matches!(self.things[i].geom, Geom::Ribbon { .. });
+        let empty_ok = matches!(self.things[i].geom, Geom::Ribbon { .. } | Geom::Shaped { .. });
         ensure!(m.nv > 0 || empty_ok, "clip: '{}' has no vertices on frame {f} (Blender's box of it is not implemented)", self.name(i));
         let v = |x: [f32; 3]| DVec3::new(x[0] as f64, x[1] as f64, x[2] as f64);
         (m.lo, m.hi) = match boxed {
@@ -1017,7 +901,7 @@ impl walk::Scene for View<'_, '_> {
 
     fn chunks(&self, name: usize) -> walk::Chunks {
         match self.s.things[name].geom {
-            Geom::Tube { .. } | Geom::Ribbon { .. } | Geom::Frames(_) => walk::Chunks::EachFrame,
+            Geom::Tube { .. } | Geom::Ribbon { .. } | Geom::Shaped { .. } => walk::Chunks::EachFrame,
             _ => walk::Chunks::Fixed(self.s.first),
         }
     }
@@ -1055,13 +939,12 @@ impl walk::Scene for View<'_, '_> {
                     let m = &g.cur[i];
                     (m.lo, m.hi, [m.nv, m.nt])
                 }
-                Geom::Frames(c) => {
-                    // drawn where its record has a geometry
-                    if c.geom(frame).is_none() {
-                        continue;
-                    }
+                Geom::Shaped { .. } => {
                     s.make(&mut g, false, fr, i, frame, true)?;
                     let m = &g.cur[i];
+                    if m.nt == 0 {
+                        continue; // nothing of it shows
+                    }
                     (m.lo, m.hi, [m.nv, m.nt])
                 }
                 Geom::Tube { tube, curve, .. } => {
@@ -1115,7 +998,7 @@ impl walk::Scene for View<'_, '_> {
                 return Ok(());
             }
             Geom::Skin { mesh, tris: Tris::Split(n), .. } | Geom::Cache { mesh, tris: Tris::Split(n), .. } => Some((mesh, n)),
-            Geom::Tube { .. } | Geom::Ribbon { .. } | Geom::Frames(_) => None,
+            Geom::Tube { .. } | Geom::Ribbon { .. } | Geom::Shaped { .. } => None,
             Geom::No(why) => bail!("clip: '{}': {why}", self.s.name(name)),
         };
         let (fr, first) = self.at(frame)?;
@@ -1189,8 +1072,12 @@ pub struct Clip {
 /// (`frames` evaluated there, frames in parallel), its keys and records. `outputs`: the bake's `(name, size)`;
 /// `inputs.anim` must be the property store the frames' slots come from. (The bake's walk feeds a [`Searcher`] the
 /// frames it evaluates anyway instead.) In a scene with freezes `frames` must hold them ([`Frozen`](super::Frozen)).
-pub fn search<F: Frames>(scene: &Scene, inputs: &Inputs, meshes: &Meshes, frames: &F, outputs: &[(String, Option<[f64; 2]>)]) -> Result<Clip> {
-    let s = Searcher::new(scene, inputs, meshes, frames, outputs)?;
+pub fn search<F: Frames>(scene: &Scene, inputs: &Inputs, frames: &F, outputs: &[(String, Option<[f64; 2]>)]) -> Result<Clip> {
+    walked(Searcher::new(scene, inputs, frames, outputs)?, frames)
+}
+
+/// A search on its own walk over the frames it is live on.
+pub fn walked<F: Frames>(s: Searcher, frames: &F) -> Result<Clip> {
     let t = Instant::now();
     let live: Vec<i64> = s.frames().collect();
     let (eval_ns, evals) = (AtomicU64::new(0), AtomicU64::new(0));
@@ -1214,8 +1101,8 @@ pub fn search<F: Frames>(scene: &Scene, inputs: &Inputs, meshes: &Meshes, frames
 
 /// What the search draws on `frame` (`Depth.frame`), in its order: each entry's object, box in its own frame and
 /// (vertex, triangle) counts (None: a solid box, a curve's mesh as an instance). For a proof against Blender's.
-pub fn drawn_on<F: Frames>(scene: &Scene, inputs: &Inputs, meshes: &Meshes, frames: &F, frame: i64) -> Result<Vec<(String, DVec3, DVec3, Option<[usize; 2]>)>> {
-    let s = Searcher::build(scene, inputs, meshes, frames, BTreeMap::new(), None)?;
+pub fn drawn_on<F: Frames>(scene: &Scene, inputs: &Inputs, frames: &F, frame: i64) -> Result<Vec<(String, DVec3, DVec3, Option<[usize; 2]>)>> {
+    let s = Searcher::build(scene, inputs, frames, BTreeMap::new(), None, None)?;
     let mut fr = frames.new_frame();
     frames.frame(&mut frames.state(), frame as f64, &mut fr)?;
     let l = s.local();
@@ -1230,19 +1117,6 @@ fn round(x: f64, places: usize) -> f64 {
     format!("{x:.places$}").parse().expect("a number")
 }
 
-/// A float as Python's `json` writes it.
-fn num(x: f64) -> J {
-    J::Num(if x.is_nan() {
-        "NaN".into()
-    } else if x.is_infinite() {
-        if x > 0.0 { "Infinity" } else { "-Infinity" }.into()
-    } else if x == x.trunc() && x.abs() < 1e16 {
-        format!("{x:.1}")
-    } else {
-        format!("{x}")
-    })
-}
-
 impl Clip {
     /// Per camera data, the keys its `clip_start` F-curve holds after `Clip.key`: the last camera keyed with that
     /// data writes it.
@@ -1254,81 +1128,42 @@ impl Clip {
         out
     }
 
-    /// The bake's `camera_clip` rows from the keys: per plan camera whose data the stage keyed, its clip_start on
-    /// every bake frame (`walk::clip_start_at`); the others keep the scene's own.
-    pub fn rows(&self, plan: &mut Plan, scene: &Scene) -> Result<usize> {
-        let keys = self.data_keys();
-        let mut n = 0;
-        for cam in &mut plan.cameras {
-            let data = scene.objects[cam.object].data.as_deref().unwrap_or("");
-            cam.clip = match keys.get(data) {
-                Some(k) => {
-                    n += 1;
-                    Some((0..plan.frames).map(|i| walk::clip_start_at(k, plan.frame0 + i as f64)).collect::<Result<_>>()?)
-                }
-                None => None,
-            };
-        }
-        Ok(n)
-    }
-
     /// The stage's report as `Clip.key` leaves it riding the bake (`in`, cameras, frames, near_m rounded as the
     /// Python rounds them, touching); `{"in": "bake"}` without keys.
-    pub fn report(&self) -> J {
-        let mut r = vec![("in".to_string(), J::str("bake"))];
+    pub fn report(&self) -> Value {
+        let mut r = json!({"in": "bake"});
         if let Some(w) = walk::report(&self.run.keys) {
-            r.push(("cameras".into(), J::int(w.cameras as u64)));
-            r.push(("frames".into(), J::int(w.frames as u64)));
-            r.push(("near_m".into(), J::Arr(vec![num(round(w.near_m[0], 4)), num(round(w.near_m[1], 3)), num(round(w.near_m[2], 2))])));
-            r.push(("touching".into(), J::int(w.touching as u64)));
+            r["cameras"] = w.cameras.into();
+            r["frames"] = w.frames.into();
+            r["near_m"] = json!([round(w.near_m[0], 4), round(w.near_m[1], 3), round(w.near_m[2], 2)]);
+            r["touching"] = w.touching.into();
         }
-        J::Obj(r)
+        r
     }
 
     /// clip.json: `keys` (per camera keyed, in the order `Clip.key` keys them: the camera object, its data
     /// (`owner`: the `bpy.data` collection and name, as `sc.key` takes it), `path`, `index`, `interp`, `frames`,
     /// `values`), `report`, `seen` (`Clip.seen`: `"frame,j"` -> [least depth, the object it is of]) and `reach` (the
     /// file `Reach.save` would write, [`Clip::reach_npz`], named by the caller).
-    pub fn json(&self, reach_file: &str) -> String {
-        let keys = self
-            .run
-            .keys
-            .iter()
-            .map(|(cam, k)| {
-                J::Obj(vec![
-                    ("camera".into(), J::str(cam)),
-                    ("owner".into(), J::Arr(vec![J::str("cameras"), J::str(&self.data[cam])])),
-                    ("path".into(), J::str("clip_start")),
-                    ("index".into(), J::int(0)),
-                    ("interp".into(), J::str("CONSTANT")),
-                    ("frames".into(), J::Arr(k.iter().map(|x| J::i64(x.0)).collect())),
-                    ("values".into(), J::Arr(k.iter().map(|x| num(x.1)).collect())),
-                ])
-            })
-            .collect();
-        let mut seen = Vec::new();
+    pub fn json(&self, reach_file: &str) -> Value {
+        let keys: Vec<Value> = self.run.keys.iter().map(|(cam, k)| json!({
+            "camera": cam, "owner": ["cameras", self.data[cam]], "path": "clip_start", "index": 0, "interp": "CONSTANT",
+            "frames": k.iter().map(|x| x.0).collect::<Vec<_>>(), "values": k.iter().map(|x| x.1).collect::<Vec<_>>(),
+        })).collect();
+        let mut seen = Map::new();
         for (f, s) in &self.run.frames {
             for (j, x) in s.iter().enumerate() {
-                let who = x.who.map_or(J::Null, |w| J::str(&self.names[w]));
-                seen.push((format!("{f},{j}"), J::Arr(vec![x.depth.map_or(J::Null, num), who])));
+                seen.insert(format!("{f},{j}"), json!([x.depth, x.who.map(|w| &self.names[w])]));
             }
         }
-        let mut text = J::Obj(vec![
-            ("keys".into(), J::Arr(keys)),
-            ("report".into(), self.report()),
-            ("seen".into(), J::Obj(seen)),
-            ("reach".into(), J::str(reach_file)),
-        ])
-        .text();
-        text.push('\n');
-        text
+        json!({"keys": keys, "report": self.report(), "seen": seen, "reach": reach_file})
     }
 
     /// The `Reach` record as `Reach.save` writes it with `np.savez`: `names` (a JSON list, a 0-d unicode array),
     /// `blocks`, `start`, `idx` (int64), `lo`, `hi` (float64 `[n, 3]`), each a `.npy` in an uncompressed zip.
     pub fn reach_npz(&self) -> Vec<u8> {
         let r = &self.run.reach;
-        let names = J::Arr(r.names.iter().map(|&n| J::str(&self.names[n])).collect()).text();
+        let names = serde_json::to_string(&r.names.iter().map(|&n| &self.names[n]).collect::<Vec<_>>()).expect("text");
         let names = json_ascii(&names);
         let mut start = vec![0i64];
         for b in &r.blocks {

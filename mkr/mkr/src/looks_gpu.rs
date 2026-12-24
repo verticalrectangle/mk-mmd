@@ -36,6 +36,8 @@ use glam::Vec2;
 use crate::camera::{Cam, render_size};
 use crate::cutout::{Palette, Passes};
 use crate::cutout_gpu::{CutoutKit, Laid, Planned};
+use crate::sheet::Pass;
+use crate::sheet_gpu::SheetKit;
 use crate::sketch_gpu::SketchKit;
 use crate::digest::Digest;
 use crate::film::{self, Sample, TAP_COUNT};
@@ -44,7 +46,7 @@ use crate::looks::{Class, Finish, Kind, LookJob, LookSet, OutputLooks, PassData,
 use crate::lut::ViewLut;
 use crate::output::{Pixels, Shared, Writer};
 use crate::pipelines::{self, COLOR_FORMAT, DEPTH_FORMAT, Immediate};
-use crate::render::{Renderer, SampleGpu, Staged, mat, sized, storage};
+use crate::render::{INDIRECT_STRIDE, IndirectArgs, Renderer, SampleGpu, Staged, indirect, mat, sized, storage};
 use crate::scene::ShapeKind;
 
 const LOOK_DRAW_WGSL: &str = include_str!("shaders/look_draw.wgsl");
@@ -56,7 +58,7 @@ const ID_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
 const DEPTHV_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 /// Workbench draws a material transparent when its alpha is not 255 of 255.
 const OPAQUE_TEX: f32 = 254.5 / 255.0;
-/// The vector look's passes are drawn at this many times the frame's size (mkmmd.core.shotstyle.VECTOR_SCALE), and so
+/// The vector look's passes are drawn at this many times the frame's size (shotstyle.VECTOR_SCALE), and so
 /// is a matte.
 const SCALE: u32 = 2;
 /// The fast look's shadow map (`look_fast`): its texels across (each axis its own power-of-two extent of metres over
@@ -325,7 +327,28 @@ struct Emissive {
     soft: BTreeMap<usize, wgpu::RenderPipeline>,
 }
 
+/// What a look set makes of the scene, the same on every frame: each mesh's class, each draw's record.
+struct SetTable {
+    class: Vec<Option<Class>>,
+    draws: Vec<LookDrawGpu>,
+}
+
+/// What the looks ask of the scene for every draw of every job, looked up once.
+struct SceneTable {
+    /// The alpha Workbench draws each draw's material with.
+    alpha: Vec<f32>,
+    /// Whether each mesh casts a shadow in a look.
+    casts: Vec<bool>,
+}
+
 pub(crate) struct LookKit {
+    /// The sets' tables, by the set's address (the request holds its sets for the whole run), and whose draws are in
+    /// `draws_buf`.
+    tables: BTreeMap<usize, std::rc::Rc<SetTable>>,
+    written: Option<usize>,
+    scene: std::rc::Rc<SceneTable>,
+    /// The ids, their depth and the normals drawn at once (the fast look).
+    all: [wgpu::RenderPipeline; 2],
     flat: [wgpu::RenderPipeline; 2],
     id: [wgpu::RenderPipeline; 2],
     id_depth: [wgpu::RenderPipeline; 2],
@@ -546,6 +569,7 @@ pub struct LookState {
     kit: Option<LookKit>,
     cut: Option<CutoutKit>,
     sketch: Option<SketchKit>,
+    sheet: Option<SheetKit>,
     drawn: std::collections::HashMap<[u64; 2], Shared>,
     order: Option<OrderLog>,
 }
@@ -677,13 +701,14 @@ impl Draws {
 }
 
 impl Renderer<'_> {
-    /// Draw the passes of look jobs `ids` of `output` (a `size` frame at `percent`) and write them into `spool`, waiting
-    /// while `limit` pass files are there (looks.rs); a job the looks list under `finish` is finished here instead, its
-    /// cut-out paper on the GPU and its frame queued on `writer`, unless an earlier job's whole input was its own
-    /// (`job_digest`): its file is then a copy of that job's, not drawn again. `state` goes from one call to the next.
+    /// Draw the passes of look jobs `ids` of `output` (a `size` frame at `percent`) and write them into `spool` (none is
+    /// needed when every job is finished here), waiting while `limit` pass files are there (looks.rs); a job the looks
+    /// list under `finish` is finished here instead, on the GPU, and its frame queued on `writer`, unless an earlier
+    /// job's whole input was its own (`job_digest`): its file is then a copy of that job's, not drawn again. `state` goes
+    /// from one call to the next.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_looks(&mut self, output: &str, size: [u32; 2], percent: u32, looks: &OutputLooks, ids: &[usize],
-                      spool: &Path, limit: usize, state: &mut LookState, writer: &mut Writer) -> Result<LookCounts> {
+                      spool: Option<&Path>, limit: usize, state: &mut LookState, writer: &mut Writer) -> Result<LookCounts> {
         let t0 = std::time::Instant::now();
         let [w, h] = render_size(size, percent);
         if w == 0 || h == 0 {
@@ -697,7 +722,7 @@ impl Renderer<'_> {
             let sets: Vec<&LookSet> = looks.sets.iter().collect();
             state.kit = Some(self.look_kit(&sets)?);
         }
-        let LookState { kit, cut, sketch, drawn, order: log } = state;
+        let LookState { kit, cut, sketch, sheet, drawn, order: log } = state;
         if let (Some(path), None) = (&looks.order, log.as_ref()) {
             *log = Some(OrderLog::create(path)?);
         }
@@ -724,7 +749,7 @@ impl Renderer<'_> {
             let staged = self.stage(&mut enc, output, k, [kf, kf, kf], false, rays, &[])?;
             self.gpu.queue.submit(Some(enc.finish()));
             let cam = self.camera_at(&job.camera, kf)?;
-            let key = fin.map(|f| self.job_digest(&staged, &cam, job, set, f, w, h)).transpose()?;
+            let key = fin.map(|f| self.job_digest(output, &staged, &cam, job, set, f, w, h)).transpose()?;
             if let (Some(g), Some(key)) = (log.as_mut(), key) {
                 g.pending.push((id, key));
             }
@@ -733,8 +758,11 @@ impl Renderer<'_> {
             // an earlier job's whole input: its picture's bytes, once it is on disk
             let mut linked = false;
             if let (Some(key), Some(path)) = (key, &path) {
-                if let Some(src) = drawn.get(&key) {
-                    writer.copy(src, path.clone(), writer.depth())?;
+                let earlier = match drawn.get(&key) {
+                    Some(src) => writer.copy(src, path.clone(), writer.depth())?,
+                    None => false,
+                };
+                if earlier {
                     linked = true;
                 } else if let Some(f) = [planned.as_mut().map(|p| &mut p.0), laid.as_mut().map(|l| &mut l.0)].into_iter()
                     .flatten().find(|f| f.key == key) {
@@ -747,30 +775,49 @@ impl Renderer<'_> {
             } else {
                 match fin {
                     Some(Finish::Cutout(_)) if cut.is_none() => *cut = Some(CutoutKit::new(&self.gpu)?),
-                    Some(Finish::Sketch(_)) if sketch.is_none() => *sketch = Some(SketchKit::new(&self.gpu)?),
+                    Some(Finish::Sketch(_) | Finish::Sheet(_)) if sketch.is_none() => *sketch = Some(SketchKit::new(&self.gpu)?),
                     _ => {}
+                }
+                if let (Some(Finish::Sheet(_)), None, Some(sk)) = (fin, sheet.as_ref(), sketch.as_ref()) {
+                    *sheet = Some(SheetKit::new(&self.gpu, sk));
                 }
                 // a job finished here has its passes handed over on the GPU, none read back; any other is drawn once
                 // the jobs in flight are done
-                let handed = fin.is_some() && set.kind == Kind::Vector && job.role != Role::Matte;
-                if !handed || matches!(fin, Some(Finish::Sketch(_))) {
+                let handed = fin.is_some() && job.role != Role::Matte;
+                if !handed || !matches!(fin, Some(Finish::Cutout(_))) {
                     land_all(&self.gpu, cut, &mut planned, &mut laid, writer, drawn, log, &mut counts)?;
                 }
-                let hand = match (fin, cut.as_mut(), sketch.as_mut()) {
-                    (Some(Finish::Cutout(f)), Some(ck), _) if handed => Some(Hand::Cut(ck, f)),
-                    (Some(Finish::Sketch(_)), _, Some(sk)) if handed => Some(Hand::Sketch(sk)),
+                let hand = match (fin, cut.as_mut(), sketch.as_mut(), sheet.as_mut()) {
+                    (Some(Finish::Cutout(f)), Some(ck), _, _) if handed => Some(Hand::Cut(ck, f)),
+                    (Some(Finish::Sketch(_)), _, Some(sk), _) if handed => Some(Hand::Sketch(sk)),
+                    (Some(Finish::Sheet(_)), _, Some(sk), Some(sh)) if handed => Some(Hand::Sheet(sh, sk)),
                     _ => None,
                 };
                 let (passes, pal) = self.look_job(kit, output, job, set, &staged, &cam, &wb, total, w, h, hand, &mut counts)?;
                 match (fin, key, path) {
-                    (Some(Finish::Sketch(fin)), Some(key), Some(path)) => {
+                    (Some(fin @ (Finish::Sketch(_) | Finish::Sheet(_))), Some(key), Some(path)) => {
                         let t = std::time::Instant::now();
                         let flight = Flight { id, frame: job.frame, key, path, extra: Vec::new() };
                         let sk = sketch.as_mut().context("no pencil kit")?;
                         if pal.is_none() {
                             bail!("{}: its passes were not handed over", flight.what());
                         }
-                        let done = sk.finish(&self.gpu, fin, &mut counts).with_context(|| flight.what())?;
+                        let done = if writer.taken() {
+                            let drawn = match (fin, sheet.as_mut()) {
+                                (Finish::Sketch(f), _) => sk.draw(&self.gpu, f, Some(&*writer), &mut counts),
+                                (Finish::Sheet(f), Some(sh)) => sh.draw(&self.gpu, sk, f, Some(&*writer), &mut counts),
+                                _ => bail!("no kit"),
+                            };
+                            let (at, picture) = drawn.with_context(|| flight.what())?;
+                            Done::Handed(picture.context("nobody takes it")?, at)
+                        } else {
+                            let read = match (fin, sheet.as_mut()) {
+                                (Finish::Sketch(f), _) => sk.finish(&self.gpu, f, &mut counts),
+                                (Finish::Sheet(f), Some(sh)) => sh.finish(&self.gpu, sk, f, &mut counts),
+                                _ => bail!("no kit"),
+                            };
+                            Done::Read(read.with_context(|| flight.what())?)
+                        };
                         land(flight, done, writer, drawn, &mut counts)?;
                         counts.finish_seconds += t.elapsed().as_secs_f64();
                     }
@@ -783,11 +830,11 @@ impl Renderer<'_> {
                                 let slot = ck.slot();
                                 // the job before laid, the one before it landed: this one's passes drawn meanwhile
                                 if let Some((f, l)) = laid.take() {
-                                    let done = crate::cutout_gpu::out_hand(&self.gpu, l, &mut counts).with_context(|| f.what())?;
+                                    let done = laid_out(&self.gpu, l, &mut counts).with_context(|| f.what())?;
                                     land(f, done, writer, drawn, &mut counts)?;
                                 }
                                 if let Some((f, p)) = planned.take() {
-                                    let l = ck.lay_hand(&self.gpu, p, &mut counts).with_context(|| f.what())?;
+                                    let l = ck.lay_hand(&self.gpu, p, Some(&*writer), &mut counts).with_context(|| f.what())?;
                                     OrderLog::note(log, &f, &l);
                                     laid = Some((f, l));
                                 }
@@ -796,13 +843,14 @@ impl Renderer<'_> {
                             }
                             _ => {
                                 let done = ck.finish(&self.gpu, &Passes::of(&passes)?, fin, &mut counts).with_context(|| flight.what())?;
-                                land(flight, done, writer, drawn, &mut counts)?;
+                                land(flight, Done::Read(done), writer, drawn, &mut counts)?;
                             }
                         }
                         counts.finish_seconds += t.elapsed().as_secs_f64();
                     }
                     _ => {
                         let t = std::time::Instant::now();
+                        let spool = spool.context("the request's looks name no spool to write their passes to")?;
                         wait_for_room(spool, limit)?;
                         write_passes(spool, id, &passes)?;
                         counts.time("spool", t);
@@ -827,7 +875,8 @@ impl Renderer<'_> {
         }
         counts.seconds = (t0.elapsed().as_secs_f64() * 100.0).round() / 100.0;
         counts.finish_seconds = (counts.finish_seconds * 100.0).round() / 100.0;
-        for t in [kit.times.as_mut(), cut.as_mut().and_then(|c| c.times.as_mut())].into_iter().flatten() {
+        for t in [kit.times.as_mut(), cut.as_mut().and_then(|c| c.times.as_mut()), sketch.as_mut().and_then(|s| s.times.as_mut()),
+                  sheet.as_mut().and_then(|s| s.times.as_mut())].into_iter().flatten() {
             for (k, v) in std::mem::take(&mut t.ms) {
                 *counts.phases.entry(k).or_default() += v / 1000.0;
             }
@@ -846,27 +895,39 @@ impl Renderer<'_> {
                 -> Result<(Vec<PassData>, Option<Handed>)> {
         let k = self.bake.k(job.frame).with_context(|| format!("frame {} is outside the clip", job.frame))?;
         let seed = frame_seed(job.frame);
-        let draws = self.look_draws(set, &staged.shown);
+        let draws = self.look_draws(kit, set, &staged.shown)?;
         let cam = *cam;
         let mut out = Vec::new();
         match set.kind {
             Kind::Silhouette => {
-                self.write_look_draws(kit, set, None)?;
+                self.write_look_draws(kit, set)?;
                 let flat = draws.of(&[Class::Subject, Class::Hard]);
+                if let Some(Hand::Sheet(sh, sk)) = hand {
+                    sh.begin(&self.gpu, sk, w as usize, h as usize, false);
+                    let (mut enc, ti) = self.wb_encode(kit, &cam, w, h, wb, total, seed, Mode::Flat, &flat, "flat")?;
+                    sh.hand_pass(&mut enc, &kit.targets[ti].pixels, Pass::Flat);
+                    self.submit_pass(kit, enc)?;
+                    for (class, holdout, mode, pass, name) in [(Class::Soft, &flat[..], Mode::Soft, Pass::Soft, "soft"),
+                                                               (Class::Type, &flat[..], Mode::Rgba, Pass::Type, "type"),
+                                                               (Class::Knock, &[], Mode::Rgba, Pass::Knock, "knock")] {
+                        let drawn = draws.of(&[class]);
+                        if !drawn.is_empty() {
+                            let (mut enc, ti) = self.ee_encode(kit, &cam, w, h, set.samples, seed, holdout, &drawn, mode, name)?;
+                            sh.hand_pass(&mut enc, &kit.targets[ti].pixels, pass);
+                            self.submit_pass(kit, enc)?;
+                        }
+                    }
+                    if let Some(rgba) = self.knocked_screen(kit, output, job, k, w, h)? {
+                        sh.load_screen(&self.gpu, &rgba);
+                    }
+                    return Ok((out, Some(Handed::Passes)));
+                }
                 out.push(self.wb_pass(kit, &cam, w, h, wb, total, seed, Mode::Flat, &flat, "flat")?);
                 if job.role == Role::Matte {
                     out.push(self.wb_pass(kit, &cam, w * SCALE, h * SCALE, wb, total, seed, Mode::Coverage,
                                           &draws.of(&[Class::Subject]), "matte")?);
                 }
-                if job.role == Role::Frame && crate::layers::screen_knockout_live(self.bake, output, job.frame) {
-                    // the cut's own frame: its knock-out screen type, reversed out of the figure (styles.Looks)
-                    if kit.screen.is_none() {
-                        let flat = crate::layers::Flat { frame: job.frame, k, figures: Vec::new(), keep: None,
-                                                          screen: Some((PathBuf::new(), true)), negative: None };
-                        kit.screen = self.flat_kit(output, std::slice::from_ref(&flat), &[])?;
-                    }
-                    let sk = kit.screen.as_mut().context("no screen kit")?;
-                    let bytes = self.screen_knock(sk, output, w, h, job.frame, k)?;
+                if let Some(bytes) = self.knocked_screen(kit, output, job, k, w, h)? {
                     out.push(PassData { name: "screen_knock", shape: vec![h as usize, w as usize, 4], kind: "u8", bytes });
                 }
                 let holdout = draws.of(&[Class::Subject, Class::Hard]);
@@ -894,26 +955,36 @@ impl Renderer<'_> {
                             sk.begin(&self.gpu, vw as usize, vh as usize, !typ.is_empty());
                             None
                         }
+                        Hand::Sheet(sh, sk) => {
+                            sh.begin(&self.gpu, sk, w as usize, h as usize, true);
+                            None
+                        }
                     };
                     let t = std::time::Instant::now();
-                    self.write_look_draws(kit, set, Some(&staged.shown))?;
-                    let (mut enc, ti) = self.id_encode(kit, &cam, vw, vh, seed, &subject)?;
+                    self.write_look_draws(kit, set)?;
+                    // the fast look's normals with the ids, when every draw is in both (none too faint for an id)
+                    let at_once = kit.fast.is_some() && subject.iter().all(|&di| kit.scene.alpha[di] >= 0.5);
+                    let (mut enc, ti) = self.id_encode(kit, &cam, vw, vh, seed, &subject, at_once)?;
                     let (idv, dv) = (kit.targets[ti].idv.clone(), kit.targets[ti].dv.clone());
                     mark(&mut kit.times, &mut enc, "id.stats");
                     match &hand {
                         Hand::Cut(ck, _) => ck.hand_ids(&self.gpu.device, &mut enc, &idv, &dv),
-                        Hand::Sketch(sk) => sk.hand_ids(&self.gpu.device, &mut enc, &idv, &dv),
+                        Hand::Sketch(sk) | Hand::Sheet(_, sk) => sk.hand_ids(&self.gpu.device, &mut enc, &idv, &dv),
                     }
                     let ids_at = self.submit_pass(kit, enc)?;
                     counts.time("id", t);
                     let t = std::time::Instant::now();
-                    let (mut enc, ti) = self.shade_encode(kit, &cam, vw, vh, wb, total, seed, set, &subject, &staged.shown)?;
+                    let (mut enc, ti) = if at_once {
+                        self.shade_encode_fast(kit, &cam, vw, vh, seed, set, &subject, true)?
+                    } else {
+                        self.shade_encode(kit, &cam, vw, vh, wb, total, seed, set, &subject, &staged.shown)?
+                    };
                     // the shade pass may have made its targets anew (its volumes grew): the views of these
                     let (idv, dv) = (kit.targets[ti].idv.clone(), kit.targets[ti].dv.clone());
                     mark(&mut kit.times, &mut enc, "pack");
                     match &mut hand {
                         Hand::Cut(ck, _) => ck.hand_pixels(&self.gpu.device, &mut enc, &kit.targets[ti].pixels, false, &idv, &dv),
-                        Hand::Sketch(sk) => sk.hand_pixels(&mut enc, &kit.targets[ti].pixels, false),
+                        Hand::Sketch(sk) | Hand::Sheet(_, sk) => sk.hand_pixels(&mut enc, &kit.targets[ti].pixels, false),
                     }
                     self.submit_pass(kit, enc)?;
                     counts.time("shade", t);
@@ -923,7 +994,7 @@ impl Renderer<'_> {
                         mark(&mut kit.times, &mut enc, "pack");
                         match &mut hand {
                             Hand::Cut(ck, _) => ck.hand_pixels(&self.gpu.device, &mut enc, &kit.targets[ti].pixels, true, &idv, &dv),
-                            Hand::Sketch(sk) => sk.hand_pixels(&mut enc, &kit.targets[ti].pixels, true),
+                            Hand::Sketch(sk) | Hand::Sheet(_, sk) => sk.hand_pixels(&mut enc, &kit.targets[ti].pixels, true),
                         }
                         self.submit_pass(kit, enc)?;
                         counts.time("tex", t);
@@ -931,20 +1002,21 @@ impl Renderer<'_> {
                     if !typ.is_empty() {
                         let t = std::time::Instant::now();
                         let (mut enc, ti) = self.ee_encode(kit, &cam, w, h, set.samples, seed, &subject, &typ, Mode::Rgba, "type")?;
-                        match &hand {
+                        match &mut hand {
                             Hand::Cut(ck, _) => ck.hand_type(&mut enc, &kit.targets[ti].pixels, (w * h) as u64),
                             Hand::Sketch(sk) => sk.hand_type(&mut enc, &kit.targets[ti].pixels),
+                            Hand::Sheet(sh, _) => sh.hand_pass(&mut enc, &kit.targets[ti].pixels, Pass::Type),
                         }
                         self.submit_pass(kit, enc)?;
                         counts.time("type", t);
                     }
                     return Ok((out, Some(match pal {
                         Some(pal) => Handed::Cut(pal, ids_at),
-                        None => Handed::Sketch,
+                        None => Handed::Passes,
                     })));
                 }
                 let t = std::time::Instant::now();
-                self.write_look_draws(kit, set, Some(&staged.shown))?;
+                self.write_look_draws(kit, set)?;
                 let (ids, depth) = self.id_pass(kit, &cam, vw, vh, seed, &subject)?;
                 out.push(ids);
                 out.push(depth);
@@ -971,15 +1043,30 @@ impl Renderer<'_> {
         Ok((out, None))
     }
 
+    /// The type on the screen that is knocked out of a silhouette's figure, straight RGBA: on a frame of the cut that
+    /// shows some.
+    fn knocked_screen(&mut self, kit: &mut LookKit, output: &str, job: &LookJob, k: usize, w: u32, h: u32) -> Result<Option<Vec<u8>>> {
+        if job.role != Role::Frame || !crate::layers::screen_knockout_live(self.bake, output, job.frame) {
+            return Ok(None);
+        }
+        if kit.screen.is_none() {
+            let flat = crate::layers::Flat { frame: job.frame, k, figures: Vec::new(), keep: None,
+                                              screen: Some((PathBuf::new(), true)), negative: None };
+            kit.screen = self.flat_kit(output, std::slice::from_ref(&flat), &[])?;
+        }
+        let sk = kit.screen.as_mut().context("no screen kit")?;
+        self.screen_knock(sk, output, w, h, job.frame, k).map(Some)
+    }
+
     /// Per class of the look, the draws of its meshes shown on the frame (camera-visible, with triangles).
-    fn look_draws(&self, set: &LookSet, shown: &[bool]) -> Draws {
-        let lit = self.bake.doc.lit.as_ref().expect("lit bake");
+    fn look_draws(&self, kit: &mut LookKit, set: &LookSet, shown: &[bool]) -> Result<Draws> {
+        let table = self.set_table(kit, set)?;
         let mut by_class: BTreeMap<u8, Vec<usize>> = BTreeMap::new();
         for (mi, m) in self.geo.meshes.iter().enumerate() {
             if !shown.get(mi).copied().unwrap_or(false) || !m.visible.camera {
                 continue;
             }
-            let Some(class) = set.class_of(lit.meshes[mi].record_name()) else { continue };
+            let Some(class) = table.class[mi] else { continue };
             let base = self.draw_base[mi] as usize;
             for di in base..base + m.slots.len() {
                 if self.draws[di].tri_count > 0 {
@@ -987,17 +1074,33 @@ impl Renderer<'_> {
                 }
             }
         }
-        Draws { by_class }
+        Ok(Draws { by_class })
     }
 
     /// The looks' per-draw records: a silhouette's flat colours; a vector look's material ids and Workbench texture
     /// colour (its image, UV slot and sampling, or its viewport colour and alpha).
-    fn write_look_draws(&self, kit: &LookKit, set: &LookSet, _shown: Option<&[bool]>) -> Result<()> {
+    fn write_look_draws(&self, kit: &mut LookKit, set: &LookSet) -> Result<()> {
+        let at = std::ptr::from_ref(set) as usize;
+        if kit.written != Some(at) {
+            let table = self.set_table(kit, set)?;
+            self.gpu.queue.write_buffer(&kit.draws_buf, 0, bytemuck::cast_slice(&table.draws));
+            kit.written = Some(at);
+        }
+        Ok(())
+    }
+
+    /// `set`'s table, made the first time it is asked for.
+    fn set_table(&self, kit: &mut LookKit, set: &LookSet) -> Result<std::rc::Rc<SetTable>> {
+        let at = std::ptr::from_ref(set) as usize;
+        if let Some(t) = kit.tables.get(&at) {
+            return Ok(t.clone());
+        }
         let lit = self.bake.lit()?;
+        let class: Vec<Option<Class>> = lit.meshes.iter().map(|m| set.class_of(m.record_name())).collect();
         let mut recs = vec![LookDrawGpu::default(); self.draws.len().max(1)];
         let image_index: BTreeMap<&str, usize> = self.mats.images.iter().enumerate().map(|(i, (n, _))| (n.as_str(), i)).collect();
         for (mi, m) in self.geo.meshes.iter().enumerate() {
-            let Some(class) = set.class_of(lit.meshes[mi].record_name()) else { continue };
+            let Some(class) = class[mi] else { continue };
             let shape = &self.geo.shapes[m.shape];
             let base = self.draw_base[mi] as usize;
             for (si, slot) in m.slots.iter().enumerate() {
@@ -1032,8 +1135,49 @@ impl Renderer<'_> {
                 }
             }
         }
-        self.gpu.queue.write_buffer(&kit.draws_buf, 0, bytemuck::cast_slice(&recs));
-        Ok(())
+        let table = std::rc::Rc::new(SetTable { class, draws: recs });
+        kit.tables.insert(at, table.clone());
+        Ok(table)
+    }
+
+    /// Lists of draws planned as multi-draws (`multi`), each in its order; with `whole` the runs of a mesh that touch
+    /// drawn as one, for a pass that reads only the mesh of a draw.
+    fn look_runs(&self, lists: &[&[usize]], whole: bool) -> (wgpu::Buffer, Vec<std::ops::Range<u32>>) {
+        let mut args: Vec<IndirectArgs> = Vec::new();
+        let mut runs = Vec::new();
+        for list in lists {
+            let first = args.len() as u32;
+            let mut last = u32::MAX;
+            for &di in *list {
+                let d = &self.draws[di];
+                let shape = &self.geo.shapes[self.geo.meshes[d.mesh as usize].shape];
+                let a = indirect(shape, d.first_tri, d.tri_count, di);
+                match args.last_mut() {
+                    Some(b) if whole && last == d.mesh && b.first_index + b.index_count == a.first_index => {
+                        b.index_count += a.index_count;
+                    }
+                    _ => args.push(a),
+                }
+                last = d.mesh;
+            }
+            runs.push(first..args.len() as u32);
+        }
+        if args.is_empty() {
+            args.push(IndirectArgs { index_count: 0, instance_count: 0, first_index: 0, base_vertex: 0, first_instance: 0 });
+        }
+        let buf = wgpu::util::DeviceExt::create_buffer_init(&self.gpu.device, &wgpu::util::BufferInitDescriptor {
+            label: Some("look draws"), contents: bytemuck::cast_slice(&args), usage: wgpu::BufferUsages::INDIRECT,
+        });
+        (buf, runs)
+    }
+
+    /// Draw a list `look_runs` planned, through sample 0.
+    fn multi(pass: &mut wgpu::RenderPass<'_>, (args, runs): &(wgpu::Buffer, Vec<std::ops::Range<u32>>), list: usize) {
+        let run = &runs[list];
+        if !run.is_empty() {
+            pass.set_immediates(0, bytemuck::bytes_of(&Immediate { draw: 0, sample: 0 }));
+            pass.multi_draw_indexed_indirect(args, run.start as u64 * INDIRECT_STRIDE, run.len() as u32);
+        }
     }
 
     /// The frame record and the samples of a pass through `cam` on a `w` x `h` picture (lights off, no motion blur).
@@ -1191,7 +1335,7 @@ impl Renderer<'_> {
     /// opaque into the depth alone (they only hide what is behind them).
     fn id_pass(&mut self, kit: &mut LookKit, cam: &Cam, w: u32, h: u32, seed: u32, draws: &[usize])
                -> Result<(PassData, PassData)> {
-        let (mut enc, ti) = self.id_encode(kit, cam, w, h, seed, draws)?;
+        let (mut enc, ti) = self.id_encode(kit, cam, w, h, seed, draws, false)?;
         resolve_marks(&mut kit.times, &mut enc);
         let ids = self.read_texture(kit, enc, ti, true)?;
         if let Some(t) = kit.times.as_mut() {
@@ -1214,7 +1358,9 @@ impl Renderer<'_> {
     }
 
     /// The id pass recorded into the targets' id and planar depth: (the encoder, the targets).
-    fn id_encode(&mut self, kit: &mut LookKit, cam: &Cam, w: u32, h: u32, seed: u32, draws: &[usize])
+    /// With `normals` the fast look's normals drawn in the same pass (no draw of them too faint for an id).
+    #[allow(clippy::too_many_arguments)]
+    fn id_encode(&mut self, kit: &mut LookKit, cam: &Cam, w: u32, h: u32, seed: u32, draws: &[usize], normals: bool)
                  -> Result<(wgpu::CommandEncoder, usize)> {
         let ti = self.look_targets(kit, w, h);
         self.look_frame(cam, w, h, &[Vec2::ZERO], seed);
@@ -1225,18 +1371,17 @@ impl Renderer<'_> {
         let mut enc = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("look ids") });
         let t = &kit.targets[ti];
         let bg = self.render_bg.as_ref().context("no render bind group")?;
-        let (opaque, faint): (Vec<usize>, Vec<usize>) = draws.iter().partition(|&&di| self.tex_alpha(di) >= 0.5);
+        let (opaque, faint): (Vec<usize>, Vec<usize>) = draws.iter().partition(|&&di| kit.scene.alpha[di] >= 0.5);
+        let runs = self.look_runs(&[&opaque, &faint], false);
         mark(&mut kit.times, &mut enc, "id.draw");
         {
             let (idv, dv) = (&t.idv, &t.dv);
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("look ids"),
-                color_attachments: &[
-                    Some(wgpu::RenderPassColorAttachment { view: &idv, depth_slice: None, resolve_target: None,
-                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } }),
-                    Some(wgpu::RenderPassColorAttachment { view: &dv, depth_slice: None, resolve_target: None,
-                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } }),
-                ],
+                color_attachments: &[idv, dv, &t.normals].map(|view| {
+                    Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } })
+                })[..if normals { 3 } else { 2 }],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &t.depth,
                     depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }),
@@ -1247,15 +1392,13 @@ impl Renderer<'_> {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, bg, &[]);
-            pass.set_bind_group(1, &t.draw_bg, &[]);
+            pass.set_bind_group(1, if normals { &t.draw_bg_pre } else { &t.draw_bg }, &[]);
             pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
-            pass.set_pipeline(&kit.id[cull]);
-            for &di in &opaque {
-                self.look_draw(&mut pass, di, 0);
-            }
-            pass.set_pipeline(&kit.id_depth[cull]);
-            for &di in &faint {
-                self.look_draw(&mut pass, di, 0);
+            pass.set_pipeline(if normals { &kit.all[cull] } else { &kit.id[cull] });
+            Self::multi(&mut pass, &runs, 0);
+            if !faint.is_empty() {
+                pass.set_pipeline(&kit.id_depth[cull]);
+                Self::multi(&mut pass, &runs, 1);
             }
         }
         Ok((enc, ti))
@@ -1275,7 +1418,7 @@ impl Renderer<'_> {
     fn shade_encode(&mut self, kit: &mut LookKit, cam: &Cam, w: u32, h: u32, wb: &[WbSample], total: f32, seed: u32,
                     set: &LookSet, draws: &[usize], shown: &[bool]) -> Result<(wgpu::CommandEncoder, usize)> {
         if kit.fast.is_some() {
-            return self.shade_encode_fast(kit, cam, w, h, seed, set, draws);
+            return self.shade_encode_fast(kit, cam, w, h, seed, set, draws, false);
         }
         let ti = self.look_targets(kit, w, h);
         let jitter: Vec<Vec2> = wb.iter().map(|s| s.jitter).collect();
@@ -1423,18 +1566,18 @@ impl Renderer<'_> {
 
     /// The fast shade pass (`look_fast`, look_fast.wgsl): one unjittered sample's normals (the id pass's raster, whose
     /// planar depth places each pixel in the world), the shadow map of the look's light fitted to the receivers they
-    /// show, and the light through it straight into the targets' pixels: (the encoder, the targets).
+    /// show, and the light through it straight into the targets' pixels: (the encoder, the targets). With `normals` the
+    /// id pass drew them already (`id_encode`).
     #[allow(clippy::too_many_arguments)]
-    fn shade_encode_fast(&mut self, kit: &mut LookKit, cam: &Cam, w: u32, h: u32, seed: u32, set: &LookSet, draws: &[usize])
-                         -> Result<(wgpu::CommandEncoder, usize)> {
+    fn shade_encode_fast(&mut self, kit: &mut LookKit, cam: &Cam, w: u32, h: u32, seed: u32, set: &LookSet, draws: &[usize],
+                         normals: bool) -> Result<(wgpu::CommandEncoder, usize)> {
         let ti = self.look_targets(kit, w, h);
         self.look_frame(cam, w, h, &[Vec2::ZERO], seed);
         self.write_look_light(kit, cam, set);
         let cull = self.workbench_cull() as usize;
-        let lit = self.bake.lit()?;
         // the subject's meshes that cast, as the volumes take them
-        let casting: Vec<usize> = draws.iter().copied()
-            .filter(|&di| casts_shadow(self.bake, lit.meshes[self.draws[di].mesh as usize].record_name())).collect();
+        let casting: Vec<usize> = draws.iter().copied().filter(|&di| kit.scene.casts[self.draws[di].mesh as usize]).collect();
+        let (seen, cast) = (self.look_runs(&[draws], false), self.look_runs(&[&casting], true));
         // the light's space: its direction of travel (write_look_light's, glTF world) and two axes across it
         let l = glam::Vec3::new(-set.light[0], -set.light[1], -set.light[2]).normalize_or(glam::Vec3::NEG_Y);
         let x = l.any_orthonormal_vector();
@@ -1465,8 +1608,8 @@ impl Renderer<'_> {
         });
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("look shade fast") });
         let bg = self.render_bg.as_ref().context("no render bind group")?;
-        mark(&mut kit.times, &mut enc, "shade.normals");
-        {
+        if !normals {
+            mark(&mut kit.times, &mut enc, "shade.normals");
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("look normals"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &t.normals, depth_slice: None, resolve_target: None,
@@ -1484,9 +1627,7 @@ impl Renderer<'_> {
             pass.set_bind_group(1, &t.draw_bg_pre, &[]);
             pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.set_pipeline(&kit.normals[cull]);
-            for &di in draws {
-                self.look_draw(&mut pass, di, 0);
-            }
+            Self::multi(&mut pass, &seen, 0);
         }
         mark(&mut kit.times, &mut enc, "shade.fit");
         {
@@ -1515,9 +1656,7 @@ impl Renderer<'_> {
             pass.set_bind_group(1, &fast.shadow_bg, &[]);
             pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.set_pipeline(&fast.shadow);
-            for &di in &casting {
-                self.look_draw(&mut pass, di, 0);
-            }
+            Self::multi(&mut pass, &cast, 0);
         }
         mark(&mut kit.times, &mut enc, "shade.light");
         {
@@ -1549,7 +1688,8 @@ impl Renderer<'_> {
         let device = &self.gpu.device;
         let t = &kit.targets[ti];
         let bg = self.render_bg.as_ref().context("no render bind group")?;
-        let (opaque, blended): (Vec<usize>, Vec<usize>) = draws.iter().partition(|&&di| self.tex_alpha(di) >= OPAQUE_TEX);
+        let (opaque, blended): (Vec<usize>, Vec<usize>) = draws.iter().partition(|&&di| kit.scene.alpha[di] >= OPAQUE_TEX);
+        let runs = self.look_runs(&[&opaque, &blended], false);
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("look tex fast") });
         mark(&mut kit.times, &mut enc, "tex.draw");
         {
@@ -1558,14 +1698,10 @@ impl Renderer<'_> {
             pass.set_bind_group(1, &t.draw_bg, &[]);
             pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.set_pipeline(&kit.tex[cull]);
-            for &di in &opaque {
-                self.look_draw(&mut pass, di, 0);
-            }
+            Self::multi(&mut pass, &runs, 0);
             if !blended.is_empty() {
                 pass.set_pipeline(&kit.tex_blend[cull]);
-                for &di in &blended {
-                    self.look_draw(&mut pass, di, 0);
-                }
+                Self::multi(&mut pass, &runs, 1);
             }
         }
         mark(&mut kit.times, &mut enc, "tex.film");
@@ -1972,6 +2108,9 @@ impl Renderer<'_> {
             depth: depth_state(DEPTH_FORMAT, true, gt, nost.clone()) }));
         let normals = both(&|cull| mk.pipe("look normals", PipeDesc { vs: "vs_look", fs: Some("fs_look_normal"),
             targets: vec![target(COLOR_FORMAT, None, all)], cull, depth: depth_state(STENCIL_FORMAT, true, gt, nost.clone()) }));
+        let everything = both(&|cull| mk.pipe("look ids and normals", PipeDesc { vs: "vs_look", fs: Some("fs_look_all"),
+            targets: vec![target(ID_FORMAT, None, all), target(DEPTHV_FORMAT, None, all), target(COLOR_FORMAT, None, all)], cull,
+            depth: depth_state(DEPTH_FORMAT, true, gt, nost.clone()) }));
         use wgpu::StencilOperation as Op;
         let always = wgpu::CompareFunction::Always;
         // the light runs away from the camera: counted where the volumes lie behind what is drawn (with caps). Written
@@ -2069,7 +2208,7 @@ impl Renderer<'_> {
         let file = rec.get("file").and_then(|f| f.as_str()).context("looks.lut: no file")?;
         let get = |k: &str| rec.get(k).and_then(|v| v.as_f64()).with_context(|| format!("looks.lut: no {k}"));
         let zero = rec.get("zero").and_then(|z| z.as_array()).map(|a| [0, 1, 2].map(|i| a.get(i).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32));
-        let lut = ViewLut::load(&bake.dir.join(file), get("n")? as usize, get("lo")? as f32, get("hi")? as f32, zero)?;
+        let lut = ViewLut::load(bake, file, get("n")? as usize, get("lo")? as f32, get("hi")? as f32, zero)?;
         let lut_buf = storage(device, "looks lut", bytemuck::cast_slice(&lut.data), wgpu::BufferUsages::empty());
         let usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
         let draws_buf = sized(device, "look draws", (self.draws.len().max(1) * std::mem::size_of::<LookDrawGpu>()) as u64, usage);
@@ -2081,7 +2220,11 @@ impl Renderer<'_> {
         let vol_args = sized(device, "look volume draws", 32, usage | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_SRC);
         let casts = sized(device, "look casting meshes", (self.geo.meshes.len().max(1) * 4) as u64, usage);
         let fast = if self.params.look_fast { Some(self.fast_kit()?) } else { None };
-        Ok(LookKit { flat, id, id_depth, normals, vol_fail, vol_pass, light, tex, tex_blend, emissive, draw_bgl, draws_buf,
+        let scene = std::rc::Rc::new(SceneTable {
+            alpha: (0..self.draws.len()).map(|di| self.tex_alpha(di)).collect(),
+            casts: self.bake.lit()?.meshes.iter().map(|m| casts_shadow(self.bake, m.record_name())).collect(),
+        });
+        Ok(LookKit { tables: BTreeMap::new(), written: None, scene, all: everything, flat, id, id_depth, normals, vol_fail, vol_pass, light, tex, tex_blend, emissive, draw_bgl, draws_buf,
                      light_buf, edges, caps, list_edges, list_caps, list_draw_bgl, list_bgl, edge_list, cap_list, vol_args,
                      casts, list_bgs: None, vol_static: None, wb_acc, ee_acc, acc_bgl, resolve, res_bgl, lut, lut_buf,
                      targets: Vec::new(), volumes: BTreeMap::new(), screen: None, times: LookTimes::new(&self.gpu), fast })
@@ -2272,10 +2415,11 @@ impl Renderer<'_> {
     /// The digest of everything a finished look job's picture is made from (`crate::digest`): each mesh of its look the
     /// camera sees, whether the frame shows it and if so its posing, records and draws (`Staged::meshes`); the camera;
     /// the job's look and role; the picture's size; its finish record but for its files; and when the look has objects
-    /// an EEVEE pass draws (type, soft, knock: the only passes whose shaders read them), the materials' values and the
-    /// frame's random seed. Two jobs of one digest finish as the same bytes.
+    /// an EEVEE pass draws (type, soft, knock: the only passes whose shaders read them), or the frame shows type knocked
+    /// out of the screen, the materials' values and the frame's random seed. Two jobs of one digest finish as the same
+    /// bytes.
     #[allow(clippy::too_many_arguments)]
-    fn job_digest(&self, staged: &Staged, cam: &Cam, job: &LookJob, set: &LookSet, fin: &Finish, w: u32, h: u32)
+    fn job_digest(&self, output: &str, staged: &Staged, cam: &Cam, job: &LookJob, set: &LookSet, fin: &Finish, w: u32, h: u32)
                   -> Result<[u64; 2]> {
         let lit = self.bake.lit()?;
         let mut d = Digest::new();
@@ -2292,23 +2436,28 @@ impl Renderer<'_> {
         cam.digest(&mut d);
         d.pod(&[job.set as u64, job.role as u64, w as u64, h as u64]);
         d.pod(&serde_json::to_vec(&fin.without_files())?);
-        if !(set.kind_type.is_empty() && set.soft.is_empty() && set.knock.is_empty()) {
+        let screen = set.kind == Kind::Silhouette && job.role == Role::Frame
+            && crate::layers::screen_knockout_live(self.bake, output, job.frame);
+        if screen || !(set.kind_type.is_empty() && set.soft.is_empty() && set.knock.is_empty()) {
             d.pod(&staged.params).u64(frame_seed(job.frame) as u64);
         }
         Ok(d.finish())
     }
 }
 
-/// A job's passes handed over where they are drawn (look_job): to the cut-out's kit with its record, or to the pencil's.
+/// A job's passes handed over where they are drawn (look_job): to the cut-out's kit with its record, to the pencil's, or
+/// to a sheet's and the pencil's that makes its masks.
 enum Hand<'a> {
     Cut(&'a mut CutoutKit, &'a crate::cutout::Finish),
     Sketch(&'a mut SketchKit),
+    Sheet(&'a mut SheetKit, &'a mut SketchKit),
 }
 
-/// What a job handed over left: the cut-out's palette and the submission its ids are packed in, or the pencil's passes.
+/// What a job handed over left: the cut-out's palette and the submission its ids are packed in, or its passes where the
+/// kit has them.
 enum Handed {
     Cut(Palette, wgpu::SubmissionIndex),
-    Sketch,
+    Passes,
 }
 
 /// A finished job in flight (draw_looks): its input's digest, its file and the files of later jobs whose whole input was
@@ -2327,17 +2476,50 @@ impl Flight {
     }
 }
 
-/// Queue a finished job's frame (`done`: width, height, RGBA rows) for its file, and copies of it for the files of the
-/// jobs that share its input; later jobs of that input find it in `drawn`.
-fn land(f: Flight, done: (u32, u32, Vec<u8>), writer: &mut Writer, drawn: &mut std::collections::HashMap<[u64; 2], Shared>,
+/// A finished job's frame: read back (width, height, RGBA rows), or handed over on the GPU by a submission.
+enum Done {
+    Read((u32, u32, Vec<u8>)),
+    Handed(crate::output::Handed, wgpu::SubmissionIndex),
+}
+
+/// A laid cut-out's frame: what it handed over, else read back.
+fn laid_out(gpu: &crate::gpu::Gpu, mut l: Laid, counts: &mut LookCounts) -> Result<Done> {
+    match l.handed.take() {
+        Some(picture) => Ok(Done::Handed(picture, l.index())),
+        None => crate::cutout_gpu::out_hand(gpu, l, counts).map(Done::Read),
+    }
+}
+
+/// Queue a finished job's frame for its file (or give it to who takes it on the GPU), and copies of it for the files of
+/// the jobs that share its input; later jobs of that input find it in `drawn`.
+fn land(f: Flight, done: Done, writer: &mut Writer, drawn: &mut std::collections::HashMap<[u64; 2], Shared>,
         counts: &mut LookCounts) -> Result<()> {
     let t = std::time::Instant::now();
-    let (fw, fh, rgba) = done;
     let depth = writer.depth();
-    let shared = writer.push_shared(f.path, fw, fh, Pixels::Rgbx(rgba), depth)?;
-    for to in f.extra {
-        writer.copy(&shared, to, depth)?;
-    }
+    // where pictures are handed over each of the same ones is given by itself: the first may be read and let go of before
+    // another is made from it
+    let shared = match done {
+        Done::Read((fw, fh, rgba)) => {
+            if writer.taken() {
+                for to in f.extra {
+                    writer.push_shared(to, fw, fh, Pixels::Rgbx(rgba.clone()), depth)?;
+                }
+                writer.push_shared(f.path, fw, fh, Pixels::Rgbx(rgba), depth)?
+            } else {
+                let first = writer.push_shared(f.path, fw, fh, Pixels::Rgbx(rgba), depth)?;
+                for to in f.extra {
+                    writer.copy(&first, to, depth)?;
+                }
+                first
+            }
+        }
+        Done::Handed(picture, at) => {
+            for to in f.extra {
+                writer.give(to, picture.clone(), at.clone());
+            }
+            writer.give(f.path, picture, at)
+        }
+    };
     drawn.insert(f.key, shared);
     counts.time("write", t);
     counts.finished += 1;
@@ -2389,14 +2571,14 @@ fn land_all(gpu: &crate::gpu::Gpu, cut: &mut Option<CutoutKit>, planned: &mut Op
             laid: &mut Option<(Flight, Laid)>, writer: &mut Writer, drawn: &mut std::collections::HashMap<[u64; 2], Shared>,
             log: &mut Option<OrderLog>, counts: &mut LookCounts) -> Result<()> {
     if let Some((f, l)) = laid.take() {
-        let done = crate::cutout_gpu::out_hand(gpu, l, counts).with_context(|| f.what())?;
+        let done = laid_out(gpu, l, counts).with_context(|| f.what())?;
         land(f, done, writer, drawn, counts)?;
     }
     if let Some((f, p)) = planned.take() {
         let ck = cut.as_mut().context("no cut-out kit")?;
-        let l = ck.lay_hand(gpu, p, counts).with_context(|| f.what())?;
+        let l = ck.lay_hand(gpu, p, Some(&*writer), counts).with_context(|| f.what())?;
         OrderLog::note(log, &f, &l);
-        let done = crate::cutout_gpu::out_hand(gpu, l, counts).with_context(|| f.what())?;
+        let done = laid_out(gpu, l, counts).with_context(|| f.what())?;
         land(f, done, writer, drawn, counts)?;
     }
     Ok(())
@@ -2557,5 +2739,44 @@ mod tests {
         // an open edge's far vertex stands in for the missing face's
         let open = e.iter().find(|x| (x[1], x[2]) == (0, 1)).unwrap();
         assert_eq!(open[0], open[3]);
+    }
+
+    /// A reader so fast that it has let go of every picture before another is asked for.
+    #[derive(Default)]
+    struct Fast(std::sync::Mutex<Vec<PathBuf>>);
+
+    impl crate::output::Take for Fast {
+        fn coming(&self, _: Vec<PathBuf>) {}
+        fn put(self: std::sync::Arc<Self>, path: PathBuf, _: crate::output::Handed) {
+            self.0.lock().unwrap().push(path);
+        }
+        fn again(self: std::sync::Arc<Self>, _: &Path, _: &Path) -> bool {
+            false
+        }
+        fn room(&self, _: usize) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn every_frame_of_the_same_picture_is_handed_over_to_a_reader_that_keeps_none() {
+        let Ok(gpu) = crate::gpu::Gpu::new() else {
+            eprintln!("no card, skipped");
+            return;
+        };
+        let words = || gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size: 16, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false,
+        });
+        let handed = Done::Handed(crate::output::Handed { size: (2, 2), words: words(), grey: None, at: None }, gpu.queue.submit([]));
+        for done in [handed, Done::Read((2, 2, vec![0; 16]))] {
+            let (mut writer, take) = (Writer::new(1).unwrap(), std::sync::Arc::new(Fast::default()));
+            writer.taken_by(&gpu, take.clone());
+            let files: Vec<PathBuf> = (1..=3).map(|f| format!("{f:05}.png").into()).collect();
+            let flight = Flight { id: 0, frame: 1, key: [0; 2], path: files[0].clone(), extra: files[1..].to_vec() };
+            land(flight, done, &mut writer, &mut Default::default(), &mut LookCounts::default()).unwrap();
+            let mut came = take.0.lock().unwrap().clone();
+            came.sort();
+            assert_eq!(came, files);
+        }
     }
 }

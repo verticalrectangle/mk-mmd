@@ -1,6 +1,6 @@
 --!strict
 -- Block mk.review: a NAME.review.toml opened in Tern (its Files pane, `tern open`) becomes the review page mk serves
--- (mkmmd/site, docs/design.md: The site): this block runs `mk review open --replace` so the page takes its place, and
+-- (site, docs/design.md: The site): this block runs `mk review open --replace` so the page takes its place, and
 -- says why when it cannot. Agents open reviews with `mk review open` themselves, beside their own pane.
 
 local ui = tern.ui

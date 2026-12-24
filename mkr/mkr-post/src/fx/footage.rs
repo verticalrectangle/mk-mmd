@@ -1,4 +1,4 @@
-//! footage: the figure as a sticker over a video clip (mkmmd.framefx.FrameFx._footage; mkmmd.gpufx.footage works out
+//! footage: the figure as a sticker over a video clip (framefx.FrameFx._footage; footage works out
 //! the clip's frame, its fit and the figure's map). The clip's frame comes decoded and fitted by Python (OpenCV, as the
 //! CPU path reads it: Input::Rgb); a cover fills the picture, a contained one is laid on its back (a colour, or the
 //! picture as it reaches the op); the figure is pasted over it with its edge and shadow (fx/figure.rs), worked out over
@@ -9,12 +9,14 @@ use std::sync::Arc;
 use anyhow::Result;
 use serde::Deserialize;
 
+use super::collage::{self, Dyed, Prints};
 use super::figure::{self, Cutout, Edge, Shadow};
+use super::mandala::Back;
 use super::plane::Area;
 use super::{Ctx, Decoded, Drawn, Effect, Input};
 
-/// The clip's frame as mkmmd.footage.fitted leaves it: rgb24 bytes of `size` (w, h) in the file at `path`, removed once
-/// read unless `keep` (a frame the run's outputs share: mkmmd.gpufx.footage.Kept, removed by mk post).
+/// The clip's frame as footage.fitted leaves it: rgb24 bytes of `size` (w, h) in the file at `path`, removed once
+/// read unless `keep` (a frame the run's outputs share: footage.Kept, removed by mk post).
 #[derive(Debug, Clone, Deserialize)]
 pub struct Clip {
     pub path: String,
@@ -24,7 +26,7 @@ pub struct Clip {
 }
 
 impl Clip {
-    fn input(&self) -> Input {
+    pub(super) fn input(&self) -> Input {
         Input::Rgb { path: self.path.clone(), size: self.size, keep: self.keep }
     }
 }
@@ -35,13 +37,10 @@ pub struct Footage {
     pub clip: Clip,
     #[serde(default)]
     pub at: [u32; 2],
-    /// Round a contained clip: a colour, or None for the picture as it reaches the op.
-    #[serde(default)]
-    pub back: Option<[f32; 3]>,
+    /// Round a contained clip.
+    pub back: Back,
     pub figure: Cutout,
-    /// The figure in a flat colour; None: as its picture shows it.
-    #[serde(default)]
-    pub fill: Option<[f32; 3]>,
+    pub fill: Dyed,
     #[serde(default)]
     pub edge: Option<Edge>,
     #[serde(default)]
@@ -65,17 +64,16 @@ impl Effect for Footage {
         if (vw, vh) == (w, h) {
             figure::unpack(cx, &clip, &dst, w, h);
         } else {
-            match self.back {
-                Some(c) => figure::fill(cx, &dst, w, h, c),
-                None => figure::copy(cx, &src, &dst, w, h),
-            }
+            collage::back(cx, &dst, &self.back);
             figure::blit(cx, &clip, (vw, vh), &dst, (w, h), self.at);
         }
         cx.mark("footage clip");
         // the figure over the box it, its ring and its shadow reach; none of it: nothing laid
         let reach = figure::paste_reach(self.edge.as_ref(), self.shadow.as_ref());
+        let print = if let Dyed::Print(s) = &self.fill { Some(s) } else { None };
         let at = match figure::support(cx, &self.figure, &files[1]) {
             Some(None) => None,
+            _ if print.is_some() => Some(Area::whole(w, h)),
             Some(Some([x0, y0, x1, y1])) => Some(Area::of((w, h), [x0.saturating_sub(reach), y0.saturating_sub(reach),
                                                                    (x1 + reach).min(w), (y1 + reach).min(h)])),
             None => Some(Area::whole(w, h)),
@@ -83,8 +81,17 @@ impl Effect for Footage {
         if let Some(at) = at {
             let cov = cx.scratch("figure.cov", at.bytes());
             let rgb = cx.scratch("figure.rgb", at.bytes4());
-            figure::cut_box(cx, &self.figure, &files[1..], &at, &cov, self.fill.is_none().then_some(&rgb));
-            figure::paste_figure(cx, &dst, &at, &cov, &rgb, self.fill, self.edge.as_ref(), self.shadow.as_ref());
+            let plates = print.map(|s| Prints::default().of(cx, 0, &self.figure, &files[1..], &s.bands)).transpose()?;
+            let flat = match &self.fill {
+                Dyed::Picture => None,
+                Dyed::Flat(c) => Some(*c),
+                Dyed::Print(s) => s.inks.get(1).copied(),
+            };
+            figure::cut_box(cx, &self.figure, &files[1..], &at, &cov, flat.is_none().then_some(&rgb));
+            figure::paste_figure(cx, &dst, &at, &cov, &rgb, flat, self.edge.as_ref(), self.shadow.as_ref());
+            if let (Some(s), Some(plates)) = (print, plates) {
+                collage::printed(cx, &dst, &cov, plates, s)?;
+            }
         }
         if self.strength < 1.0 {
             figure::mix(cx, &src, &dst, w, h, self.strength);

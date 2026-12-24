@@ -55,6 +55,8 @@
 //! (`use_rotation` with `orient_weight` > 0), trees on different root bones sharing bones. iTaSC (`ik_type`) is the
 //! caller's to refuse.
 
+mod lanes;
+
 use crate::bone::{inverse_f32, mul_f32, quat_as_is_mat3_f32};
 use crate::conspace::{normalized_quat_f32, slerp_f32};
 use crate::math::{DMat3, DVec3};
@@ -262,15 +264,7 @@ pub struct Scratch {
     out: Vec<Mat4>,
 }
 
-/// [`solve`] in `scratch` (the same arithmetic): no allocation once it has grown to the largest tree.
-pub fn solve_into<'s>(
-    world: &Mat4,
-    root_parent: Option<&RootParent>,
-    bones: &[Bone],
-    goals: &[Goal],
-    iterations: u32,
-    scratch: &'s mut Scratch,
-) -> Result<&'s [Mat4]> {
+fn check(bones: &[Bone], goals: &[Goal]) -> Result<()> {
     ensure!(!bones.is_empty(), "an IK tree without bones");
     for (i, b) in bones.iter().enumerate() {
         match b.parent {
@@ -287,6 +281,19 @@ pub fn solve_into<'s>(
     if goals.iter().any(|g| g.use_stretch) && bones.iter().any(|b| b.joint.stretch > 0.0) {
         bail!("IK stretch (use_stretch with a bone's ik_stretch > 0) is not implemented");
     }
+    Ok(())
+}
+
+/// [`solve`] in `scratch` (the same arithmetic): no allocation once it has grown to the largest tree.
+pub fn solve_into<'s>(
+    world: &Mat4,
+    root_parent: Option<&RootParent>,
+    bones: &[Bone],
+    goals: &[Goal],
+    iterations: u32,
+    scratch: &'s mut Scratch,
+) -> Result<&'s [Mat4]> {
+    check(bones, goals)?;
     // Blender skips a tree none of whose constraints has influence: its bones keep their poses before IK, bit for bit
     if goals.iter().all(|g| g.influence == 0.0) {
         scratch.out.clear();
@@ -301,6 +308,92 @@ pub fn solve_into<'s>(
     scratch.segs = s.segs;
     scratch.tasks = s.tasks;
     Ok(&scratch.out)
+}
+
+/// Trees solved together, none reading another's result: each as [`solve`] solves it, bit for bit, those of one shape
+/// four at a time. Kept and cleared, it allocates no more once it has grown.
+#[derive(Default)]
+pub struct Batch {
+    jobs: Vec<Job>,
+    used: usize,
+    jac: Jacobian,
+    svd: Svd,
+}
+
+#[derive(Default)]
+struct Job {
+    solver: Solver,
+    bones: Vec<Bone>,
+    root: Option<RootParent>,
+    iterations: u32,
+    /// None of its constraints has influence: its bones keep their poses.
+    held: bool,
+}
+
+impl Batch {
+    pub fn clear(&mut self) {
+        self.used = 0;
+    }
+    /// Adds a tree ([`solve`]'s arguments): it is number 0, 1, ... in the order added.
+    pub fn add(&mut self, world: &Mat4, root: Option<RootParent>, bones: impl Iterator<Item = Bone>, goals: &[Goal], iterations: u32) -> Result<()> {
+        if self.used == self.jobs.len() {
+            self.jobs.push(Job::default());
+        }
+        let j = &mut self.jobs[self.used];
+        j.bones.clear();
+        j.bones.extend(bones);
+        check(&j.bones, goals)?;
+        (j.root, j.iterations) = (root, iterations);
+        j.held = goals.iter().all(|g| g.influence == 0.0);
+        if !j.held {
+            let (segs, tasks) = (std::mem::take(&mut j.solver.segs), std::mem::take(&mut j.solver.tasks));
+            j.solver = Solver::new(world, root.as_ref(), &j.bones, goals, segs, tasks);
+        }
+        self.used += 1;
+        Ok(())
+    }
+    pub fn run(&mut self) {
+        let Batch { jobs, used, jac, svd } = self;
+        let mut left: Vec<(&mut Solver, u32)> = Vec::with_capacity(*used);
+        for j in jobs[..*used].iter_mut().filter(|j| !j.held) {
+            #[cfg(target_arch = "x86_64")]
+            if lanes::shape(&j.solver).is_some() {
+                left.push((&mut j.solver, j.iterations));
+                continue;
+            }
+            j.solver.run(j.iterations, jac, svd);
+        }
+        #[cfg(target_arch = "x86_64")]
+        while let Some(first) = left.pop() {
+            let mut group = vec![first];
+            let mut i = 0;
+            while i < left.len() {
+                if lanes::alike(left[i].0, group[0].0) {
+                    group.push(left.swap_remove(i));
+                } else {
+                    i += 1;
+                }
+            }
+            // SAFETY: `shape` found AVX2.
+            unsafe {
+                match group[0].0.dofs {
+                    3 => lanes::run::<3>(&mut group),
+                    6 => lanes::run::<6>(&mut group),
+                    _ => lanes::run::<9>(&mut group),
+                }
+            }
+        }
+    }
+    /// Tree `i`'s bones' poses.
+    pub fn poses(&self, i: usize, out: &mut Vec<Mat4>) {
+        let j = &self.jobs[i];
+        if j.held {
+            out.clear();
+            out.extend(j.bones.iter().map(|b| b.pose));
+        } else {
+            j.solver.poses(j.root.as_ref(), &j.bones, out);
+        }
+    }
 }
 
 // ------------------------------------------------------------------------------------------------- the segments
@@ -830,6 +923,7 @@ struct Task {
     clamp: f64,
 }
 
+#[derive(Default)]
 struct Solver {
     segs: Vec<Seg>,
     tasks: Vec<Task>,
@@ -1784,6 +1878,68 @@ mod tests {
             let sigma: Vec<u64> = svd.sigma.iter().map(|x| x.to_bits()).collect();
             assert_eq!(sigma, want[1], "case {case}: singular values");
             assert_eq!(rows(v, n), want[2], "case {case} ({m} x {n}): V");
+        }
+    }
+
+    /// Chains of every shape the lanes take, and of some they do not, in one batch: each as solved alone.
+    #[test]
+    fn a_batch_is_each_tree_alone() {
+        use super::*;
+        let x = std::cell::Cell::new(11u64);
+        let r = || {
+            x.set(x.get().wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407));
+            ((x.get() >> 40) as f32 / (1u64 << 24) as f32) * 2.0 - 1.0
+        };
+        let mut batch = Batch::default();
+        for round in 0..40 {
+            batch.clear();
+            let mut alone = Vec::new();
+            for k in 0..14 {
+                let shape: &[bool] = [&[true][..], &[true, false, true], &[true, true, true], &[true, true], &[true, false, true, true, false]][(k + round) % 5];
+                let turn = |s: f32| glam::Quat::from_euler(glam::EulerRot::XYZ, r() * s, r() * s, r() * s);
+                let mut bones: Vec<Bone> = Vec::new();
+                let mut at = Mat4::IDENTITY;
+                for (i, &free) in shape.iter().enumerate() {
+                    let rest = turn(1.0);
+                    let length = 0.3 + 0.1 * i as f32;
+                    at *= Mat4::from_quat(rest * turn(if k % 3 == 0 { 0.0 } else { 0.8 }));
+                    let joint = Joint {
+                        lock: [!free; 3],
+                        limit: [k == 13; 3],
+                        min: [-0.5; 3],
+                        max: [0.5; 3],
+                        stiffness: [if k % 4 == 1 { 0.3 } else { 0.0 }; 3],
+                        stretch: 0.0,
+                    };
+                    bones.push(Bone { parent: i.checked_sub(1), matrix: Mat3::from_quat(rest), pose: at, length, joint });
+                    at *= Mat4::from_translation(Vec3::Y * length);
+                }
+                let world = Mat4::from_rotation_translation(turn(3.0), Vec3::new(1.0, 2.0, 0.5));
+                let target = if k == 5 { (world * at).w_axis.truncate() } else { world.transform_point3(Vec3::new(r(), r(), r())) };
+                let pole = (k % 5 == 2).then(|| Pole { position: Vec3::new(r(), r(), r()) * 3.0, angle: 0.3 });
+                let goals = [Goal {
+                    tip: shape.len() - 1,
+                    target,
+                    pole,
+                    weight: 1.0,
+                    influence: [1.0, 0.6, 0.0][(k + round / 3) % 3],
+                    use_location: true,
+                    use_rotation: false,
+                    orient_weight: 0.0,
+                    use_stretch: false,
+                }];
+                let root = (k % 2 == 0).then(|| RootParent { pose: Mat4::from_quat(turn(1.0)) });
+                let n = [100, 500, 7][k % 3];
+                alone.push(solve(&world, root.as_ref(), &bones, &goals, n).unwrap());
+                batch.add(&world, root, bones.iter().copied(), &goals, n).unwrap();
+            }
+            batch.run();
+            let mut out = Vec::new();
+            for (i, a) in alone.iter().enumerate() {
+                batch.poses(i, &mut out);
+                let bits = |m: &[Mat4]| m.iter().flat_map(|m| m.to_cols_array()).map(f32::to_bits).collect::<Vec<_>>();
+                assert_eq!(bits(a), bits(&out), "tree {i} of round {round}");
+            }
         }
     }
 }

@@ -8,13 +8,11 @@ publish.workspace = true
 
 [lib]
 path = "src/lib.rs"
-# `cdylib`: the library Python loads (`mkmmd/native/rig.py`, feature `cabi`).
-crate-type = ["rlib", "cdylib"]
 
 # One feature a module, so a module builds and tests alone while the others are being written:
 #   cargo test -p mkr-rig --no-default-features --features fcurve
 [features]
-default = ["fcurve", "bone", "object", "conspace", "con_copy", "con_track", "ik", "shapes", "curve", "scene", "truth", "frame", "nla", "anim", "values", "eval", "bakerows", "scenediff", "cabi", "bend"]
+default = ["fcurve", "bone", "object", "conspace", "con_copy", "con_track", "ik", "shapes", "curve", "scene", "truth", "frame", "nla", "anim", "values", "eval", "bakerows", "scenediff", "handles", "held", "bend"]
 fcurve = []
 bone = []
 object = []
@@ -26,7 +24,7 @@ follow_path = []
 ik = []
 shapes = []
 curve = []
-scene = []
+scene = ["dep:memmap2"]
 truth = []
 frame = []
 nla = []
@@ -38,21 +36,19 @@ curvemesh = ["scene"]
 meshcache = ["scene", "dep:memmap2"]
 ribbonmesh = ["curvemesh"]
 bakerows = ["frame", "anim", "scene", "truth", "eval", "curvemesh", "meshcache", "ribbonmesh", "skin", "clip", "dep:memmap2"]
-# Layer 3: two scene files compared; a mesh's evaluated vertices; the C interface Python calls.
+# Two scene files compared; a mesh's evaluated vertices.
 scenediff = ["scene"]
 skin = ["meshcache", "frame", "bone"]
 # The bend fit (normals that bend with a deforming mesh) and `mkr-rig bend`.
 bend = ["skin"]
-cabi = ["eval", "scene", "fcurve", "skin", "curvemesh", "handles", "held"]
 # The clip stage's depth search; the stepped stage's holds of curves.
 clip = []
 handles = []
 held = ["fcurve", "handles"]
 
 # The command line of the evaluator: `mkr-rig check SCENE TRUTH` (docs/native_build.md).
-[[bin]]
-name = "mkr-rig"
-path = "src/bin/mkr-rig.rs"
+[[example]]
+name = "scene"
 required-features = ["eval", "truth", "bakerows"]
 
 [dependencies]
@@ -61,7 +57,7 @@ bytemuck.workspace = true
 glam.workspace = true
 rayon.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 memmap2 = { workspace = true, optional = true }
 
 [dev-dependencies]

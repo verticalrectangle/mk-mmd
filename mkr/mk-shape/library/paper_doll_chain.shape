@@ -1,0 +1,592 @@
+"""Props), sized round a figure 1.5 m tall.
+
+    [[prop]]
+    name = "pointer"
+    card = "library:paper_pointer"
+    attach = "<cast>:wrist.R"                    # in a hand (use.grip `handle`); its tip: "pointer:tip"
+    slots = { tip = "star" }
+
+    [[prop]]
+    name = "stamp"
+    card = "library:paper_stamp"                 # its face: "stamp:face"
+
+    [[prop]]
+    name = "hat"
+    card = "library:paper_party_hat"
+    attach = "<cast>:head"
+
+    [[prop]]
+    name = "dolls"
+    card = "library:paper_doll_chain"
+    at = [0.0, 0.1, 0.0]
+    slots = { picture = "pictures/her_arms_out.png", count = 4, open = [[7.0436, 0], [8.1652, 4]], hop = [8.39],
+              hats = 23.025, step = 12 }
+
+    [[prop]]
+    name = "mask"
+    card = "library:paper_stick_mask"            # key its root (location, rotation_euler) to work it
+    slots = { picture = "pictures/face.png", height = 0.3, stick = 0.9 }
+
+The pointer: `<name>_stick` (turned wood, its cap and its tape), `<name>_tip` (the paper star or hand), the empty
+`<name>_tip_point`. The stamp: `<name>_stamp` (block, neck, knob, rubber) and `<name>_relief` (the hanamaru in relief on
+its face). The hat: `<name>_hat`. The chain: the empty `<name>_body` (the hop: its location z and scale z) and under it
+per side and place `<name>_R<p>` / `<name>_L<p>` (a doll: its origin the hand it hangs on, turned about z as it
+unfolds, keyed on the `step` grid), its hat `<name>_R<p>_hat` (hidden until `hats`), the empties `<name>_hand_R`,
+`<name>_hand_L` on the end dolls' free hands. The stick mask: `<name>_card` (the printed card) and `<name>_stick` (the
+dowel). Card and paper are flat on purpose (`mk_form_exempt`) but the turned pieces (the sticks, the stamp, the hat's
+cone)."""
+import math
+
+import numpy as np
+
+EARLY = 0.02                    # what lands on a moment is there this much before its held step starts (land)
+
+
+# ===================================================================================================================
+# motion (clip seconds t, arrays)
+# ===================================================================================================================
+def land(opts, t):
+    """When what lands on clip second t must be there: with `step`, a hair (EARLY, more than half a frame) before the
+    step of the set's grid that is held on t's frame (the last step at or before t: up to 1 / `step` s early, which is
+    ON the moment in a picture that changes `step` times a second); without it, a hair before t."""
+    step = opts["step"]
+    if step > 0.0:
+        t = opts["step_from"] + math.floor((t - opts["step_from"]) * step + 1e-6) / step
+    return t - EARLY
+
+
+CARD_RIM = 0.006               # the white card left round a picture's figure when it is cut out
+
+
+def _err(msg):
+    return ValueError(f"paper_theatre: {msg}")
+
+
+def _grow(m, k):
+    """The mask m grown by k pixels all round (an octagon: steps across and diagonal in turn), nothing wrapping."""
+    m = np.asarray(m, bool).copy()
+    for i in range(k):
+        n = m.copy()
+        n[1:] |= m[:-1]
+        n[:-1] |= m[1:]
+        n[:, 1:] |= m[:, :-1]
+        n[:, :-1] |= m[:, 1:]
+        if i % 2:
+            n[1:, 1:] |= m[:-1, :-1]
+            n[1:, :-1] |= m[:-1, 1:]
+            n[:-1, 1:] |= m[1:, :-1]
+            n[:-1, :-1] |= m[1:, 1:]
+        m = n
+    return m
+
+
+def card_outline(front, back, mpp, axis, rim=CARD_RIM, px=0.004):
+    """A picture card's outline (n, 2) in metres, counter-clockwise, x = 0 on her axis and z = 0 on the bottom edge (her
+    seat): round the front picture's figure and the back's mirrored (`front`, `back` their alphas (h, w), row 0 the
+    top, of one size; `mpp` metres a pixel, `axis` the column of her vertical axis), grown by `rim` of white card all
+    round but along the bottom edge."""
+    F, B = np.asarray(front, float), np.asarray(back, float)
+    if F.shape != B.shape:
+        raise _err(f"cafe.stage.cards: the front picture is {F.shape[1]} x {F.shape[0]} px, the back "
+                   f"{B.shape[1]} x {B.shape[0]}: they are cut as one card")
+    h, w = F.shape
+    k = int(math.ceil(rim / mpp))
+    m = _grow(np.pad((F > 0.5) | (B[:, ::-1] > 0.5), k), k)
+    m[h + k:] = False                                      # nothing under her seat
+    xs = np.arange(-(axis + k) * mpp - 3 * px, (w + k - axis) * mpp + 3 * px, px)
+    zs = np.arange(-3 * px, (h + k) * mpp + 3 * px, px)
+    X, Z = np.meshgrid(xs, zs)
+    G = _bilinear(m.astype(float), h + k - Z / mpp - 0.5, axis + k + X / mpp - 0.5) - 0.5
+    loops = geo.contours(G, xs, zs)
+    if not loops:
+        raise _err("cafe.stage.cards: a picture's figure came out empty")
+    return resample(ccw(max(loops, key=lambda L: abs(polygon_area(L)))), 0.006)
+
+
+def _bilinear(A, row, col):
+    """A (h, w) sampled at fractional (row, col), 0 outside."""
+    h, w = A.shape
+    P = np.pad(A, 1)
+    r, c = np.clip(row + 1.0, 0.0, h + 0.999), np.clip(col + 1.0, 0.0, w + 0.999)
+    i, j = np.floor(r).astype(int), np.floor(c).astype(int)
+    fr, fc = r - i, c - j
+    i1, j1 = np.minimum(i + 1, h + 1), np.minimum(j + 1, w + 1)
+    return (P[i, j] * (1 - fr) * (1 - fc) + P[i1, j] * fr * (1 - fc) + P[i, j1] * (1 - fr) * fc + P[i1, j1] * fr * fc)
+
+
+def card_uv(V, mpp, axis, shape, back=False):
+    """uv (n, 2) of a card's points V (n, 3) in its frame (x across from her axis, z up from the bottom edge) on its
+    picture of `shape` (h, w); the back's picture flipped left to right (seen from behind, as it was drawn)."""
+    h, w = shape
+    V = np.asarray(V, float)
+    u = np.clip((axis + V[:, 0] / mpp) / w, 0.0, 1.0)
+    return np.stack([1.0 - u if back else u, np.clip(V[:, 2] / (mpp * h), 0.0, 1.0)], 1)
+
+
+def on_card(rgba, paper):
+    """A picture printed on white card: its colours laid over `paper` (display-space RGB, the card's) by its alpha,
+    opaque, so the card's rim round the figure is the card's own paper."""
+    P = np.asarray(rgba, float)
+    a = P[..., 3:4]
+    out = np.ones(P.shape)
+    out[..., :3] = P[..., :3] * a + np.asarray(paper, float)[:3] * (1.0 - a)
+    return out
+
+
+# ===================================================================================================================
+# options and colours
+# ===================================================================================================================
+def _number(v, what, lo=None, hi=None):
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)):
+        raise ValueError(f"paper_theatre: {what} = {v!r} is not a number")
+    v = float(v)
+    if (lo is not None and v < lo) or (hi is not None and v > hi):
+        raise ValueError(f"paper_theatre: {what} = {v:g} is out of range ({lo:g} .. {hi:g})")
+    return v
+
+
+# ===================================================================================================================
+# 2D drawing: shapes as fields (positive inside), outlines by marching squares
+# ===================================================================================================================
+def polygon_area(P):
+    P = np.asarray(P, float)
+    return 0.5 * float(np.sum(P[:, 0] * np.roll(P[:, 1], -1) - np.roll(P[:, 0], -1) * P[:, 1]))
+
+
+def ccw(P):
+    P = np.asarray(P, float)
+    return P if polygon_area(P) > 0 else P[::-1].copy()
+
+
+def resample(P, step):
+    """Points every `step` along the closed polygon P (from its first point)."""
+    P = np.asarray(P, float)
+    Q = np.vstack([P, P[:1]])
+    s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(Q, axis=0), axis=1))])
+    n = max(int(round(s[-1] / step)), 8)
+    q = np.linspace(0.0, s[-1], n + 1)[:-1]
+    return np.stack([np.interp(q, s, Q[:, 0]), np.interp(q, s, Q[:, 1])], 1)
+
+
+# ===================================================================================================================
+# the layout
+# ===================================================================================================================
+# a paper plate: role (material), outline (n, 2) CCW (x, z) as drawn, holes, y of its front face (its back at y + thick),
+# bow (the face bulges toward -y by `amount` across x0..x1, 0 at the sides) or None, cut: scissor (snip, wobble, step)
+# or None (an uncut edge), frame: None or (R (3, 3), t (3,)) taking the plate's own (x, y, z) to the object's, edge: the
+# role of its rim and back when they are another material (paper glued on card) or None, spacing: its fill's lattice
+# (None: from its size and its holes)
+def Plate(role, outline, holes, y, thick, bow, cut, frame, edge=None, spacing=None):
+    return record(role=role, outline=outline, holes=holes, y=y, thick=thick, bow=bow, cut=cut, frame=frame, edge=edge, spacing=spacing)
+
+
+SNIP = (0.08, 0.0016, 0.012)             # paper pieces
+SNIP_FINE = (0.04, 0.0008, 0.006)        # small details
+
+
+def _plate(role, P, y, thick, cut=SNIP, bow=None, holes=(), frame=None, edge=None):
+    return Plate(role, ccw(P), tuple(ccw(h) for h in holes), float(y), float(thick), bow, cut, frame, edge)
+
+
+# ===================================================================================================================
+# motion (clip seconds t, arrays)
+# ===================================================================================================================
+def smoothstep(u):
+    u = np.clip(u, 0.0, 1.0)
+    return u * u * (3.0 - 2.0 * u)
+
+
+def settle(t, t0, amp, hz, secs, phase=0.0):
+    """amp e^(-k u) sin(2 pi hz u + phase) from t0 (u = t - t0), 0 before; the envelope is down to 3 % after `secs`."""
+    u = np.asarray(t, float) - t0
+    k = math.log(1.0 / 0.03) / secs
+    v = amp * np.exp(-k * np.maximum(u, 0.0)) * np.sin(2.0 * math.pi * hz * u + phase)
+    return np.where(u >= 0.0, v, 0.0)
+
+
+# --- the party hat (its frame: the rim's middle at the origin, +Z up)
+HAT = {"radius": 0.065, "height": 0.16, "pompom": 0.018, "elastic": 0.2}
+HAT_ROLES = {"cone": "iris", "stripe": "gold", "pompom": "surface", "elastic": "overlay:text:0.2"}
+# --- the doll chain
+CHAIN = {"picture": None, "count": 4, "height": 0.75, "middle": 0.7, "open": None, "hop": (), "hats": None,
+         "step": 0.0, "step_from": 0.0, "seed": 1, "zigzag": 0.0, "jump": 0.035}
+CHAIN_ROLES = {"card_edge": "surface", "cone": "iris", "stripe": "gold", "pompom": "surface"}
+SWING = 0.2                      # s a doll takes to swing out (it sets off this long before it is out)
+SETTLE = (14.0, 2.4, 0.6)        # its overshoot (deg), how fast it rocks (Hz), s it takes to settle
+FOLD_GAP = 0.004                 # the folded dolls' card: each hinge this much further back (y) than the last
+HOP = (0.035, 0.3, 0.05)         # how high the chain jumps (m), s off the floor, how much the landing squashes
+HAT_SHARE = 0.15                 # a doll's hat: this share of its height tall (0.2 read as a witch's hat)
+CARD = 0.002                     # a doll's card
+HAT_MATS = tuple(HAT_ROLES)
+
+
+def _num(v, what, lo=None, hi=None):
+    try:
+        return _number(v, what, lo, hi)
+    except ValueError as e:
+        raise ValueError(str(e).replace("paper_theatre: ", "")) from None
+
+
+def _lathe(profile, seg, mat):
+    m = geo.lathe(profile, seg=seg, mat=mat)
+    return m if m.volume() > 0 else m.flip()
+
+
+def hat_meshes(size=1.0, elastic=HAT["elastic"], mats=None):
+    """[Mesh] of the party hat in its frame (its rim's middle at the origin): the cone, two rings of the stripe's card,
+    the pompom, the elastic hanging `elastic` m under the rim (0: none). `mats`: {cone, stripe, pompom, elastic} material
+    indices (HAT_MATS by default)."""
+    m = mats or {r: i for i, r in enumerate(HAT_MATS)}
+    R, H, rp = HAT["radius"] * size, HAT["height"] * size, HAT["pompom"] * size
+    t = 0.0016 * size
+    out = [_lathe([(0.0, H - 2 * t), (R - t, 0.0), (R + 0.5 * t, 0.0), (0.0, H)], 40, m["cone"])]
+    for u in (0.22, 0.55):
+        z = u * H
+        rr = R * (1.0 - u) + 0.0012 * size
+        a = np.linspace(0.0, 2.0 * math.pi, 48, endpoint=False)
+        ring = np.stack([rr * np.cos(a), rr * np.sin(a), np.full(48, z)], 1)
+        out.append(geo.sweep(ring, geo.rrect(0.0012 * size, 0.018 * size, 0.0005 * size, 1), up=(0.0, 0.0, 1.0),
+                           closed=True, mat=m["stripe"]).weld())
+    b = np.linspace(-0.5 * math.pi, 0.5 * math.pi, 25)
+    fringe = rp * (1.0 + 0.12 * np.cos(10 * b))
+    out.append(_lathe([(0.0, H - 0.4 * rp)] + [(f * math.cos(x), H + 0.6 * rp + f * math.sin(x))
+                                                for f, x in zip(fringe[1:-1], b[1:-1])] + [(0.0, H + 1.6 * rp)], 24,
+                      m["pompom"]))
+    if elastic > 0.0 and "elastic" in m:
+        s = np.linspace(-1.0, 1.0, 31)
+        path = np.stack([R * 0.92 * s, -0.01 * size * (1 - s * s), -elastic * (1.0 - s * s) + 0.004], 1)
+        out.append(geo.tube(path, 0.0012 * size, sides=6, mat=m["elastic"]))
+    return out
+
+
+# ===================================================================================================================
+# the doll chain
+# ===================================================================================================================
+def chain_options(slots):
+    """The chain's own slots (CHAIN) checked and filled; colour slots are left to the builder."""
+    o = dict(CHAIN)
+    if slots.get("picture") is not None:
+        if not isinstance(slots["picture"], str):
+            raise ValueError(f"paper_doll_chain: picture = {slots['picture']!r}: a picture file's path")
+        o["picture"] = slots["picture"]
+    if "count" in slots:
+        c = slots["count"]
+        if isinstance(c, bool) or not isinstance(c, int) or not 1 <= c <= 12:
+            raise ValueError(f"paper_doll_chain: count = {c!r}: a whole number 1 .. 12")
+        o["count"] = c
+    for k, lo, hi in (("height", 0.1, 3.0), ("middle", 0.0, 3.0), ("step", 0.0, 240.0), ("zigzag", 0.0, 60.0),
+                      ("jump", 0.0, 0.5)):
+        if k in slots:
+            o[k] = _num(slots[k], f"paper_doll_chain: {k}", lo, hi)
+    if "step_from" in slots:
+        o["step_from"] = _num(slots["step_from"], "paper_doll_chain: step_from")
+    if "seed" in slots:
+        o["seed"] = int(slots["seed"])
+    op = slots.get("open")
+    if op is not None:
+        if isinstance(op, (int, float)) and not isinstance(op, bool):
+            op = [[0.0, op]]
+        if not isinstance(op, (list, tuple)) or not op or \
+                not all(isinstance(k, (list, tuple)) and len(k) == 2 for k in op):
+            raise ValueError(f"paper_doll_chain: open = {slots['open']!r}: [[clip second, dolls a side], ...]")
+        op = tuple((_num(t, "paper_doll_chain: open"), _num(n, "paper_doll_chain: open", 0.0, o["count"]))
+                   for t, n in op)
+        if any(b[0] <= a[0] for a, b in zip(op, op[1:])):
+            raise ValueError(f"paper_doll_chain: open = {slots['open']!r}: the times must rise")
+        o["open"] = op
+    h = slots.get("hop", ())
+    if isinstance(h, (int, float)) and not isinstance(h, bool):
+        h = [h]
+    o["hop"] = tuple(_num(v, "paper_doll_chain: hop") for v in h)
+    if slots.get("hats") is not None:
+        o["hats"] = _num(slots["hats"], "paper_doll_chain: hats")
+    return o
+
+
+def _land(o, t):
+    """When what lands on clip second t must be there on the chain's steps (paper_theatre_pond.land)."""
+    return land(o, t)
+
+
+def _dt(o):
+    return 1.0 / (o["step"] if o["step"] > 0.0 else 12.0)
+
+
+def figure(alpha, height):
+    """What the chain needs of its picture (alpha (h, w), row 0 the top, the feet on the bottom edge): (metres a pixel,
+    the axis column, the hands (x, z) left and right in metres about the axis, the head's top (x, z)). The hands are
+    the figure's outermost points left and right; the head's top the lowest of the tops within 2 % of the width of its
+    axis (the crown between whatever stands up off the head, such as ears or a bow)."""
+    A = np.asarray(alpha, float) > 0.5
+    rows = np.flatnonzero(A.any(1))
+    cols = np.flatnonzero(A.any(0))
+    if not len(rows):
+        raise ValueError("paper_doll_chain: the picture has no figure (its alpha is empty)")
+    h = A.shape[0]
+    mpp = height / (h - rows[0])
+    c0, c1 = cols[0], cols[-1]
+    axis = 0.5 * (c0 + c1)
+
+    def at(c):
+        r = np.flatnonzero(A[:, c])
+        return ((c - axis) * mpp, (h - 0.5 * (r[0] + r[-1])) * mpp)
+    near = np.arange(int(axis - 0.02 * (c1 - c0)), int(axis + 0.02 * (c1 - c0)) + 1)
+    tops = [np.flatnonzero(A[:, c])[0] if A[:, c].any() else 0 for c in near]
+    j = int(np.argmax(tops))
+    head = ((near[j] - axis) * mpp, (h - tops[j]) * mpp)
+    return mpp, axis, (at(c0), at(c1)), head
+
+
+def mirrored(p):
+    """Is the doll at place p (1, 2, ... out from the middle, either side) the picture mirrored: next to the middle it
+    is, the next not, ... (a folded chain)."""
+    return p % 2 == 1
+
+
+def doll_frame(hands, mirror):
+    """(the shift taking a doll's points about its axis to its own frame, whose origin is the hand it hangs on and +x
+    toward its free hand; the free hand's x there; the two hands' mean height) of a doll on the right side (+x)."""
+    (xl, zl), (xr, zr) = hands
+    if mirror:
+        xl, xr = -xr, -xl
+    return -xl, xr - xl, 0.5 * (zl + zr)
+
+
+def unfold_times(o):
+    """The clip second each doll k (1 .. count) is out ON: where `open` reaches k (None: it never is; `open` absent:
+    every doll out all along, -inf)."""
+    op = o["open"]
+    out = []
+    for k in range(1, o["count"] + 1):
+        if op is None:
+            out.append(-math.inf)
+            continue
+        when = None
+        if op[0][1] >= k:
+            when = -math.inf
+        for (t0, n0), (t1, n1) in zip(op, op[1:]):
+            if when is None and n0 < k <= n1:
+                when = t0 + (k - n0) / (n1 - n0) * (t1 - t0)
+        out.append(when)
+    return out
+
+
+def hinge_angles(o, t):
+    """Each doll's turn about the hand it hangs on at t, one side (+x; the other side mirrors it), radians (count, n),
+    each relative to the doll it hangs on: folded ±pi (in turn: an accordion) until it swings out over SWING s (in
+    front of the middle, toward the lens) to the open zigzag, ON its time out, then a rock that settles. Open, the dolls
+    stand at -zigzag, +zigzag, -zigzag, ... to the chain's line (the first toward the lens): a folded strip standing."""
+    t = np.asarray(t, float)
+    out = []
+    zig = math.radians(o["zigzag"])
+    for k, when in enumerate(unfold_times(o), start=1):
+        fold = -math.pi if k % 2 == 1 else math.pi
+        rest = -zig if k == 1 else (2.0 * zig if k % 2 == 0 else -2.0 * zig)
+        if when is None:
+            out.append(np.full(t.shape, fold))
+            continue
+        if when == -math.inf:
+            out.append(np.full(t.shape, rest))
+            continue
+        on = _land(o, when)
+        u = smoothstep((t - (on - SWING)) / SWING)
+        a = fold + (rest - fold) * u
+        a = a + np.where(t >= on, settle(t, on, math.radians(SETTLE[0]) * (1 if fold < 0 else -1), SETTLE[1],
+                                            SETTLE[2], math.pi), 0.0)
+        out.append(a)
+    return np.array(out)
+
+
+def hop(o, t):
+    """(height off the floor, squash: scale along z) of the whole chain at t: for each `hop` time a crouch a step
+    before it leaves the floor, off it a step before the time (so it is in the air ON it), up `jump` m and down in
+    HOP[1] s, the landing squashing it HOP[2] and settling."""
+    t = np.asarray(t, float)
+    z = np.zeros(t.shape)
+    sq = np.ones(t.shape)
+    d = _dt(o)
+    for h in o["hop"]:
+        on = _land(o, h)
+        a = on - d
+        u = (t - a) / HOP[1]
+        air = (u >= 0.0) & (u < 1.0)
+        z = np.where(air, o["jump"] * 4.0 * u * (1.0 - u), z)
+        pre = (t >= a - d) & (t < a)
+        sq = np.where(pre, 1.0 - 0.6 * HOP[2], sq)
+        land = a + HOP[1]
+        sq = sq - np.where(t >= land, HOP[2] * np.exp(-(t - land) / 0.08) * np.cos(2 * math.pi * 2.5 * (t - land)), 0.0)
+    return z, sq
+
+
+def doll_shown(o, t):
+    """Is each doll (count, n) seen at t: from half way through its swing out (SWING / 2 s before it is out: turned
+    toward the lens, edge on) on; before that it lies folded across the one it hangs on (over the figure in the
+    middle, for the first) and is not drawn (no doubled prints, nothing laid over her)."""
+    t = np.asarray(t, float)
+    out = []
+    for when in unfold_times(o):
+        if when is None:
+            out.append(np.zeros(t.shape, bool))
+        elif when == -math.inf:
+            out.append(np.ones(t.shape, bool))
+        else:
+            out.append(t >= _land(o, when) - 0.5 * SWING)
+    return np.array(out)
+
+
+def hats_on(o, t):
+    """Do the dolls wear their hats at t: from `hats` on (on the chain's steps)."""
+    t = np.asarray(t, float)
+    if o["hats"] is None:
+        return np.zeros(t.shape, bool)
+    return t >= _land(o, o["hats"])
+
+
+def chain_card(name, o, roles, hands, z_hand, ends, objects):
+    """The chain's card: use.anchor `hand_R`, `hand_L` (the end dolls' free hands, riding their empties, where they are
+    when the chain is open) and `hold_R`, `hold_L` (the first dolls' inner hands, where the figure in the middle holds
+    them, riding the chain's body), use.look `middle`, and `chain` (the numbers, the times, the objects)."""
+    w = [doll_frame(hands, mirrored(p))[1] for p in range(1, o["count"] + 1)]
+    zig = math.radians(o["zigzag"])
+    reach = 0.5 * o["middle"] + float(sum(w)) * math.cos(zig)
+    y_end = sum(-v * math.sin(zig) if p % 2 == 1 else 0.0 for p, v in enumerate(w, start=1)) + FOLD_GAP * o["count"]
+    r4 = lambda v: [round(float(c), 4) for c in v]
+    body = objects.get("body")
+    anchor = [{"name": "hand_R", "point": r4((reach, y_end, z_hand)), "dir": [1.0, 0.0, 0.0],
+               "normal": [0.0, -1.0, 0.0], "object": ends[0]},
+              {"name": "hand_L", "point": r4((-reach, y_end, z_hand)), "dir": [-1.0, 0.0, 0.0],
+               "normal": [0.0, -1.0, 0.0], "object": ends[1]},
+              {"name": "hold_R", "point": r4((0.5 * o["middle"], 0.0, z_hand)), "dir": [-1.0, 0.0, 0.0],
+               "normal": [0.0, -1.0, 0.0], "object": body},
+              {"name": "hold_L", "point": r4((-0.5 * o["middle"], 0.0, z_hand)), "dir": [1.0, 0.0, 0.0],
+               "normal": [0.0, -1.0, 0.0], "object": body}]
+    times = unfold_times(o)
+    return {"size": [round(2 * reach, 4), 0.05, round(o["height"] * (1 + HAT_SHARE), 4)], "origin": "floor_center",
+            "front": "-Y", "blocks": False, "colliders": [], "slots": dict(roles),
+            "use": {"anchor": anchor, "look": [{"name": "middle", "point": [0.0, 0.0, round(z_hand, 4)]}]},
+            "chain": {"count": o["count"], "height": o["height"], "middle": o["middle"], "reach": round(reach, 4),
+                      "zigzag": o["zigzag"], "widths": [round(float(v), 4) for v in w],
+                      "out": [None if v is None else (None if v == -math.inf else round(v, 4)) for v in times],
+                      "hop": list(o["hop"]), "hats": o["hats"], "objects": objects}}
+
+
+def card_mesh(plate, seed, uv_front, uv_back):
+    """A card that shows a picture front and back (paper_theatre_stage's crowd): the Plate cut and rolled as any, its
+    faces toward -y material 0 (the front's picture), toward +y material 1 (the back's), its cut edge 2; uv per vertex
+    from `uv_front(V)` on the front's points and `uv_back(V)` on the back's."""
+    m = geo.plate_mesh(plate, seed)
+    V = m.V
+    front = (V[:, 1] < plate.y + 0.5 * plate.thick)[:, None]
+    UV = np.where(front, uv_front(V), uv_back(V))
+
+    def side(F):
+        if not len(F):
+            return np.zeros(0, np.int32)
+        P = V[F[:, :3]]
+        n = np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0])
+        ny = n[:, 1] / np.maximum(np.linalg.norm(n, axis=1), 1e-12)
+        return np.where(ny < -0.7, 0, np.where(ny > 0.7, 1, 2)).astype(np.int32)
+    return geo.Mesh(V, m.Q, m.T, side(m.Q), side(m.T), UV=UV)
+
+
+def _print(name, rgba):
+    """A picture printed on card: its image, on the colour input straight from it."""
+    mean = np.asarray(rgba)[..., :3].reshape(-1, 3).mean(0)
+    return kit.materials.paper_theatre.print(name, kit.image(name, rgba), [kit.srgb_to_linear(float(v)) for v in mean])
+
+
+FLAT = "card and paper: the paper office"
+
+
+def _mats(name, roles, slots, kind):
+    mats = {}
+    for role, spec in roles.items():
+        c = kit.rgb(spec, slots, f"{kind}: {role}")
+        mats[role] = kit.materials.parent_cutout_mats.paper(f"{name}_{role}", c, tuple(min(1.0, 1.1 * v + 0.02) for v in c))
+    return mats
+
+
+def _empty(name, parent, loc=(0.0, 0.0, 0.0), size=0.03):
+    o = kit.empty(name, parent, size=size, loc=loc)
+    return o
+
+
+def _picture(path, kind="paper_doll_chain"):
+    """The picture file as (h, w, 4) floats, row 0 its top."""
+    return kit.picture(path, f"{kind}: picture")
+
+
+def _key_shown(o, keys, shown):
+    """hide_render and hide_viewport keyed CONSTANT where `shown` (per key) changes, and on the first key."""
+    shown = np.asarray(shown, bool)
+    ch = np.concatenate([[True], shown[1:] != shown[:-1]])
+    for attr in ("hide_render", "hide_viewport"):
+        setattr(o, attr, not bool(shown[0]))
+        kit.set_fcurve(o, attr, 0, np.asarray(keys, float)[ch], (~shown[ch]).astype(float), interp="CONSTANT")
+
+
+name = kit.name
+root = kit.root
+slots = dict(slots or {})
+O = chain_options(slots)
+if O["picture"] is None:
+    raise ValueError("paper_doll_chain: give `picture` (a figure front on, arms out, RGBA, feet on its bottom "
+                         "edge)")
+roles = kit.roles(slots, CHAIN_ROLES, "paper_doll_chain")
+mats = _mats(name, roles, slots, "paper_doll_chain")
+rgba = _picture(O["picture"])
+alpha = rgba[..., 3]
+mpp, axis, hands, head = figure(alpha, O["height"])
+outline = card_outline(alpha, alpha[:, ::-1], mpp, axis)
+paper = tuple(float(v) for v in kit.resolve_colour(roles["card_edge"], kit.palette(slots, False)))
+art = _print(f"{name}_print", on_card(rgba, paper))
+shape = rgba.shape[:2]
+clock = kit.clock
+f0, fps = clock.frame0, clock.fps
+if O["step"] > fps:
+    raise ValueError(f"paper_doll_chain: step = {O['step']:g} poses a second is more than the scene's {fps:g}")
+keys, times, interp = kit.key_times(clock.start, clock.end, f0, fps, O["step"], O["step_from"])
+body = _empty(f"{name}_body", root, size=0.1)
+zs, sq = hop(O, times)
+kit.set_fcurve(body, "location", 2, keys, zs, interp=interp)
+kit.set_fcurve(body, "scale", 2, keys, sq, interp=interp)
+angles = hinge_angles(O, times)
+hats = hats_on(O, times)
+dolls = doll_shown(O, times)
+hat_mats = {"cone": 1, "stripe": 2, "pompom": 3}
+hat_size = O["height"] * HAT_SHARE / HAT["height"]
+hat_mesh = geo.merge(hat_meshes(hat_size, 0.0, hat_mats))
+order = [art, mats["cone"], mats["stripe"], mats["pompom"], mats["card_edge"]]
+(xl0, zl), (xr0, zr) = hands
+z_hand = 0.5 * (zl + zr)
+ends, made = [], []
+for side, tag in ((1, "R"), (-1, "L")):
+    parent, at = body, (side * 0.5 * O["middle"], 0.0, z_hand)
+    for p in range(1, O["count"] + 1):
+        mirror = mirrored(p)
+        sgn = -1.0 if mirror else 1.0
+        xl, xr = (-xr0, -xl0) if mirror else (xl0, xr0)
+        shift = -xl if side > 0 else -xr                # its origin the hand it hangs on
+        plate = _plate("card_edge", ccw(outline * (sgn, 1.0)), -0.5 * CARD, CARD, SNIP_FINE)
+
+        def uv(V, sgn=sgn):
+            return card_uv(V * (sgn, 1.0, 1.0), mpp, axis, shape)
+        m = card_mesh(plate, kit.seed_of(O["seed"], name, tag, p), uv, uv)
+        V = m.V + (shift, 0.0, -z_hand)
+        mesh = geo.Mesh(V, m.Q, m.T, np.where(m.Qm == 2, 4, 0), np.where(m.Tm == 2, 4, 0), UV=m.UV)
+        nm = f"{name}_{tag}{p}"
+        o = kit.exempt(kit.mesh_object(nm, mesh, parent, lambda i: order[i], loc=at), FLAT)
+        o.rotation_mode = "XYZ"
+        kit.set_fcurve(o, "rotation_euler", 2, keys, side * angles[p - 1], interp=interp)
+        _key_shown(o, keys, dolls[p - 1])
+        hx, hz = head
+        hx = sgn * hx + shift
+        hat = kit.exempt(kit.mesh_object(f"{nm}_hat", hat_mesh, o, lambda i: order[i],
+                                       loc=(hx, -0.004, hz - z_hand - 0.012 * O["height"])),
+                        "a doll's paper hat")
+        hat.rotation_mode = "XYZ"
+        _key_shown(hat, keys, hats & dolls[p - 1])
+        made.append(nm)
+        parent, at = o, (side * (xr - xl), FOLD_GAP, 0.0)
+    ends.append(_empty(f"{name}_hand_{tag}", parent, at).name)
+kit.card(chain_card(name, O, roles, hands, z_hand, ends, {"body": body.name, "dolls": made}))

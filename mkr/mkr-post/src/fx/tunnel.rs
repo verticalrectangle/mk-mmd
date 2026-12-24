@@ -1,7 +1,7 @@
-//! tunnel (mkmmd.remap.RemapFx._tunnel, tunnel, level_cover, warp; mkmmd.core.remap.tunnel_levels, tunnel_queue): the
+//! tunnel (remap.RemapFx._tunnel, tunnel, level_cover, warp; remap.tunnel_levels, tunnel_queue): the
 //! frame nested in itself level after level about a centre, falling inward, each level's frame line drawn round it;
 //! under a figure mask a queue of whole copies of the figure (fx/masked.rs), mixed in by the strength
-//! (shaders/fx_tunnel.wgsl). mkmmd.gpufx.tunnel works the levels out.
+//! (shaders/fx_tunnel.wgsl). tunnel works the levels out.
 
 use std::sync::Arc;
 
@@ -16,7 +16,7 @@ use super::{Ctx, Decoded, Drawn, Effect, Input};
 
 const SRC: &str = concat!(include_str!("../shaders/sample.wgsl"), "\n", include_str!("../shaders/fx_tunnel.wgsl"));
 
-/// One level as mkmmd.remap.tunnel draws it: its box [x0, y0, x1, y1] (the whole frame for the outermost nested one),
+/// One level as remap.tunnel draws it: its box [x0, y0, x1, y1] (the whole frame for the outermost nested one),
 /// the pyramid levels it is warped from (level, float32 weight, the float32 map from the box's px to that level's),
 /// level_cover's map `a` (float32), its scale `m` and opacity, and its frame line's colour when it has one.
 #[derive(Debug, Clone, Deserialize)]

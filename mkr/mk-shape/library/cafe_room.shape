@@ -1,0 +1,698 @@
+"""cafe_room: a small corner cafe on a rainy street, built from the room outwards: plastered shell with a wainscot and
+oak beams, one big mullioned window with rain-streaked, fogging glass, the wet pastel street behind it (row houses,
+trees, sky), falling rain, lightning rigs, a pendant lamp, the room lights and the world. Pastel, matte, warm.
+
+    [[set]]
+    name = "cafe"
+    kind = "cafe_room"
+    at = [0, 0, 0]
+    yaw = 0                          # the rest of the layout assumes this frame (the props of cafe.py, cafe_*.py)
+
+Room frame (metres, Z up, floor z = 0). A character sits at the origin facing -Y; +X is her left. The window wall is the
+plane x = -0.80 (outside is x < -0.80), the wall behind her is y = 1.05, the front wall y = -3.2, the left wall x = 1.6,
+the ceiling z = 3.1. The big window spans y -1.75..0.65, z 0.82..2.85 (glass at x = -0.91, a 4 x 4 grid of panes). A
+small round table is expected at (0, -0.48); the pendant lamp hangs over it.
+
+spec keys (all optional)
+    frame0     frame of clip time 0 (default: the project's frame0); clip_t counts seconds from it
+    duration   clip length in seconds (default: the project's; only used to place the default splats)
+    ticks      clip seconds at which a rain splat lands on the glass; timeline = "audio/timeline.json" reads its
+               `ticks` (or `tempo.ticks`), else its beats (what `mk timeline analyze` writes) instead; default: every 1.5 s
+    seed       random seed of the street and the splat parameters (default 4242)
+    pendant    [x, y] of the pendant lamp (default [0, -0.48])
+    render     set ray tracing, soft shadows and AgX "Base Contrast" as the lighting expects (default true)
+    rain, lightning   build the falling rain / the bolt rigs (default true)
+    glass      "refract" (default): from the room the pane is refracting glass (it needs a renderer
+               that traces it); "clear": alpha-transparent from both sides, the street seen straight
+               through beaded drops and fog: what any renderer draws
+    colors     {role = slot or "#hex"} overrides of the interior roles below (plaster, wainscot, window_paint, oak,
+               oak_dark, cream, fog_tint, ...)
+    steam, fog, outside_sat, sun, night, bolt, bolt_variant, bolt_rig, flash, refl    initial values of the parameters
+               below
+
+Animatable parameters: custom properties on the set root (key them with `root["fog"]`, e.g. in a build script or an
+action). Every shader and light reads them through the node group "<name>_params" and drivers; nothing in the set is
+keyed.
+    steam        0..1   steam over the tea (default 0.6): the cafe_mug prop follows it, so the mug needs no key of its
+                        own (cafe_mug's own `steam` property is then driven by this one)
+    fog          0..1   condensation on the inside of the glass: the share of the glass that is fogged (default 0.12)
+    outside_sat  0..1   saturation of everything outside the window (1 colour, 0 grey; default 1)
+    sun          0..1   a low warm sun breaking through: gold sky glow and disc, gold sun lamp, warm outside (default 0)
+    night        0..1   night: the street dark and blue with half its windows lit, the daylight through the window and
+                        the room's fills nearly out, the sky's ambient low and blue, the pendant lamp brighter: the
+                        room is lit by its lamp and by whatever lights the project adds (neon) (default 0)
+    bolt         0..1   lightning bolt strength (0 = invisible, default 0)
+    bolt_variant 0|1    which of the two bolt shapes (default 0)
+    bolt_rig     0|1|2  which bolt rig is visible: 0 Front (seen from the front cameras), 1 Behind, 2 Side (default 0);
+                        each rig is framed for one camera position and another rig could peek through the panes
+    flash        0..1   lightning flash: cool-white light outside the window, sky and world brighten (default 0)
+    refl         0..1   extra reflectivity of the window glass (her reflection in the pane; default 0)
+    clip_t       s      seconds since clip start, driven by the scene frame (read-only; remove the driver to retime)
+
+Colours. Every colour is a blend of palette slots (`K.blend`), fitted on the palette `rose-pine-dawn`. The set is designed
+for a light palette: a dark one darkens the walls, wood and street the same way (lights and world do not follow). Light
+colours (lamps, sun, flash) are `light(...)` tints: hue and saturation come from the palette, the strength does not.
+
+Objects are named "<name>_<part>" and grouped in the child collections <name>_room, _window, _outside and _lights.
+Needs the Rose Pine slots base surface overlay muted subtle text love gold rose pine foam iris hl_low hl_med hl_high.
+
+Card: paths {}, use.look [window, street, pendant, sky], use.surface [the 16 panes, back_wall], colliders [the floor],
+lights [the light objects], params {name: default}."""
+import math
+import random
+
+import numpy as np
+
+name, root, clock, spec = kit.name, kit.root, kit.clock, slots
+K = kit.Kit(name, root, kit.colors)
+
+# ================================================================= the room (metres)
+WINDOW_X = -0.80                            # window wall plane (her right); outside is x < WINDOW_X
+WALL_T = 0.28                               # wall thickness (window wall: x in [-1.08, -0.80])
+ROOM_X, ROOM_Y, ROOM_H = (WINDOW_X, 1.60), (-3.2, 1.05), 3.10      # window wall .. left wall, front wall .. wall behind her
+FLOOR_T = 0.20
+WIN_Y, WIN_Z = (-1.75, 0.65), (0.82, 2.85)  # the opening
+FRAME_W, FRAME_X = 0.09, (-1.02, -0.785)    # painted frame member: visible face, depth range (x)
+GLASS_X = -0.91                             # the glass sheet
+BAR_W, BAR_D = 0.05, 0.075                  # mullion bar width, depth (x)
+BARS_Y = (-1.12, -0.45, 0.22)               # vertical bar centres (col 0 is nearest the front cameras)
+BARS_Z = (1.52, 2.02, 2.46)                 # horizontal bar centres (row 0 is the bottom row)
+SILL_X, SILL_T = (-1.00, WINDOW_X + 0.18), 0.04
+STREET_Z = -0.15                            # outside ground level
+SKY_RADIUS = 88.0                           # inside the default 100 m camera far clip
+SUN_DIR = geo.vec((-0.86, -0.22, 0.46)).normalized()       # towards the low sun (it breaks through at the window)
+pendant = tuple(spec.get("pendant", (0.0, -0.48)))         # over the table's middle
+
+# the values of the room that can be keyed: default, range, what it is
+PROPS = {"steam": (0.6, 0.0, 1.0, "steam over the tea: read by the mug prop (cafe_mug follows it)"),
+         "fog": (0.12, 0.0, 1.0, "share of the glass fogged by condensation"),
+         "outside_sat": (1.0, 0.0, 1.0, "saturation of everything outside the window"),
+         "sun": (0.0, 0.0, 1.0, "low warm sun breaking through"),
+         "night": (0.0, 0.0, 1.0, "night: the street dark, the daylight and the fills down, the pendant up"),
+         "bolt": (0.0, 0.0, 1.0, "lightning bolt strength"),
+         "bolt_variant": (0, 0, 1, "which of the two bolt shapes"),
+         "bolt_rig": (0, 0, 2, "which bolt rig is visible (0 front, 1 behind, 2 side)"),
+         "flash": (0.0, 0.0, 1.0, "lightning flash outside the window"),
+         "refl": (0.0, 0.0, 1.0, "extra reflectivity of the window glass")}
+
+# lights at strength 1 of what drives them
+KEY_E, FILL_E, TOP_E, PENDANT_E, FLASH_E, SUN_E = 170.0, 70.0, 34.0, 45.0, 4000.0, 14.0
+NIGHT = {"key": -0.9, "fill": -0.94, "top": -0.9, "pendant": -0.8}      # at night = 1: how the window's daylight, the
+#                         fills, the ceiling's light and the pendant's all-round light change (a share of each) ...
+POOL_E = 170.0          # ... and the light the pendant throws down in a cone then: the lamp lights the table and whoever
+#                         sits at it, and the walls fall dark
+BOUNCE_E = 5.0          # ... with what the table top sends back up of it: a face over the table is not all top light
+
+# ================================================================= colours
+# the room's, as blends of palette slots (fitted on Rose Pine Dawn)
+b, L = K.blend, K.light
+plaster = b(surface=.6, gold=.4)                                    # warm cream
+oak = b(gold=.7, hl_high=.3, hue=10, chroma=.75, k=1.1)                # light oak
+COLOURS = {
+    "plaster": plaster,
+    "ceiling": kit.mix(plaster, b(surface=1), 0.5),
+    "wainscot": kit.mix(b(foam=1), b(base=1), 0.72),
+    "window_paint": b(pine=1),
+    "cream": b(surface=1),
+    "oak": oak,
+    "oak_dark": b(gold=.7, subtle=.3, hue=10, chroma=.75, k=1.1),         # darker oak
+    "oak_light": b(gold=.5, hl_med=.5, hue=20, k=1.2),                  # lightest oak
+    "fog_tint": kit.mix(b(surface=1), b(overlay=.7, love=.3, hue=-90, k=1.2), 0.45),   # cream, a little lavender
+    "ext_wall": kit.mix(b(rose=1), b(base=1), 0.55),
+    "bulb": b(surface=1),
+    "shade_paper": kit.mix(b(surface=1), b(gold=1), 0.18),
+    "shade_glow": kit.mix(b(surface=1), b(gold=1), 0.35),
+    "shade_inner": kit.mix(b(gold=1), b(surface=1), 0.5),
+    # light tints (fitted: hue and saturation only, the strength is set by the lamp)
+    "key": L(muted=.65, hl_med=.2, foam=.15), "fill_warm": L(overlay=.7, gold=.3, hue=10, chroma=.7),
+    "fill_front": L(surface=.45, hl_low=.45, gold=.1), "fill_top": L(surface=.8, gold=.1, pine=.1),
+    "pendant": L(gold=.4, hl_low=.6, hue=20), "flash": L(pine=.45, hl_low=.45, iris=.1),
+    "sun": L(surface=.7, gold=.3, hue=20, chroma=2.0),
+    # world
+    "world_up_warm": L(hl_med=.55, gold=.25, surface=.2), "world_up_cool": L(subtle=.5, hl_med=.4, iris=.1),
+    "world_down": L(gold=.45, foam=.45, hl_high=.1, k=0.863), "world_flash": L(muted=.6, surface=.2, foam=.2),
+    "world_night": L(iris=.55, pine=.45),
+    "warm_glow": kit.mix(kit.mix(b(gold=1), b(rose=1), 0.35), b(surface=1), 0.30),
+}
+for k, v in (spec.get("colors") or {}).items():
+    if k not in COLOURS:
+        raise KeyError(f"cafe_room colors: no role {k!r} (have {sorted(COLOURS)})")
+    COLOURS[k] = (*kit.linear(v), 1.0) if v.startswith("#") else K.slot(v)
+
+# outside
+# row-house pastels: each building picks one from this list
+PASTELS = [b(hl_high=.6, rose=.4, k=1.25), b(surface=.5, foam=.5, hue=-30, chroma=2, k=1.1),
+           b(overlay=.6, rose=.4, hue=60, chroma=1.5, k=1.2), b(love=.6, surface=.4, hue=-70, k=1.2),
+           b(hl_low=.55, gold=.45), b(overlay=.6, iris=.4, hue=-90, chroma=2, k=1.1), b(base=.75, rose=.25),
+           b(overlay=.8, gold=.2, hue=60, chroma=1.5), b(surface=.5, rose=.5, hue=-50)]
+warm_glow = kit.mix(kit.mix(b(gold=1), b(rose=1), 0.35), b(surface=1), 0.30)
+STREET = {
+    "sky_h": b(surface=.8, love=.2),                                    # horizon haze
+    "sky_z": b(iris=.6, hl_low=.4, hue=-20, chroma=1.5, k=1.2),                   # zenith (overcast lavender)
+    "sky_c": b(hl_med=.8, rose=.2, hue=-80, chroma=1.25, k=1.2),                   # lighter cloud banks
+    "warm_glow": warm_glow,
+    "flash_sky": b(rose=.8, foam=.2, hue=-90, chroma=1.5, k=1.2),     # sky during a strike: luminous periwinkle
+    "flash_obj": b(rose=.9, muted=.1, hue=-90, chroma=1.25, k=.9),    # everything else outside during a strike
+    "sun_tint": L(gold=.5, hl_high=.5, hue=20),                        # low warm sun multiplied onto everything outside
+    "night": b(iris=.5, pine=.5, hue=-20, chroma=1.5, k=.3),         # night multiplied onto everything outside but its lamps
+    "sun_disc": L(foam=.5, overlay=.25, gold=.25),
+    "facade_rose": kit.mix(b(rose=1), b(base=1), 0.55),
+    "pavers": [b(overlay=.6, rose=.3, surface=.1), b(hl_low=.7, love=.3)], "paver_mortar": b(hl_med=.7, love=.3),
+    "asphalt": [b(iris=.6, base=.4, hue=-20, chroma=1.25, k=.9), b(overlay=.5, iris=.5, hue=-30, chroma=1.25, k=1.1)],
+    "curb": b(hl_low=1),
+    "rose": b(rose=1), "cream": b(surface=1),
+    "win_glass": [b(iris=.6, base=.4, hue=-40, chroma=1.25, k=1.2), b(iris=.7, surface=.3, hue=-40, chroma=1.5)],
+    "win_lit": b(gold=.6, hl_low=.4, hue=20, k=1.2),
+    "trunk": b(hl_med=.8, rose=.2, k=.75),
+    "blossom": [b(base=.6, love=.4, hue=-20, chroma=2), b(hl_low=.6, love=.4, hue=-10, chroma=1.25, k=1.2),
+                b(hl_low=.6, gold=.4, hue=-60, chroma=1.5, k=.8), b(hl_low=.65, love=.35, k=1.25)],
+    "leaves": [b(gold=.8, hl_med=.2, hue=70, chroma=.5, k=1.2), b(foam=.7, overlay=.3, hue=-60, chroma=2, k=1.2),
+               b(hl_low=.6, gold=.4, hue=70, chroma=1.25)],
+    "rain": [b(iris=.8, overlay=.2, hue=-20, chroma=1.5, k=1.1), b(hl_low=.8, rose=.2, hue=-90, chroma=.75, k=1.2)],
+    "bolt_core": L(surface=.45, overlay=.3, pine=.25), "bolt_halo": L(subtle=.8, surface=.15, foam=.05),
+}
+STREET["facade_rose"] = COLOURS["ext_wall"]
+
+# ================================================================= what can be keyed
+frame0 = int(spec.get("frame0", clock.frame0))
+root["mk_set"] = "cafe_room"                 # marks the root: props follow the scene-wide controls (steam)
+for k, (default, lo, hi, _doc) in PROPS.items():
+    root[k] = type(default)(spec.get(k, default))
+    kit.describe(root, k, min=lo, max=hi, default=default)
+root["clip_t"] = 0.0                         # driven: what it holds at the build's frame is in the card
+kit.describe(root, "clip_t", default=0.0)
+kit.drive(root, '["clip_t"]', f"(frame - {frame0}) / {clock.fps:g}")
+KEYED = ("fog", "outside_sat", "sun", "bolt", "bolt_variant", "bolt_rig", "flash", "refl", "clip_t", "night")
+NOW = {**{k: root[k] for k in KEYED}, "clip_t": float(np.float32((clock.frame - frame0) / clock.fps))}
+R = kit.params(name, NOW)                                  # what the shaders read them through
+
+if spec.get("render", True):
+    for path, value in {
+        "eevee.taa_render_samples": 48, "eevee.use_shadows": True, "eevee.shadow_ray_count": 2, "eevee.shadow_step_count": 6,
+        "eevee.use_raytracing": True, "eevee.ray_tracing_method": "SCREEN", "eevee.ray_tracing_options.resolution_scale": "1",
+        "eevee.ray_tracing_options.trace_max_roughness": 0.6, "eevee.ray_tracing_options.use_denoise": True,
+        "eevee.fast_gi_method": "GLOBAL_ILLUMINATION", "view_settings.view_transform": "AgX",
+        "view_settings.look": "AgX - Base Contrast", "view_settings.exposure": 0.0, "view_settings.gamma": 1.0,
+        "display_settings.display_device": "sRGB", "render.film_transparent": False,
+    }.items():
+        kit.render_setting(path, value)
+
+
+# ================================================================= objects
+def seen(o, part, shadow=True, glossy=True, diffuse=True, transmission=True, volume=True):
+    """Puts an object in the set's collection `<name>_<part>` and says which rays meet it."""
+    o.visible_shadow, o.visible_glossy, o.visible_diffuse = shadow, glossy, diffuse
+    o.visible_transmission, o.visible_volume_scatter = transmission, volume
+    return kit.put_in(o, part)
+
+
+CUBE = geo.cube(1.0)
+
+
+def boxes(specs):
+    """One mesh of boxes (x0, x1, y0, y1, z0, z1)."""
+    s = np.asarray(specs, float)
+    lo, hi = s[:, [0, 2, 4]], s[:, [1, 3, 5]]
+    V = (lo + hi)[:, None] / 2 + CUBE.V[None] * (hi - lo)[:, None]
+    F = np.array(CUBE.faces)[None] + 8 * np.arange(len(s))[:, None, None]
+    return geo.poly(V.reshape(-1, 3), F.reshape(-1, 4))
+
+
+def axis_slot(normal, slots):
+    """The slot of a face by the way it looks: `slots` maps "+x", "-x", "+y"... (or "any") to one."""
+    a = max(range(3), key=lambda i: abs(normal[i]))
+    return slots.get(("+" if normal[a] >= 0 else "-") + "xyz"[a], slots.get("any", 0))
+
+
+def boards(base, part, specs, mats, slots=None, bevel=0.0):
+    """`<name>_<base>`: boxes, their edges rounded by `bevel`."""
+    bm = boxes(specs)
+    if bevel:
+        bm.bevel(bevel, segments=2)
+    if slots:
+        bm.mat = [axis_slot(n, slots) for n in bm.normals]
+    return kit.put_in(kit.poly_object(f"{name}_{base}", bm, root, mats), part)
+
+
+def painted(base, bm, colours, mat):
+    """`<name>_<base>`, outside: a mesh with a colour at each point (`bcol`, its fourth number the shader's own)."""
+    o = kit.poly_object(f"{name}_{base}", bm, root, [mat])
+    kit.attribute(o, "bcol", np.asarray(colours))
+    return o
+
+
+# ================================================================= the room shell
+M = kit.materials.cafe
+L = COLOURS
+plaster = M.mat_plaster(R, "Plaster", L["plaster"])
+ceiling = M.mat_plaster(R, "Ceiling", L["ceiling"], scale=5.0)
+wainscot = M.mat_plaster(R, "Wainscot", L["wainscot"], rough=0.6, bump=0.04)
+floor = M.mat_floor(R, L)
+trim = M.mat_paint(R, "Trim", L["cream"], 0.42)
+cream_paint = M.mat_paint(R, "CreamPaint", L["cream"], 0.42)
+window_paint = M.mat_paint(R, "WindowPaint", L["window_paint"], 0.36)
+oak = M.mat_wood(R, "SillOak", L["oak"], L["oak_dark"], stretch=(30.0, 1.0, 30.0))
+oak_beam = M.mat_wood(R, "BeamOak", L["oak"], L["oak_dark"], stretch=(1.0, 30.0, 30.0))
+shade = M.mat_shade(R, L)
+bulb = M.mat_emit(R, "Bulb", L["bulb"], 6.0)
+S = kit.materials.cafe_street
+ext = S.wall(R, STREET, "ExtWall", L["ext_wall"])
+
+
+def build_shell():
+    """Walls, floor, ceiling, skirting, wainscot, beams. Interior faces sit exactly on the planes of the layout."""
+    (X0, X1), (Y0, Y1), H, T = ROOM_X, ROOM_Y, ROOM_H, WALL_T
+    OX0, OX1, OY0, OY1 = X0 - T, X1 + T, Y0 - T, Y1 + T
+    (y0, y1), (z0, z1) = WIN_Y, WIN_Z
+    zb, zt = -FLOOR_T, H + 0.2
+
+    def wall(base, specs, slots):
+        boards(base, "room", specs, [plaster, ext, ceiling, wainscot], slots)
+
+    # window wall: four slabs around the opening
+    wall("WallWindow", [(OX0, X0, OY0, OY1, zb, z0), (OX0, X0, OY0, OY1, z1, zt), (OX0, X0, OY0, y0, z0, z1),
+                        (OX0, X0, y1, OY1, z0, z1)], {"+x": 0, "-x": 1, "any": 0})
+    wall("WallBack", [(OX0, OX1, Y1, OY1, zb, zt)], {"-y": 0, "any": 1})
+    wall("WallFront", [(OX0, OX1, OY0, Y0, zb, zt)], {"+y": 0, "any": 1})
+    wall("WallLeft", [(X1, OX1, OY0, OY1, zb, zt)], {"-x": 0, "any": 1})
+    boards("Floor", "room", [(X0, X1, Y0, Y1, -FLOOR_T, 0.0)], [floor, ext], {"+z": 0, "any": 1})
+    boards("Ceiling", "room", [(OX0, OX1, OY0, OY1, H, H + 0.2)], [ceiling, ext], {"-z": 0, "any": 1})
+
+    # skirting + picture rail + wainscot panel (lower wall), around the four walls (window wall below the sill)
+    sk_h, sk_t = 0.11, 0.02
+    rail_z, pan_t = 1.0, 0.012                          # wainscot height, its panels' thickness
+    trims = [(x0, x1, y0, y1, 0.0, sk_h) for x0, x1, y0, y1 in [(X0, X0 + sk_t, Y0, Y1), (X1 - sk_t, X1, Y0, Y1),
+                                                                (X0, X1, Y1 - sk_t, Y1), (X0, X1, Y0, Y0 + sk_t)]]
+    trims += [(X1 - 0.03, X1, Y0, Y1, rail_z, rail_z + 0.035), (X0, X1, Y1 - 0.03, Y1, rail_z, rail_z + 0.035),
+              (X0, X1, Y0, Y0 + 0.03, rail_z, rail_z + 0.035)]
+    boards("Skirting", "room", trims, [trim], bevel=0.004)
+    boards("Wainscot", "room", [(X1 - pan_t, X1, Y0, Y1, sk_h, rail_z), (X0, X1, Y1 - pan_t, Y1, sk_h, rail_z),
+                                (X0, X1, Y0, Y0 + pan_t, sk_h, rail_z)], [wainscot])
+    # ceiling beams (light oak) across the room along x
+    boards("Beams", "room", [(X0, X1, y - 0.07, y + 0.07, H - 0.16, H) for y in (-2.45, -0.95)], [oak_beam], bevel=0.006)
+
+
+def build_window():
+    """WindowFrame (ring + casing + mullion grid, painted), WindowSill (oak), WindowSurround (outside trim)."""
+    (y0, y1), (z0, z1), (fx0, fx1), fw = WIN_Y, WIN_Z, FRAME_X, FRAME_W
+    specs = [(fx0, fx1, y0, y0 + fw, z0, z1), (fx0, fx1, y1 - fw, y1, z0, z1),
+             (fx0, fx1, y0 + fw, y1 - fw, z0, z0 + fw), (fx0, fx1, y0 + fw, y1 - fw, z1 - fw, z1)]
+    bx0, bx1 = GLASS_X - BAR_D / 2, GLASS_X + BAR_D / 2
+    specs += [(bx0, bx1, yc - BAR_W / 2, yc + BAR_W / 2, z0 + fw, z1 - fw) for yc in BARS_Y]
+    specs += [(bx0, bx1, y0 + fw, y1 - fw, zc - BAR_W / 2, zc + BAR_W / 2) for zc in BARS_Z]
+    # interior casing boards, standing on the wall's face (in its plane their fronts fight the wall for depth and the
+    # trim flickers between paint and plaster as the camera moves): 2 mm into it, `ct` proud of it
+    cw, ct = 0.075, 0.014
+    specs += [(WINDOW_X - 0.002, WINDOW_X + ct, y0 - cw, y0, z0 - 0.02, z1 + cw),
+              (WINDOW_X - 0.002, WINDOW_X + ct, y1, y1 + cw, z0 - 0.02, z1 + cw),
+              (WINDOW_X - 0.002, WINDOW_X + ct, y0, y1, z1, z1 + cw)]
+    boards("WindowFrame", "window", specs, [window_paint], bevel=0.004)
+    # sill board: through the wall, 0.18 m into the room, round front edge
+    boards("WindowSill", "window", [(*SILL_X, y0 - 0.07, y1 + 0.07, z0 - SILL_T, z0)], [oak], bevel=0.009)
+    # outside trim + ledge
+    ox = WINDOW_X - WALL_T
+    boards("WindowSurround", "window", [
+        (ox - 0.03, ox, y0 - 0.11, y0, z0 - 0.07, z1 + 0.11), (ox - 0.03, ox, y1, y1 + 0.11, z0 - 0.07, z1 + 0.11),
+        (ox - 0.03, ox, y0, y1, z1, z1 + 0.11), (ox - 0.12, ox, y0 - 0.13, y1 + 0.13, z0 - 0.09, z0 - 0.02),
+    ], [cream_paint], bevel=0.005)
+
+
+def build_pendant():
+    """Ceiling rose, cord and a glowing paper shade over the table."""
+    tx, ty = pendant
+    bm = geo.cone(40, 0.21, 0.06, 0.2, caps=False)
+    bm.V = bm.V + (tx, ty, 2.22)
+    bm.smooth()
+    o = kit.poly_object(f"{name}_PendantShade", bm, root, [shade])
+    seen(o, "room", shadow=False, volume=False)
+
+    def rod(base, r, depth, z, mat, segments):
+        bm = geo.cone(segments, r, r, depth)
+        bm.smooth()
+        return kit.put_in(kit.poly_object(f"{name}_{base}", bm, root, [mat], loc=(tx, ty, z)), "room")
+
+    rod("PendantCord", 0.004, ROOM_H - 2.32, (ROOM_H + 2.32) / 2, cream_paint, 8)
+    rod("PendantRose", 0.06, 0.03, ROOM_H - 0.015, cream_paint, 24)
+    o = rod("PendantBulb", 0.035, 0.07, 2.17, bulb, 16)
+    o.visible_shadow, o.visible_glossy, o.visible_volume_scatter = False, False, False
+
+
+build_shell()
+build_window()
+build_pendant()
+
+
+# ================================================================= the glass
+def pane_rects():
+    """Visible glass rectangle of every pane: [{'row', 'col', 'y0', 'y1', 'z0', 'z1'}], row 0 = bottom, col 0 = front."""
+    ys = [WIN_Y[0] + FRAME_W]
+    for yc in BARS_Y:
+        ys += [yc - BAR_W / 2, yc + BAR_W / 2]
+    ys.append(WIN_Y[1] - FRAME_W)
+    zs = [WIN_Z[0] + FRAME_W]
+    for zc in BARS_Z:
+        zs += [zc - BAR_W / 2, zc + BAR_W / 2]
+    zs.append(WIN_Z[1] - FRAME_W)
+    return [{"row": r, "col": c, "y0": ys[2 * c], "y1": ys[2 * c + 1], "z0": zs[2 * r], "z1": zs[2 * r + 1]}
+            for r in range(4) for c in range(4)]
+
+
+def splat_ticks():
+    """The seconds at which a drop lands: `ticks`; else the tempo ticks of `timeline`, else its beats; else every 1.5 s."""
+    if spec.get("ticks") is not None:
+        return [float(t) for t in spec["ticks"]]
+    if spec.get("timeline"):
+        tl = kit.data_file(spec["timeline"])
+        if tl is None:
+            raise ValueError(f"cafe_room {name}: no timeline {spec['timeline']}")
+        tempo = tl.get("tempo") or {}
+        ticks = tl.get("ticks") or tempo.get("ticks") or tl.get("beats") or tempo.get("beats")
+        if ticks:
+            return sorted(float(t) for t in ticks)
+    length = float(spec.get("duration", (clock.end + 1 - clock.frame0) / clock.fps))
+    return [round(1.5 * k, 6) for k in range(1, int(length / 1.5 + 1e-9) + 1) if 1.5 * k < length]
+
+
+def splat_drops(ticks):
+    """Deterministic splat list [(t, u, v, radius_m), ...], one per tick. Each lands inside a pane (never on a bar);
+    the panes are visited in a fixed shuffled order (never the same column twice in a row); radius 13..20 mm."""
+    rng = np.random.default_rng(11)
+    panes = pane_rects()
+    order = []
+    while len(order) < len(ticks):
+        pool = [k for k in rng.permutation(len(panes)) if k not in order[-8:]]
+        pick = next((k for k in pool if not order or panes[k]["col"] != panes[order[-1]]["col"]), pool[0])
+        order.append(int(pick))
+    out = []
+    for i, t in enumerate(ticks):
+        p = panes[order[i]]
+        r = float(rng.uniform(0.013, 0.020))
+        m = 0.06
+        y = rng.uniform(p["y0"] + m, p["y1"] - m)
+        z = rng.uniform(p["z0"] + m, p["z1"] - m)
+        out.append((t, (y - WIN_Y[0]) / (WIN_Y[1] - WIN_Y[0]), (z - WIN_Z[0]) / (WIN_Z[1] - WIN_Z[0]), r))
+    return out
+
+
+def build_glass():
+    """WindowGlass: one quad over the whole opening facing +X (into the room), its UV map the opening's."""
+    look = spec.get("glass", "refract")
+    if look not in ("refract", "clear"):
+        raise ValueError(f"cafe_room {name}: glass = {look!r} (\"refract\" or \"clear\")")
+    fog = kit.materials.cafe_glass.fog("mk_cafe_fog_noise")
+    mat = kit.materials.cafe_glass.mat_glass(R, f"{name}_WindowGlass", splat_drops(splat_ticks()), int(spec.get("seed", 4242)),
+                                             L["fog_tint"], fog, look)
+    bm = geo.Poly()
+    for y, z in ((0, 0), (1, 0), (1, 1), (0, 1)):
+        bm.vert((GLASS_X, WIN_Y[y], WIN_Z[z]))
+    bm.face((0, 1, 2, 3), uv=((0, 0), (1, 0), (1, 1), (0, 1)))
+    seen(kit.poly_object(f"{name}_WindowGlass", bm, root, [mat]), "window", shadow=False, volume=False)
+
+
+build_glass()
+
+
+# ================================================================= the street
+def quads(base, V, F, mat):
+    return kit.put_in(kit.poly_object(f"{name}_{base}", geo.poly(V, F), root, [mat]), "outside")
+
+
+# In what order a ball's points get their dents: the first ball of a tree lies otherwise in Blender's memory than the rest,
+# and the trees keep the shape they had there.
+FIRST_BALL = (1, 0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 30, 31, 21, 19, 28, 20, 29, 17, 26, 18, 27, 15, 24, 16, 25, 13, 22, 12, 23,
+              14, 32, 33, 34, 35, 36, 38, 37, 39, 40, 41)
+OTHER_BALLS = (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 14, 12, 13, 16, 15, 18, 17, 20, 19, 21, 23, 22, 25, 24, 27, 26, 29, 28, 31,
+               30, 32, 33, 34, 35, 36, 38, 37, 39, 40, 41)
+
+
+def build_street():
+    """Street, facades across the road, trees on the sidewalk, the neighbours' wall, the sky."""
+    rng = random.Random(int(spec.get("seed", 4242)))
+    for _ in range(4 * 16):
+        rng.uniform(0.0, 1.0)                         # the drops on the glass had these
+    quads("OutGround", [(-86, -86, STREET_Z), (-1.08, -86, STREET_Z), (-1.08, 86, STREET_Z), (-86, 86, STREET_Z)],
+          [(0, 1, 2, 3)], S.mat_ground(R, STREET))
+    # row houses across the street
+    houses, colours = [], []
+
+    def block(x0, x1, y0, y1, z0, z1, colour, own=0.0):
+        houses.append((x0, x1, y0, y1, z0, z1))
+        colours.extend([(*colour[:3], own)] * 8)
+
+    y = -62.0
+    while y < 62.0:
+        w = rng.uniform(5.6, 9.8)
+        h = 5.8 if -45.0 < y < 50.0 else rng.choice([5.8, 5.8, 8.4])        # keep the sky open above the roofs
+        xf = -12.6 + rng.uniform(-0.5, 0.5)
+        c = rng.choice(PASTELS)
+        top = STREET_Z + h
+        block(xf - 9.0, xf, y, y + w - 0.05, STREET_Z, top, c, rng.random())
+        # cornice: slightly wider, lighter
+        block(xf - 9.0, xf + 0.28, y - 0.03, y + w - 0.02, top - 0.35, top + 0.12, kit.mix(c, STREET["cream"], 0.6))
+        if rng.random() < 0.55:      # chimney
+            cx = rng.uniform(y + 1.0, y + w - 1.5)
+            block(xf - 5.0, xf - 4.3, cx, cx + 0.7, top, top + rng.uniform(1.2, 2.2), kit.mix(c, STREET["rose"], 0.4))
+        y += w
+    # distant second row (hazy)
+    y = -80.0
+    while y < 80.0:
+        w = rng.uniform(8.0, 14.0)
+        h = rng.uniform(6.0, 9.0)
+        xf = -30.0 + rng.uniform(-1.5, 1.5)
+        c = rng.choice(PASTELS)
+        block(xf - 12.0, xf, y, y + w - 0.1, STREET_Z, STREET_Z + h, c, rng.random())
+        y += w
+    kit.put_in(painted("OutBuildings", boxes(houses), colours, S.mat_facade(R, STREET)), "outside")
+
+    # trees along the sidewalk
+    bm, colours = geo.Poly(), []
+    ball = geo.icosphere(2, 1.0)
+
+    def add(shape, V, colour):
+        first = len(colours)
+        for p in V:
+            bm.vert(p)
+        for f in shape.faces:
+            bm.face([first + i for i in f], smooth=True)
+        colours.extend([(*colour[:3], 0.0)] * len(V))
+
+    for ty in (-13.0, -6.9, 1.0, 8.9, 16.5, 25.0):      # outside the sight corridors of the lightning rigs
+        tx = -3.0 + rng.uniform(-0.25, 0.25)
+        trunk_h = rng.uniform(3.0, 3.8)
+        trunk = geo.cone(10, 0.16, 0.10, trunk_h)
+        add(trunk, trunk.V + (tx, ty, STREET_Z + trunk_h / 2), STREET["trunk"])
+        leaves = STREET["blossom"] if rng.random() < 0.6 else STREET["leaves"]
+        for i in range(rng.randint(7, 10)):
+            r = rng.uniform(0.9, 1.5)
+            c = (tx + rng.uniform(-1.3, 1.3), ty + rng.uniform(-1.5, 1.5), STREET_Z + trunk_h + rng.uniform(0.0, 1.9))
+            colour = rng.choice(leaves)
+            size = (r, r, r * 0.82)
+            V = np.empty((42, 3))
+            for p in FIRST_BALL if i == 0 else OTHER_BALLS:
+                V[p] = [c[k] + ball.V[p, k] * size[k] * (1 + rng.uniform(-0.12, 0.12)) for k in range(3)]
+            add(ball, V, colour)
+    kit.put_in(painted("OutTrees", bm, colours, S.mat_foliage(R, STREET)), "outside")
+
+    # the neighbours: our own facade plane continues along the street
+    xw = WINDOW_X - WALL_T
+    quads("FacadeFar", [(xw, -60, STREET_Z), (xw, -3.48, STREET_Z), (xw, -3.48, 9.0), (xw, -60, 9.0),
+                        (xw, 1.33, STREET_Z), (xw, 60, STREET_Z), (xw, 60, 9.0), (xw, 1.33, 9.0)],
+          [(0, 3, 2, 1), (4, 7, 6, 5)], S.wall(R, STREET, "FacadeWall", STREET["facade_rose"], mist=(15.0, 150.0, 0.7)))
+    sky = geo.uvsphere(48, 24, SKY_RADIUS)
+    sky.reverse_faces()
+    o = kit.poly_object(f"{name}_Sky", sky, root, [S.mat_sky(R, STREET)])
+    seen(o, "outside", shadow=False, diffuse=False, volume=False)
+
+
+build_street()
+
+# ================================================================= falling rain
+RAIN_SPEED = 7.0            # m/s
+RAIN_LAYERS = (
+    # name, x range, y range, pattern height (m), streaks, length, width
+    ("RainNear", (-1.45, -2.7), (-7.0, 7.0), 6.5, 520, (0.55, 0.95), (0.0040, 0.0062)),
+    ("RainMid", (-2.7, -6.5), (-15.0, 15.0), 7.7, 1500, (1.0, 1.7), (0.0070, 0.0110)),
+    ("RainFar", (-6.5, -18.0), (-48.0, 48.0), 9.1, 3600, (1.8, 3.0), (0.0140, 0.0230)),
+)
+
+
+def build_rain():
+    """Three layers of thin vertical streaks between the window and the street. Each layer is one mesh made of two
+    crossed quads per streak; the object slides down with a driver (saw-tooth over the pattern height, so the loop is
+    seamless) plus a per-frame sideways jitter so the rain never repeats visibly. The rain starts to fall 3 frames
+    before clip time 0."""
+    mat = S.mat_rain(R, STREET)
+    for li, (layer, xr, yr, zh, n, lr, wr) in enumerate(RAIN_LAYERS):
+        rng = random.Random(1000 + li)
+        streaks = np.array([(rng.uniform(*xr), rng.uniform(*yr), rng.uniform(-1.0, -1.0 + zh), rng.uniform(*lr),
+                             rng.uniform(*wr), rng.random()) for _ in range(n)])
+        at, long, half, k = streaks[:, :3], streaks[:, 3], streaks[:, 4] / 2, streaks[:, 5]
+        o = np.zeros(n)
+        side = np.stack([np.stack([half, o, o], 1), np.stack([o, half, o], 1)], 1)       # the two quads' half widths
+        up = np.stack([o, 0.07 * long, long], 1)[:, None]
+        foot = at[:, None]
+        V = np.stack([foot - side, foot + side, foot + side + up, foot - side + up], 2).reshape(-1, 3)
+        V = np.concatenate([V + (0.0, 0.0, rep * zh) for rep in range(3)])          # the same in every repeat
+        colours = np.zeros((len(V), 4))
+        colours[:, 3] = np.tile(np.repeat(k, 8), 3)
+        o = painted(layer, geo.poly(V, np.arange(len(V)).reshape(-1, 4)), colours, mat)
+        seen(o, "outside", shadow=False, diffuse=False, volume=False)
+        step = RAIN_SPEED / clock.fps
+        kit.drive(o, "location", f"-fmod(max(frame - {frame0 - 3}, 0) * {step:.5f} + {li * 1.7}, {zh})", index=2)
+        kit.drive(o, "location",
+                  f"{0.35 + 0.1 * li} * (fmod(abs(sin(frame * {12.9898 + li}) * 43758.5453), 1.0) - 0.5)", index=1)
+
+
+# ================================================================= lightning
+BOLT_RIGS = {
+    # name: (a camera position the rig is framed for, a point on the glass it must show through, distance)
+    "Front": ((0.0, -2.6, 1.3), (-0.91, 0.30, 2.55), 54.0),
+    "Behind": ((0.4, 0.95, 1.4), (-0.91, -0.30, 2.65), 52.0),
+    "Side": ((0.2, -0.4, 1.4), (-0.91, -0.25, 2.55), 46.0),
+}
+
+
+def bolt_paths(seed, variant):
+    """Branching bolt in a plane: list of polylines [(a, b, radius)], a = horizontal metres, b = vertical metres."""
+    rng = random.Random(seed)
+
+    def jagged(p0, p1, jag, levels):
+        pts = [p0, p1]
+        for _ in range(levels):
+            new = [pts[0]]
+            for i in range(len(pts) - 1):
+                a, b = pts[i], pts[i + 1]
+                dx, dy = b[0] - a[0], b[1] - a[1]
+                ln = math.hypot(dx, dy) or 1.0
+                off = rng.uniform(-1.0, 1.0) * jag * ln * 0.5
+                new.append(((a[0] + b[0]) / 2 - dy / ln * off, (a[1] + b[1]) / 2 + dx / ln * off))
+                new.append(b)
+            pts = new
+            jag *= 0.62
+        return pts
+
+    paths = []
+
+    def stroke(p0, p1, r0, r1, jag=0.55, levels=5, branches=0, depth=0):
+        pts = jagged(p0, p1, jag, levels)
+        n = len(pts)
+        paths.append([(p[0], p[1], r0 + (r1 - r0) * i / (n - 1)) for i, p in enumerate(pts)])
+        if depth >= 2:
+            return
+        for _ in range(branches):
+            i = rng.randint(n // 6, n - n // 5)
+            q = pts[i]
+            side = rng.choice((-1.0, 1.0))
+            ang = math.radians(rng.uniform(22, 58)) * side
+            length = rng.uniform(0.12, 0.28) * abs(p1[1] - p0[1]) / (1 + depth * 1.4)
+            dxn, dyn = math.sin(ang), -math.cos(ang)
+            stroke(q, (q[0] + dxn * length, q[1] + dyn * length), r0 * (0.5 - 0.18 * depth), r0 * 0.14, jag * 0.8,
+                   max(3, levels - 1 - depth), branches=1 if depth == 0 else 0, depth=depth + 1)
+
+    if variant == 0:
+        stroke((2.0, 31.0), (-3.0, -26.0), 1.0, 0.6, branches=6)
+    else:
+        stroke((-3.0, 32.0), (4.0, -26.0), 1.0, 0.55, branches=4)
+        stroke((-3.0, 32.0), (-9.5, -8.0), 0.7, 0.3, jag=0.5, branches=2)
+    return paths
+
+
+def build_lightning():
+    """Bolt curves for each rig and both variants (+ glow shells). Visible only through the parameters `bolt` (strength),
+    `bolt_variant` (0/1 shape) and `bolt_rig` (which framing: 0 Front, 1 Behind, 2 Side)."""
+    for ri, (rig, (origin, through, dist)) in enumerate(BOLT_RIGS.items()):
+        d = geo.vec(np.subtract(through, origin)).normalized()
+        centre = np.add(origin, d * dist)
+        across = np.array([-d[1], d[0], 0.0]) / math.hypot(d[0], d[1])
+        mats = {(k, v): S.mat_bolt(R, STREET, ri, f"{k}{v}") for k in ("core", "halo", "glow") for v in (0, 1)}
+        for variant in (0, 1):
+            lines, radii = [], []
+            for pts in bolt_paths(7 + 31 * ri + 101 * variant, variant):
+                a, b, r = np.array(pts).T
+                lines.append(centre + across * (a + (-6.0 if variant == 0 else 6.0))[:, None] + b[:, None] * (0.0, 0.0, 1.0))
+                radii.append(r)
+            for kind, thick in (("core", 0.85), ("halo", 3.0), ("glow", 8.0)):
+                o = kit.curve(f"{name}_Bolt{rig}{variant}_{kind}", lines, mats[kind, variant], root, radii=radii,
+                              bevel_depth=thick * 0.5, bevel_resolution=1, use_fill_caps=False)
+                seen(o, "outside", shadow=False, diffuse=False, volume=False)
+
+
+if spec.get("rain", True):
+    build_rain()
+if spec.get("lightning", True):
+    build_lightning()
+
+
+# ================================================================= lights
+def lamp(base, kind, loc, colour, energy=0.0, rot=(0, 0, 0), specular=1.0, transmission=0.0, driver=None, **settings):
+    """`<name>_<base>`; `driver`: (expression, the room's value it reads). A light behind the pane, or in the room, must not
+    show up in the glass (`transmission`), nor as a bright shape on what is polished (`specular`)."""
+    o = kit.light(f"{name}_{base}", kind, root, loc, rot, color=colour[:3], energy=energy, specular_factor=specular,
+                  transmission_factor=transmission, **settings)
+    if driver:
+        kit.drive(o.data, "energy", driver[0], var=(driver[1], root, f'["{driver[1]}"]'))
+    kit.put_in(o, "lights")
+    return o
+
+
+def area(w, h):
+    return {"shape": "RECTANGLE", "size": w, "size_y": h}
+
+
+def dims(energy, share):
+    """At night the daylight and the fills go, and the lamp makes a pool."""
+    return {"energy": energy, "driver": (f"{energy} * (1 + {share} * night)", "night")}
+
+
+def build_lights():
+    tx, ty = pendant
+    out = [
+        lamp("Key_Window", "AREA", (WINDOW_X - WALL_T - 0.05, -0.55, 1.85), L["key"], rot=(0, -math.pi / 2, 0),
+             **dims(KEY_E, NIGHT["key"]), **area(2.55, 2.15)),
+        lamp("Fill_Warm", "AREA", (1.5, -0.7, 1.55), L["fill_warm"], rot=(0, math.pi / 2, 0), specular=0.35,
+             **dims(FILL_E, NIGHT["fill"]), **area(2.6, 2.0)),
+        lamp("Fill_Front", "AREA", (0.6, -3.1, 1.9), L["fill_front"], rot=(math.pi / 2, 0, 0), specular=0.35,
+             **dims(FILL_E * 0.8, NIGHT["fill"]), **area(2.4, 1.8)),
+        lamp("Fill_Ceiling", "AREA", (0.3, -0.8, ROOM_H - 0.12), L["fill_top"], specular=0.35,
+             **dims(TOP_E, NIGHT["top"]), **area(2.2, 3.4)),
+        # `specular` keeps the lamp from showing up as a moon in the window glass
+        lamp("Pendant_Light", "POINT", (tx, ty, 2.14), L["pendant"], specular=0.22, shadow_soft_size=0.22,
+             **dims(PENDANT_E, NIGHT["pendant"])),
+        lamp("Pendant_Pool", "SPOT", (tx, ty, 2.08), L["pendant"], specular=0.35, spot_size=math.radians(74), spot_blend=0.6,
+             shadow_soft_size=0.1, driver=(f"{POOL_E} * night", "night")),
+        # over what stands on the table, upward
+        lamp("Pendant_Bounce", "AREA", (tx, ty, 0.95), L["pendant"], rot=(math.pi, 0, 0), specular=0.0, transmission=1.0,
+             use_shadow=False, driver=(f"{BOUNCE_E} * night", "night"), **area(0.55, 0.55)),
+        lamp("Flash_Area", "AREA", (WINDOW_X - 5.5, -0.55, 2.2), L["flash"], rot=(0, -math.pi / 2, 0),
+             driver=(f"{FLASH_E} * flash", "flash"), **area(14.0, 8.0)),
+        lamp("Sun_Gold", "SUN", (WINDOW_X - 20, 0, 6), L["sun"], transmission=1.0, angle=math.radians(2.5),
+             driver=(f"{SUN_E} * sun", "sun")),
+    ]
+    kit.aim(out[-1], -SUN_DIR)              # shines towards +x, slightly towards -y, 14 degrees downward
+    return [o.name for o in out]
+
+
+lights = build_lights()
+M.build_world(R, L)
+# shows a reflection in the pane
+kit.put_in(kit.mirror(f"{name}_GlassMirror", root, (GLASS_X + 0.004, -0.55, 1.835), (0, math.pi / 2, 0), (1.03, 1.22, 1.0)),
+           "window")
+
+panes = [{"name": f"pane_r{p['row']}c{p['col']}",
+          "center": [GLASS_X, (p["y0"] + p["y1"]) / 2, (p["z0"] + p["z1"]) / 2], "normal": [1.0, 0.0, 0.0],
+          "up": [0.0, 0.0, 1.0], "size": [round(p["y1"] - p["y0"], 4), round(p["z1"] - p["z0"], 4)]}
+         for p in pane_rects()]
+back = {"name": "back_wall", "center": [-0.25, ROOM_Y[1], 1.6], "normal": [0.0, -1.0, 0.0], "up": [0.0, 0.0, 1.0],
+        "size": [2.4, 1.2]}
+kit.card({
+    "kind": "cafe_room",
+    "paths": {},
+    "use": {"look": [{"name": "window", "point": [GLASS_X, -0.55, 1.835]},
+                     {"name": "street", "point": [-12.0, -0.55, 1.8]},
+                     {"name": "pendant", "point": [pendant[0], pendant[1], 2.17]},
+                     {"name": "sky", "point": [-40.0, -0.55, 25.0]}],
+            "surface": panes + [back]},
+    "colliders": [{"type": "floor", "z": 0.0, "tag": name}],
+    "lights": lights,
+    "params": {**NOW, "steam": root["steam"]},
+})

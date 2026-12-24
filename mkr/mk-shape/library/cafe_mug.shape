@@ -1,0 +1,593 @@
+"""Cafe mug set: a cream saucer, and a hand-built speckled mug with a D handle, amber tea, a paper tea-bag tag on a cotton
+string and a wisp of steam. Two builders, each in its own frame (+Z up, metres):
+
+    cafe_saucer   origin = centre of the underside, on the table top (the contact point). Hand-thrown wobble, cream satin
+                  glaze with sparse speckles, bare foot ring. The well floor is MUG_SEAT_Z (5.8 mm) above the origin.
+    cafe_mug      origin = centre of the foot ring base, where the mug stands in the saucer well: a project places it at
+                  `saucer at + (0, 0, 0.0058)`; yawing the root spins it in place. Handle azimuth -25 deg (0 = +X, -90 = -Y),
+                  tag and string at 215 deg (opposite the handle). The mug (speckled stoneware, 95 mm tall: rose outside,
+                  cream inside, bare-clay foot, throwing rings), the tea (surface 13.5 mm below the lip), the paper tag, the
+                  cotton string over the lip and the steam are separate objects, all children of the root with identity
+                  transforms (their meshes live in the mug frame).
+
+Custom properties (cafe_mug root):
+    steam   0..1, default 0.6   steam strength: plume alpha and wisp density. Key it on the root; when a cafe_room set is
+                                in the scene its `steam` property drives this one (one control for the whole scene).
+
+The steam noise scrolls with the scene time (frame / fps) and the plume sways through two shape keys driven by sin(time),
+so both follow the scene's frame rate. The materials are procedural in object space (metres); the shaders read the vertex
+attributes `glaze_in` (mug: 0 = outside glaze, 1 = inside glaze, blended over the lip) and `seed` (steam: one per piece).
+"""
+import math
+
+import numpy as np
+
+MUG_HANDLE_DEG = -25.0                    # handle azimuth: 0 = +X, -90 = -Y
+MUG_TAG_DEG = 215.0                       # tea tag / string azimuth, opposite the handle
+MUG_H = 0.095                             # mug height (lip top above the foot)
+MUG_TEA_Z = MUG_H - 0.0135                # tea surface height in the mug frame (13.5 mm below the lip)
+_MG_LIPR = 0.0025                         # lip radius (wall at the lip = 5 mm)
+_MG_ZW0 = 0.0066                          # the straight body wall starts here (above the foot-ring shoulder)
+_MG_ZW1 = MUG_H - _MG_LIPR                # ... and ends where the lip arc begins
+_MG_R0, _MG_R1 = 0.0361, 0.0425           # outer radius at ZW0 / ZW1 (slightly tapered, wider at the lip)
+_MG_FLOOR = 0.0075                        # inner floor height
+_MG_SEGS = 120
+_MG_TAG_W, _MG_TAG_H, _MG_TAG_T = 0.014, 0.022, 0.0003     # paper tag size and thickness
+_MG_TAG_HY = _MG_TAG_H / 2 - 0.0035                         # punched hole centre (tag-local y, origin = sheet centre)
+_MG_TAG_ZH = MUG_H - 0.027                                  # hole height on the mug wall
+_MG_TAG_TILT = math.radians(-5.0)                           # the hanging tag sits a little crooked
+_MG_STRING_R = 0.0004                                       # cotton string radius
+_MG_HANDLE_F = 0.0035                       # fillet radius where the handle grows out of the wall
+_MG_HANDLE_D = 0.010                        # distance over which the wall curvature is blended out of the handle rings
+_MG_HANDLE_ZT, _MG_HANDLE_ZB = 0.0800, 0.0255                                        # attachment heights (top, bottom)
+_MG_HANDLE_RA = [(0.0, 0.0072), (0.10, 0.0078), (0.30, 0.0070), (0.55, 0.0064), (0.80, 0.0060), (1.0, 0.0063)]
+_MG_HANDLE_RB = [(0.0, 0.0050), (0.10, 0.0042), (0.30, 0.0046), (0.55, 0.0048), (0.80, 0.0043), (1.0, 0.0047)]
+
+
+# ---------------------------------------------------------------- tiny maths helpers
+def _mg_ss(a, b, x):
+    t = (x - a) / (b - a)
+    t = 0.0 if t < 0.0 else (1.0 if t > 1.0 else t)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def _mg_key(keys, t):
+    """Piecewise smooth interpolation of [(t, value), ...] (sorted by t)."""
+    if t <= keys[0][0]:
+        return keys[0][1]
+    for (t0, v0), (t1, v1) in zip(keys, keys[1:]):
+        if t <= t1:
+            u = (t - t0) / (t1 - t0)
+            u = u * u * (3.0 - 2.0 * u)
+            return v0 + (v1 - v0) * u
+    return keys[-1][1]
+
+
+def _mg_prof_smooth(pts, n=4):
+    """Catmull-Rom through (r, z) key points -> dense (r, z) list."""
+    sm = geo.catmull([(r, z, 0.0) for r, z in pts], n)
+    return [(p.x, p.y) for p in sm]
+
+
+# ---------------------------------------------------------------- mug wall (pure maths, mug frame, z up)
+_MG_RING_K = 2 * math.pi / 0.0099                  # throwing-ring pitch ~ 10 mm
+
+
+def _mg_ring(z):
+    """Throwing-ring relief (metres) at height z: irregular pitch, amplitude 0.05 .. 0.08 mm."""
+    ph = _MG_RING_K * (z - 0.012) + 1.1 * math.sin(83.0 * z) + 0.5 * math.sin(37.0 * z)
+    return 0.00008 * (0.65 + 0.35 * math.sin(53.0 * z + 0.7)) * math.sin(ph)
+
+
+def _mg_r_out(z):
+    """Outer wall radius at height z (z >= ZW0) before the hand-made wobble: gentle taper + throwing rings."""
+    s = (z - _MG_ZW0) / (_MG_ZW1 - _MG_ZW0)
+    r = _MG_R0 + (_MG_R1 - _MG_R0) * (0.80 * s + 0.20 * s * s)
+    env = _mg_ss(0.0, 0.10, s) * (1.0 - _mg_ss(0.90, 1.0, s))
+    r += _mg_ring(z) * env                                                                         # throwing rings
+    r += 0.00028 * math.sin(2 * math.pi * z / 0.062 + 1.3)                                         # hand-built wave
+    return r
+
+
+def _mg_wall(z):
+    """Wall thickness: 5 mm at the lip, thicker towards the base."""
+    s = max(0.0, min(1.0, (z - _MG_ZW0) / (_MG_ZW1 - _MG_ZW0)))
+    return 0.0050 + 0.0016 * (1.0 - s) ** 2
+
+
+def _mg_r_in(z):
+    return _mg_r_out(z) - _mg_wall(z)
+
+
+def _mg_wob(th, z):
+    """Multiplicative radial wobble (hand-made, out-of-round, growing towards the lip)."""
+    s = max(0.0, min(1.0, z / MUG_H))
+    return (1.0 + 0.0030 * math.cos(2 * th - 0.7) * (0.25 + 0.75 * s)
+            + 0.0022 * math.cos(th + 2.1) * s
+            + 0.0012 * math.cos(3 * th + 0.4) * s * s)
+
+
+def _mg_dz(th, z):
+    """Lip height wobble (the rim is not perfectly level)."""
+    s = max(0.0, min(1.0, z / MUG_H)) ** 3
+    return s * (0.00030 * math.sin(th - 0.9) + 0.00014 * math.sin(2 * th + 0.3))
+
+
+def _mg_wall_pt(z, th, off=0.0):
+    """Point on the outer wall at profile height z / azimuth th (offset `off` along the wall normal)."""
+    r = _mg_r_out(z) * _mg_wob(th, z)
+    p = geo.vec((r * math.cos(th), r * math.sin(th), z + _mg_dz(th, z)))
+    if off:
+        p += _mg_wall_n(z, th) * off
+    return p
+
+
+def _mg_wall_n(z, th):
+    e = 2e-4
+    dz = (_mg_wall_pt(z + e, th) - _mg_wall_pt(z - e, th))
+    dt = (_mg_wall_pt(z, th + 1e-3) - _mg_wall_pt(z, th - 1e-3))
+    n = dt.cross(dz).normalized()
+    if n.x * math.cos(th) + n.y * math.sin(th) < 0:
+        n = -n
+    return n
+
+
+def _mg_in_pt(z, th, off=0.0):
+    """Point on the INNER wall (offset `off` towards the axis)."""
+    r = _mg_r_in(z) * _mg_wob(th, z)
+    p = geo.vec((r * math.cos(th), r * math.sin(th), z + _mg_dz(th, z)))
+    if off:
+        p -= geo.vec((math.cos(th), math.sin(th), 0.0)) * off
+    return p
+
+
+# ---------------------------------------------------------------- colours
+def _mg_colors(K):
+    """The set's colours as linear RGBA: palette blends fitted to the reference hand-picked values (Rose Pine Dawn)."""
+    b = K.blend
+    return {
+        "rose": K.slot("rose"),                                           # mug glaze outside
+        "love": K.slot("love"),                                           # deeper pooled glaze, tag text bars
+        "oat": b(overlay=.75, gold=.25, hue=10, chroma=.9, k=.95),        # pale clay mixed into the thin glaze
+        "speck": b(text=.75, gold=.25, k=1.05),                           # muted plum-brown speckle
+        "cream_lo": b(surface=.75, gold=.25, hue=10, chroma=1.2),         # inside glaze, saucer glaze (dark end)
+        "cream_hi": b(surface=.95, gold=.05, chroma=1.3),                 # inside glaze (light end), string highlight
+        "clay_lo": b(overlay=.65, gold=.35, hue=10, chroma=.9, k=.85),    # bare oatmeal clay (dark end)
+        "clay_hi": b(overlay=.85, gold=.15, hue=10, chroma=1.1, k=.95),   # bare oatmeal clay (light end)
+        "tea_lo": b(gold=1.0, k=.83),                                     # tea in the middle of the cup
+        "tea_mid": b(gold=1.0, k=.71),
+        "tea_hi": b(gold=1.0, hue=-5, chroma=1.1, k=.45),                 # tea at the wall (deeper)
+        "string_lo": b(base=.65, gold=.35, hue=15, chroma=.9),            # cotton ply shadow
+        "paper_lo": b(gold=.6, overlay=.4, hue=20, chroma=1.5),           # pastel-gold paper
+        "paper_hi": b(overlay=.6, gold=.4, hue=20, chroma=2),
+        "eyelet": b(gold=.9, overlay=.1, hue=10, k=.9),                   # darker ring round the punched hole
+        "leaf": b(pine=.85, foam=.15),                                    # the printed leaf
+        "steam_lo": b(hl_med=.65, iris=.35),                              # thin steam veil, cool lilac grey
+        "steam_hi": K.slot("surface"),                                    # dense steam core, warm white
+    }
+
+
+# ---------------------------------------------------------------- mug body (lathe + handle)
+def _mg_mug_profile():
+    """[(r, z, glaze_in)] bottom centre -> foot ring -> outside -> lip -> inside -> floor centre.
+    glaze_in: 0 = outside glaze, 1 = inside glaze (blended over the lip)."""
+    P = []
+    foot = [(0.0, 0.0034), (0.0200, 0.0034), (0.0262, 0.0032), (0.0278, 0.0022), (0.0287, 0.0009), (0.0297, 0.0001),
+            (0.0313, 0.0), (0.0330, 0.0002), (0.0339, 0.0011), (0.0343, 0.0026)]
+    P += [(r, z, 0.0) for r, z in foot]
+    r6 = _mg_r_out(_MG_ZW0)
+    sh = _mg_prof_smooth([(0.0343, 0.0026), (0.0351, 0.0043), (0.0357, 0.0056), (r6, _MG_ZW0),
+                          (_mg_r_out(_MG_ZW0 + 0.003), _MG_ZW0 + 0.003)], 4)
+    P += [(r, z, 0.0) for r, z in sh[1:]]
+    n = 76
+    for i in range(1, n + 1):
+        z = _MG_ZW0 + 0.003 + (_MG_ZW1 - _MG_ZW0 - 0.003) * i / n
+        P.append((_mg_r_out(z), z, 0.0))
+    # lip
+    cr, cz = _mg_r_out(_MG_ZW1) - _MG_LIPR, _MG_ZW1
+    for k in range(1, 11):
+        a = math.pi * k / 10.0
+        P.append((cr + _MG_LIPR * math.cos(a), cz + _MG_LIPR * math.sin(a), k / 10.0))
+    # inside wall down to the floor fillet
+    zf = _MG_FLOOR + 0.006
+    n = 64
+    for i in range(1, n + 1):
+        z = _MG_ZW1 - (_MG_ZW1 - zf) * i / n
+        P.append((_mg_r_in(z), z, 1.0))
+    rf = _mg_r_in(zf)
+    for k in range(1, 9):
+        a = 0.5 * math.pi * k / 8.0
+        P.append((rf - 0.006 + 0.006 * math.cos(a), _MG_FLOOR + 0.006 - 0.006 * math.sin(a), 1.0))
+    P.append((0.0100, _MG_FLOOR, 1.0))
+    P.append((0.0, _MG_FLOOR, 1.0))
+    return P
+
+
+def _mg_wall_at(y, z, az):
+    """Outer wall point at handle-plane coordinates: tangential offset y from azimuth az, height z."""
+    th = az
+    for _ in range(4):
+        r = _mg_r_out(z) * _mg_wob(th, z)
+        th = az + math.asin(max(-0.95, min(0.95, y / r)))
+    r = _mg_r_out(z) * _mg_wob(th, z)
+    return geo.vec((r * math.cos(th), r * math.sin(th), z))
+
+
+def _mg_handle_path(az):
+    """Centre line of the D handle in its plane at azimuth `az`: er / et (radial and tangential unit vectors), z_t / z_b
+    and rho_t / rho_b (height and wall radius of the two attachments), path (Vectors (rho, z, 0)), s (arc length at each
+    path point) and L_ (total arc length)."""
+    er = geo.vec((math.cos(az), math.sin(az), 0.0))
+    et = geo.vec((-math.sin(az), math.cos(az), 0.0))
+    f = _MG_HANDLE_F
+    z_t, z_b = _MG_HANDLE_ZT, _MG_HANDLE_ZB
+    rho_t = _mg_wall_at(0.0, z_t, az).dot(er)
+    rho_b = _mg_wall_at(0.0, z_b, az).dot(er)
+    keys = [(rho_t + f, z_t), (rho_t + f + 0.0065, z_t + 0.0003), (0.0600, 0.0812), (0.0670, 0.0787), (0.0724, 0.0716),
+            (0.0745, 0.0620), (0.0733, 0.0485), (0.0678, 0.0360), (0.0594, 0.0282), (rho_b + f + 0.0095, z_b - 0.0003),
+            (rho_b + f, z_b)]
+    path = geo.catmull([(r, z, 0.0) for r, z in keys], 12)
+    s = [0.0]
+    for i in range(1, len(path)):
+        s.append(s[-1] + (path[i] - path[i - 1]).length)
+    return record(er=er, et=et, z_t=z_t, z_b=z_b, rho_t=rho_t, rho_b=rho_b, path=path, s=s, L_=s[-1])
+
+
+def _mg_handle(bm, az):
+    """D-shaped hand-pulled handle: a flat-oval strap swept along a planar path (rho, z) at azimuth `az`, thumb-rest flat
+    at the top, a little asymmetric.  Both ends grow out of the wall through a concave fillet (quarter circle, radius f) that
+    is exactly tangent to the glaze, so the join reads as pressed-on clay, not as a pipe stuck into a cylinder.
+    Returns its points."""
+    H = _mg_handle_path(az)
+    er, et, rho_t, rho_b, path, s, L_ = H.er, H.et, H.rho_t, H.rho_b, H.path, H.s, H.L_
+    f, D = _MG_HANDLE_F, _MG_HANDLE_D      # fillet radius / distance over which the wall curvature is blended out
+    z_t, z_b = H.z_t, H.z_b
+    n = len(path)
+    ras, rbs = _MG_HANDLE_RA, _MG_HANDLE_RB
+    sides = 20
+    tube = []
+    for i in range(n):
+        t = s[i] / L_
+        j0, j1 = max(i - 1, 0), min(i + 1, n - 1)
+        tg = path[j1] - path[j0]
+        T = (er * tg.x + geo.vec((0.0, 0.0, 1.0)) * tg.y).normalized()
+        B = T.cross(et)
+        ra, rb = _mg_key(ras, t), _mg_key(rbs, t)
+        c = er * path[i].x + geo.vec((0.0, 0.0, 1.0)) * path[i].y
+        pts = [c + et * (math.cos(2 * math.pi * k / sides) * ra) + B * (math.sin(2 * math.pi * k / sides) * rb)
+               for k in range(sides)]
+        # near the wall the ring follows the (curved) wall: shift along er by the sag, fading out over D
+        top = s[i] < L_ - s[i]
+        dec = 1.0 - _mg_ss(0.0, D, s[i] if top else L_ - s[i])
+        if dec > 0.0:
+            ref = rho_t if top else rho_b
+            pts = [p - er * (dec * (ref - _mg_wall_at(p.dot(et), p.z, az).dot(er))) for p in pts]
+        tube.append(pts)
+
+    def fillet_rows(base, ra, rb, zc, phis):
+        rows = []
+        for phi in phis:
+            off, h = f * (1.0 - math.sin(phi)), f * (1.0 - math.cos(phi)) - 0.00005
+            row = []
+            for p in base:
+                yk, zk = p.dot(et), p.z
+                ny, nz = yk / (ra * ra), (zk - zc) / (rb * rb)
+                nl = math.hypot(ny, nz)
+                row.append(_mg_wall_at(yk + off * ny / nl, zk + off * nz / nl, az) + er * h)
+            rows.append(row)
+        return rows
+
+    phis = [math.radians(a) for a in (0.0, 2.0, 5.0, 10.0, 17.0, 26.0, 37.0, 50.0, 65.0, 78.0)]
+    rows = fillet_rows(tube[0], ras[0][1], rbs[0][1], z_t, phis) + tube \
+        + fillet_rows(tube[-1], ras[-1][1], rbs[-1][1], z_b, phis[::-1])
+    rings = [[bm.vert(p) for p in row] for row in rows]
+    for i in range(len(rings) - 1):
+        for k in range(sides):
+            k2 = (k + 1) % sides
+            bm.face((rings[i][k], rings[i][k2], rings[i + 1][k2], rings[i + 1][k]), 0, True)
+    return [p for row in rows for p in row]
+
+
+def _mg_mug(K, mat):
+    """The mug object and the handle's vertex positions (for the card)."""
+    bm = geo.Poly()
+    P = _mg_mug_profile()
+    rings = geo.bm_lathe(bm, [(r, z) for r, z, g in P], segs=_MG_SEGS, mat=0)
+    V, glaze = bm.V, []
+    for ring, (r, z, g) in zip(rings, P):
+        glaze += [g] * len(ring)
+        if len(ring) > 1:
+            for j, v in enumerate(ring):
+                th = 2 * math.pi * j / _MG_SEGS
+                w = _mg_wob(th, z)
+                V[v] = (r * w * math.cos(th), r * w * math.sin(th), z + _mg_dz(th, z))
+    bm.V = V
+    handle_pts = _mg_handle(bm, math.radians(MUG_HANDLE_DEG))
+    bm.layer("glaze_in", glaze + [0.0] * len(handle_pts))
+    return K.to_obj("body", bm, [mat]), handle_pts
+
+
+# ---------------------------------------------------------------- tea
+def _mg_tea(K, mat):
+    zt = MUG_TEA_Z
+    segs = _MG_SEGS
+    wm, hm = 0.0017, 0.0010                         # meniscus width / rise
+    fr = [0.0, 0.16, 0.32, 0.48, 0.63, 0.76, 0.87, 0.95, 1.0]
+    men = [0.30, 0.58, 0.82, 1.0]
+    bm = geo.Poly()
+    rows = [[bm.vert((0.0, 0.0, zt))]]
+    for f in fr[1:]:
+        ring = []
+        for j in range(segs):
+            th = 2 * math.pi * j / segs
+            rf = _mg_r_in(zt) * _mg_wob(th, zt) - wm
+            ring.append(bm.vert((rf * f * math.cos(th), rf * f * math.sin(th), zt)))
+        rows.append(ring)
+    for e in men:
+        ring = []
+        for j in range(segs):
+            th = 2 * math.pi * j / segs
+            z = zt + hm * e ** 2.2
+            rf = _mg_r_in(zt) * _mg_wob(th, zt) - wm
+            r = rf + wm * e + (0.00018 if e >= 1.0 else 0.0)
+            ring.append(bm.vert((r * math.cos(th), r * math.sin(th), z)))
+        rows.append(ring)
+    flat = bm.V[:, :2] * 10.0 + 0.5
+    for i in range(len(rows) - 1):
+        A, B = rows[i], rows[i + 1]
+        for j in range(segs):
+            j2 = (j + 1) % segs
+            vv = [A[0], B[j], B[j2]] if len(A) == 1 else [A[j], B[j], B[j2], A[j2]]
+            bm.face(vv, 0, True, flat[vv])
+    return K.to_obj("tea", bm, [mat])
+
+
+# ---------------------------------------------------------------- tea tag (paper sheet resting on the wall) + string
+def _mg_tag_pt(x, y):
+    """Tag-local (x right, y up; origin = sheet centre, seen from outside) -> (mid-surface point in the mug frame,
+    unit normal pointing away from the wall).  The sheet is wrapped on the wall with a stand-off that lifts the top
+    (the string runs behind it) and curls the bottom edge, so it never clips the glaze."""
+    az = math.radians(MUG_TAG_DEG)
+    dy = y - _MG_TAG_HY
+    c, s = math.cos(_MG_TAG_TILT), math.sin(_MG_TAG_TILT)
+    z = _MG_TAG_ZH + s * x + c * dy
+    th = az + (c * x - s * dy) / _mg_r_out(_MG_TAG_ZH)
+    w = (y + _MG_TAG_H / 2) / _MG_TAG_H
+    u = x / (_MG_TAG_W / 2)
+    off = 0.00035 + 0.0009 * _mg_ss(0.3, 1.0, w) + 0.0014 * (1.0 - w) ** 3 * (1.0 + 0.5 * u) + 0.0005 * u * u
+    n = _mg_wall_n(z, th)
+    return _mg_wall_pt(z, th) + n * off, n
+
+
+def _mg_rrect(a, b, hw, hh, rc):
+    """Unit-square grid coordinates (a, b in [-1, 1]) -> point of a hw x hh half-size rounded rectangle (corner radius rc)
+    by radial remapping, so a regular grid keeps its topology."""
+    px, py = a * hw, b * hh
+    m = max(abs(a), abs(b))
+    if m < 1e-9:
+        return 0.0, 0.0
+    qx, qy = px / m, py / m
+    if abs(qx) > hw - rc and abs(qy) > hh - rc:
+        cx = (hw - rc) * (1.0 if qx > 0 else -1.0)
+        cy = (hh - rc) * (1.0 if qy > 0 else -1.0)
+        ql = math.hypot(qx, qy)
+        ux, uy = qx / ql, qy / ql
+        dc = ux * cx + uy * cy
+        t = dc + math.sqrt(max(dc * dc - (cx * cx + cy * cy - rc * rc), 0.0))
+        k = t / ql
+        return px * k, py * k
+    return px, py
+
+
+def _mg_tag(K, mat):
+    nx, ny = 16, 24
+    hw, hh = _MG_TAG_W / 2, _MG_TAG_H / 2
+    S = {}
+    for j in range(ny + 1):
+        for i in range(nx + 1):
+            x, y = _mg_rrect(-1.0 + 2.0 * i / nx, -1.0 + 2.0 * j / ny, hw, hh, 0.0022)
+            S[i, j] = (_mg_tag_pt(x, y)[0], x, y)
+    bm = geo.Poly()
+    F, B = {}, {}
+    for (i, j), (p, x, y) in S.items():
+        ip, im, jp, jm = min(i + 1, nx), max(i - 1, 0), min(j + 1, ny), max(j - 1, 0)
+        n = (S[ip, j][0] - S[im, j][0]).cross(S[i, jp][0] - S[i, jm][0]).normalized()
+        F[i, j] = bm.vert(p + n * (_MG_TAG_T / 2))
+        B[i, j] = bm.vert(p - n * (_MG_TAG_T / 2))
+
+    def uv_of(i, j):
+        return ((S[i, j][1] + hw) / _MG_TAG_W, (S[i, j][2] + hh) / _MG_TAG_H)
+
+    def quad(vs, ij, smooth):
+        bm.face(vs, 0, smooth, [uv_of(i, j) for i, j in ij])
+
+    for j in range(ny):
+        for i in range(nx):
+            c4 = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)]
+            quad([F[c] for c in c4], c4, True)
+            quad([B[c] for c in c4[::-1]], c4[::-1], True)
+    # edge strip around the outline, walking it counter-clockwise (seen from outside)
+    loop = [(i, 0) for i in range(nx)] + [(nx, j) for j in range(ny)] + [(i, ny) for i in range(nx, 0, -1)] \
+        + [(0, j) for j in range(ny, 0, -1)]
+    for k, a in enumerate(loop):
+        b = loop[(k + 1) % len(loop)]
+        quad([B[a], B[b], F[b], F[a]], [a, b, b, a], False)
+    return K.to_obj("tag", bm, [mat])
+
+
+def _mg_string(K, mat):
+    """Cotton string: out of the tea, up the inside wall, over the lip, down the outside, behind the top of the tag, out
+    through its punched hole and a short tail across the front of the tag."""
+    th = math.radians(MUG_TAG_DEG)
+    rs = _MG_STRING_R
+    g = rs + 0.00006
+    pts = []
+    z = MUG_TEA_Z - 0.006
+    while z < _MG_ZW1 - 0.002:
+        pts.append(_mg_in_pt(z, th, g))
+        z += 0.004
+    rc = (_mg_r_out(_MG_ZW1) - _MG_LIPR) * _mg_wob(th, _MG_ZW1)
+    R = _MG_LIPR + g
+    for k in range(13):
+        phi = math.pi * (1.0 - k / 12.0)
+        r_, z_ = rc + R * math.cos(phi), _MG_ZW1 + R * math.sin(phi)
+        pts.append(geo.vec((r_ * math.cos(th), r_ * math.sin(th), z_ + _mg_dz(th, z_))))
+    z = _MG_ZW1 - 0.003
+    while z > _MG_TAG_ZH + 0.0032:
+        pts.append(_mg_wall_pt(z, th, g))
+        z -= 0.004
+    pts.append(_mg_wall_pt(_MG_TAG_ZH + 0.0032, th, g))
+    hy, half = _MG_TAG_HY, _MG_TAG_T / 2 + rs + 0.00004
+    for x_, y_, side in ((0.0, hy + 0.0016, -1.0), (0.0, hy + 0.0007, -0.6), (0.0, hy, 0.0), (0.0, hy - 0.0007, 0.7),
+                         (0.0002, hy - 0.0022, 1.0), (0.0006, hy - 0.0040, 1.0), (0.0011, hy - 0.0057, 1.0)):
+        p, n = _mg_tag_pt(x_, y_)
+        pts.append(p + n * (half * side))
+    path = geo.catmull(pts, 3)
+    bm = geo.Poly()
+    geo.bm_tube(bm, path, rs, sides=6, cap="round")
+    return K.to_obj("string", bm, [mat])
+
+
+# ---------------------------------------------------------------- steam
+def _mg_steam(K, mat):
+    """3-4 S-curved twisting ribbons rising from the tea (widening upward) + two horizontal veils so the plume also reads
+    from above.  UV: u across 0..1, v along 0..1 (veils: u = 0.5 + 0.5 * radius); float vertex attribute `seed` per piece."""
+    bm = geo.Poly()
+    seeds = []                                                      # per vertex
+    z0 = MUG_TEA_Z + 0.002
+    ribbons = [  # x0, y0, azimuth0 (deg), twist (deg), height, amplitude, phase, drift (dx, dy), seed
+        (-0.006, 0.004, 0.0, 85.0, 0.185, 0.014, 0.00, (0.010, 0.004), 0.13),
+        (0.007, -0.003, 60.0, -70.0, 0.165, 0.017, 1.70, (-0.012, 0.006), 0.47),
+        (0.000, 0.008, 120.0, 60.0, 0.150, 0.012, 3.10, (0.004, -0.010), 0.81),
+        (-0.004, -0.008, 30.0, -50.0, 0.130, 0.010, 4.60, (0.008, 0.010), 0.29),
+        (0.010, 0.002, 95.0, 40.0, 0.175, 0.015, 2.40, (-0.006, -0.008), 0.66),
+        (-0.010, -0.002, 150.0, -80.0, 0.140, 0.013, 5.30, (0.009, 0.001), 0.92),
+    ]
+    n = 30
+    for x0, y0, az0, tw, hs, amp, ph, (dx, dy), seed in ribbons:
+        pts = []
+        for i in range(n):
+            t = i / (n - 1.0)
+            pts.append(geo.vec((x0 + amp * math.sin(2 * math.pi * 1.15 * t + ph) * t ** 0.7 + dx * t * t,
+                               y0 + amp * math.cos(2 * math.pi * 0.9 * t + ph * 0.7) * t ** 0.7 + dy * t * t,
+                               z0 + hs * t)))
+        prev = None
+        for i, p in enumerate(pts):
+            t = i / (n - 1.0)
+            T = (pts[min(i + 1, n - 1)] - pts[max(i - 1, 0)]).normalized()
+            a = math.radians(az0 + tw * t)
+            A = geo.vec((math.cos(a), math.sin(a), 0.0))
+            A = (A - T * A.dot(T)).normalized()
+            w = 0.010 + 0.055 * t ** 0.75
+            vl, vr = bm.vert(p - A * (w / 2)), bm.vert(p + A * (w / 2))
+            seeds += [seed, seed]
+            if prev is not None:
+                t0 = (i - 1) / (n - 1.0)
+                bm.face((prev[0], prev[1], vr, vl), 0, False, ((0.0, t0), (1.0, t0), (1.0, t), (0.0, t)))
+            prev = (vl, vr)
+    for zc, rad, seed, tilt in ((z0 + 0.050, 0.030, 0.62, 0.10), (z0 + 0.100, 0.036, 0.93, -0.12)):
+        segs, rings = 20, (0.0, 0.35, 0.65, 0.88, 1.0)
+        rows, far = [], {}                                              # far: a vertex's share of the veil's radius
+        for k, rho in enumerate(rings):
+            row = []
+            for j in range(1 if rho == 0 else segs):
+                a = 2 * math.pi * j / segs
+                x, y = rad * rho * math.cos(a), rad * rho * math.sin(a)
+                v_ = bm.vert((x, y, zc + tilt * x + 0.004 * (1.0 - rho * rho)))
+                seeds.append(seed)
+                far[v_] = math.hypot(x, y) / rad
+                row.append(v_)
+            rows.append(row)
+        for k in range(len(rings) - 1):
+            A, B = rows[k], rows[k + 1]
+            for j in range(segs):
+                j2 = (j + 1) % segs
+                vv = (A[0], B[j], B[j2]) if len(A) == 1 else (A[j], B[j], B[j2], A[j2])
+                bm.face(vv, 0, False, [(0.5 + 0.5 * far[v], 0.5) for v in vv])
+    bm.layer("seed", seeds)
+    o = K.to_obj("steam", bm, [mat])
+    o.visible_shadow = False
+    # gentle sway: two blend shapes (lateral drift growing with height, a different direction per ribbon), their
+    # weights driven by sin(time) at slightly different rates so the plume wanders instead of standing like a pipe
+    V = bm.V
+    h = np.maximum(V[:, 2] - z0, 0.0) / 0.18
+    for sname, a0 in (("swayA", 0.6), ("swayB", 2.7)):
+        a = a0 + np.array(seeds) * 6.0
+        keys = kit.shape_key(o, sname, V + np.stack([0.024 * h ** 1.4 * np.cos(a), 0.024 * h ** 1.4 * np.sin(a), 0.0 * h], 1))
+    # rates in rad per second (2.07 and 3.21 rad/s = 0.069 and 0.107 rad per frame at 30 fps)
+    kit.drive(keys, 'key_blocks["swayA"].value', f"0.5 + 0.5 * sin(frame / {K.fps:g} * 2.07)")
+    kit.drive(keys, 'key_blocks["swayB"].value', f"0.5 + 0.5 * sin(frame / {K.fps:g} * 3.21 + 1.9)")
+    return o
+
+
+# ---------------------------------------------------------------- use points (the same maths as the geometry)
+def _mg_cylinder_bm(radius, depth, segments=32):
+    return geo.cone(segments, radius, radius, depth)
+
+
+def _mg_round(v):
+    """Vector / sequence -> list of floats rounded to 0.01 mm (no negative zeros)."""
+    return [round(c, 5) + 0.0 for c in v]
+
+
+def _mg_handle_use(body, handle_pts):
+    """Pinch grip on the handle's vertical run, and the handle's outermost surface point. The strap is a flat oval: wide
+    along the tangent (et), thinner in its plane. The pads close across the width (squeeze axis = et), the fingertips point
+    into the opening towards the wall (x = -er), the strap runs up the grip's y axis (= `axis`).
+    -> (grip entry, outermost point)"""
+    az = math.radians(MUG_HANDLE_DEG)
+    H = _mg_handle_path(az)
+    er, et = H.er, H.et
+    i = max(range(len(H.path)), key=lambda k: H.path[k].x)          # outermost centre-line point: the strap is vertical there
+    rho, z = H.path[i].x, H.path[i].y
+    t = H.s[i] / H.L_
+    ra, rb = _mg_key(_MG_HANDLE_RA, t), _mg_key(_MG_HANDLE_RB, t)
+    wall = _mg_wall_at(0.0, z, az).dot(er)
+    straight = 0.0                                                    # length of the run within 25 deg of vertical
+    for lo, hi in zip(H.path, H.path[1:]):
+        d = hi - lo
+        if abs(d.y) >= math.cos(math.radians(25.0)) * d.length:
+            straight += d.length
+    grip = {"name": "handle", "type": "pinch", "center": _mg_round(er * rho + geo.vec((0.0, 0.0, z))),
+            "axis": [0.0, 0.0, 1.0], "normal": _mg_round(et), "x": _mg_round(-er),
+            "width": round(2 * ra, 5), "length": round(straight, 5), "depth": round(2 * rb, 5),
+            "span": round(rho - rb - wall, 5), "object": body.name}
+    return grip, max(handle_pts, key=lambda p: p.dot(er))
+
+
+def _mg_bbox_size(o):
+    lo, hi = kit.bounds(o)
+    return [round(v, 4) for v in hi - lo]
+
+
+name = kit.name
+root = kit.root
+K = kit.Kit(name, root, slots)
+K.prop("steam", 0.6, 0.0, 1.0, "steam strength: plume alpha and wisp density")
+K.follow("steam")                                                # a cafe_room in the scene has the steam of all its mugs
+C = _mg_colors(K)
+body, handle_pts = _mg_mug(K, kit.materials.cafe_mug.mg_mat_glaze(K, C, "glaze"))
+_mg_tea(K, kit.materials.cafe_mug.mg_mat_tea(K, C))
+_mg_tag(K, kit.materials.cafe_mug.mg_mat_tag(K, C))
+_mg_string(K, kit.materials.cafe_mug.mg_mat_string(K, C))
+_mg_steam(K, kit.materials.cafe_mug.mg_mat_steam(K, C))
+col = K.collider(K.to_obj("col", _mg_cylinder_bm(0.045, MUG_H), loc=(0.0, 0.0, MUG_H / 2)))
+
+handle, outer = _mg_handle_use(body, handle_pts)
+zm = (_MG_ZW0 + _MG_ZW1) / 2                                     # the wrap covers the straight wall
+tag_c, tag_n = _mg_tag_pt(0.0, 0.0)
+tag_up = (_mg_tag_pt(0.0, 1e-4)[0] - _mg_tag_pt(0.0, -1e-4)[0]).normalized()
+use = {
+    "grip": [handle,
+             {"name": "body", "type": "cylinder", "center": [0.0, 0.0, round(zm, 5)], "axis": [0.0, 0.0, 1.0],
+              "radius": round(_mg_r_out(zm), 5), "height": round(_MG_ZW1 - _MG_ZW0, 5), "object": body.name}],
+    "look": [{"name": "rim", "point": [0.0, 0.0, MUG_H]},
+             {"name": "tea", "point": [0.0, 0.0, MUG_TEA_Z]},
+             {"name": "tag", "point": _mg_round(tag_c)},
+             {"name": "handle_out", "point": _mg_round(outer)}],
+    "surface": [{"name": "tag", "center": _mg_round(tag_c), "normal": _mg_round(tag_n), "up": _mg_round(tag_up),
+                 "size": [_MG_TAG_W, _MG_TAG_H]}],
+}
+kit.card(K.card(use=use, origin="foot_center", front="-Y", size=_mg_bbox_size(body),
+              colliders=[{"type": "cylinder", "object": col.name, "R": 0.045, "half_h": MUG_H / 2, "rnd": 0.01,
+                          "tag": name}]))

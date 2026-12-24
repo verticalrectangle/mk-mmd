@@ -1,4 +1,4 @@
-// screens (fx/screens.rs; mkmmd.gpufx.screens): a toy television (`tv`) or a roundel (`roundel`) drawn on the canvas's
+// screens (fx/screens.rs; screens): a toy television (`tv`) or a roundel (`roundel`) drawn on the canvas's
 // grid of `cell` px, one pass a set over its tile (P.tx0 .. P.tx1, P.ty0 .. P.ty1 in cells). A television: a rounded
 // box in its colour with a canvas pixel of outline, two knobs, an aerial, a checker drop shadow, and on its screen a
 // clip's frame read from its own planes (fx/clip.rs; fx_sky.wgsl `yuv`'s sums) through the palette's ramps in ordered

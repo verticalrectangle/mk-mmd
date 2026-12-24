@@ -1,5 +1,5 @@
 // needs sample.wgsl
-// mkmmd.framefx.lens: a point mass at (cx, cy) with Einstein radius sqrt(theta2): the pixel at d = (dx, dy) from it,
+// framefx.lens: a point mass at (cx, cy) with Einstein radius sqrt(theta2): the pixel at d = (dx, dy) from it,
 // r2 = max(|d|^2, 1e-6), shows the picture at c + d * (1 - theta2 / r2) (cv2.remap, INTER_LINEAR, black outside);
 // with `shadow` the pixels with r2 < lim are black (lim: the float32 the float64 bound compares as).
 

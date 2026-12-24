@@ -1,5 +1,5 @@
 // needs exact.wgsl
-// mist (mkmmd.haze.mist, bloom; HazeFx._mist). `bloom`: the light of the picture's highlights, img x (GLOW x over /
+// mist (haze.mist, bloom; HazeFx._mist). `bloom`: the light of the picture's highlights, img x (GLOW x over /
 // max(top, 1e-4)), `over` what a pixel's brightest channel `top` has over the threshold (eased in from the knee under it
 // to the knee over it). `mist`: the near and far blurs of that light (fx/mist.rs) mixed by their shares, times the
 // strength and the tint, over the picture softened by its diffusion (the picture blurred at half the radius, mixed in),

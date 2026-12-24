@@ -1,0 +1,159 @@
+"""Wall decor of the cafe: `cafe_fairy_lights` (two runs of string lights) and `cafe_poster` (a paper print taped to the
+back wall). Both are built to the set's reference layout: the wall planes and the anchors below are in the
+world-aligned cafe frame, the frame the room set uses as well."""
+import math
+
+import numpy as np
+
+# The poster: a 0.30 x 0.40 m sheet. Its frame has the origin at the sheet's centre on the wall plane, the wall is the
+# plane y = 0 and the sheet's mean plane stands STANDOFF in front of it (-Y is the room), +Z up, +X to the right as seen
+# from the room.
+POSTER_W, POSTER_H = 0.30, 0.40     # sheet size (m)
+STANDOFF = 0.005                    # distance of the sheet's mean plane from the wall (m)
+CREAM = dict(base=0.95, gold=0.05)                          # warm off-white: paper (0.4) and tape pattern (0.3)
+ROSE_TAPE = dict(rose=0.95, overlay=0.05, k=1.05)           # rose ground of the stripe and check tapes (0.1)
+GOLD_TAPE = dict(gold=0.9, hl_med=0.1, hue=10, k=1.2)       # amber of the dot and check tapes (0.5)
+
+
+# ================================================================= fairy lights: wire paths
+def _smooth(t):
+    t = min(1.0, max(0.0, t))
+    return t * t * (3.0 - 2.0 * t)
+
+
+# ================================================================= poster: paper, bow, print
+def _poster_w(un, vn):
+    """Paper bow along the sheet normal (+ = toward the viewer, metres) at normalised sheet coordinates un, vn in
+    [-1, 1]. Every term carries a factor that vanishes at un = +-1 and vn = +-1 together, so the four corners stay
+    put."""
+    un = max(-1.0, min(1.0, un))
+    vn = max(-1.0, min(1.0, vn))
+    return (0.0026 * (un * un - vn * vn)                         # saddle: long sides toward the viewer, ends away
+            + 0.0013 * (1.0 - un * un) * (1.0 - vn * vn)         # gentle belly
+            + 0.0011 * un * (1.0 - un * un) * (0.6 + 0.4 * vn)   # S-curl across the width, stronger up top
+            + 0.0008 * vn * (1.0 - vn * vn) * (0.5 - 0.5 * un))  # slow wave down the height
+
+
+def _poster_y(x, z):
+    """y (prop frame) of the bowed sheet under (x, z) (bow held at its edge value outside the sheet)."""
+    return -STANDOFF - _poster_w(x / (POSTER_W * 0.5), z / (POSTER_H * 0.5))
+
+
+def _corners():
+    """Corners of the sheet in the prop frame, as seen from the room: TL, TR, BR, BL. The bow is exactly zero there."""
+    hw, hh = POSTER_W * 0.5, POSTER_H * 0.5
+    return {"TL": (-hw, -STANDOFF, hh), "TR": (hw, -STANDOFF, hh), "BR": (hw, -STANDOFF, -hh),
+            "BL": (-hw, -STANDOFF, -hh)}
+
+
+def _poster_mesh():
+    """24 x 32 quads in the local XY plane (+Z = toward the viewer once rotated X = +90 deg); u along +X, v along +Y."""
+    bm = geo.Poly()
+    nx, ny = 24, 32
+    hw, hh = POSTER_W * 0.5, POSTER_H * 0.5
+    vs = []
+    for j in range(ny + 1):
+        row = []
+        for i in range(nx + 1):
+            row.append(bm.vert((-hw + POSTER_W * i / nx, -hh + POSTER_H * j / ny,
+                                _poster_w(2.0 * i / nx - 1.0, 2.0 * j / ny - 1.0))))
+        vs.append(row)
+    for j in range(ny):
+        for i in range(nx):
+            uv = [(u / nx, v / ny) for u, v in ((i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1))]
+            bm.face((vs[j][i], vs[j][i + 1], vs[j + 1][i + 1], vs[j + 1][i]), 0, True, uv=uv)
+    return bm
+
+
+def _rect_sdf(x, z):
+    """Signed distance (m) from (x, z) to the sheet's rectangle (negative inside)."""
+    dx = abs(x) - POSTER_W * 0.5
+    dz = abs(z) - POSTER_H * 0.5
+    return math.hypot(max(dx, 0.0), max(dz, 0.0)) + min(max(dx, dz), 0.0)
+
+
+def _tape_mesh(edge, ax, ang_deg, zig, rng, W=0.015, Lp=0.012, Lw=0.033):
+    """One strip straddling the sheet's top / bottom edge: Lp over the paper, Lw out over the wall, W wide, rotated
+    ang_deg (anticlockwise as seen from the front) about its crossing point (ax, z_edge). The strip follows the bowed
+    paper (0.5 mm in front of it) and ramps smoothly to the wall (0.5 mm in front of the wall) over 7 mm beyond the
+    edge. One short end (zig = 'wall' | 'poster') is cut in a zigzag and peels up 0.7 mm. Returns the mesh and its
+    origin (the crossing point, 0.5 mm in front of the sheet's mean plane)."""
+    sig = 1.0 if edge == "top" else -1.0
+    z_edge = sig * POSTER_H * 0.5
+    th = math.radians(ang_deg)
+    e = (math.cos(th), math.sin(th))
+    d = (-sig * math.sin(th), sig * math.cos(th))
+    nc, nr = 10, 30
+    trim = [0.0 if i % 2 == 0 else 0.0013 * rng.uniform(0.85, 1.15) for i in range(nc + 1)]
+    org = geo.vec((ax, -STANDOFF - 0.0005, z_edge))
+    y_wall = -0.0005
+    bm = geo.Poly()
+    grid = []
+    for i in range(nc + 1):
+        a = -W * 0.5 + W * i / nc
+        s_a = -Lp + (trim[i] if zig == "poster" else 0.0)
+        s_b = Lw - (trim[i] if zig == "wall" else 0.0)
+        col_v = []
+        for j in range(nr + 1):
+            f = j / nr
+            s = s_a + (s_b - s_a) * f
+            x = ax + a * e[0] + s * d[0]
+            z = z_edge + a * e[1] + s * d[1]
+            yp = _poster_y(x, z) - 0.0005
+            y = yp + (y_wall - yp) * _smooth(_rect_sdf(x, z) / 0.007)
+            peel = (s_b - s) if zig == "wall" else (s - s_a)
+            y -= 0.0007 * _smooth(1.0 - peel / 0.006)
+            col_v.append((bm.vert((x - org.x, y - org.y, z - org.z)), (a + W * 0.5, s + Lp)))
+        grid.append(col_v)
+    for i in range(nc):
+        for j in range(nr):
+            q = [grid[i][j], grid[i + 1][j], grid[i + 1][j + 1], grid[i][j + 1]]
+            if sig < 0:
+                q = q[::-1]
+            bm.face([c[0] for c in q], 0, True, uv=[c[1] for c in q])
+    return bm, org
+
+
+# name, edge, crossing point on the edge: (anchor on the sheet's width, offset m), angle deg, zigzag end, design
+TAPES = (
+    ("tape1", "top", ("L", 0.010), 11.0, "wall", "stripe"),
+    ("tape2", "top", ("R", -0.010), -7.0, "poster", "dots"),
+    ("tape3", "bottom", ("C", 0.075), 4.0, "wall", "check"),
+)
+# design: (material, ground recipe, pattern recipe, ground alpha, pattern alpha)
+TAPE_DESIGNS = {
+    "stripe": ("tape_stripe", ROSE_TAPE, CREAM, 0.80, 0.90),
+    "dots": ("tape_dots", GOLD_TAPE, CREAM, 0.78, 0.92),
+    "check": ("tape_check", ROSE_TAPE, GOLD_TAPE, 0.82, 0.82),
+}
+
+
+name = kit.name
+root = kit.root
+K = kit.Kit(name, root, slots)
+image = K.slots.get("image")
+if image:
+    image, path = kit.load_image(str(image)), image
+    if image is None:
+        print(f"cafe_poster {name}: image {path!r} not found, plain paper")
+paper = kit.materials.cafe_deco.paper_mat(K, image)
+K.to_obj("print", _poster_mesh(), [paper], loc=(0.0, -STANDOFF, 0.0), rot=(math.pi / 2, 0.0, 0.0))
+corners = _corners()
+for tag, p in corners.items():
+    K.empty(tag, loc=p, kind="PLAIN_AXES", size=0.012).hide_render = True
+mats = {}
+for design in TAPE_DESIGNS:
+    base, ground, pattern, a0, a1 = TAPE_DESIGNS[design]
+    mats[design] = kit.materials.cafe_deco.tape_mat(K, base, ground, pattern, design, a0, a1)
+rng = random.Random(303)
+hw = POSTER_W * 0.5
+for tname, edge, (anchor, off), ang, zig, design in TAPES:
+    ax = {"L": -hw, "R": hw, "C": 0.0}[anchor] + off
+    bm, org = _tape_mesh(edge, ax, ang, zig, rng)
+    K.to_obj(tname, bm, [mats[design]], loc=tuple(org)).visible_shadow = False
+centre = (0.0, -STANDOFF, 0.0)
+use = {"anchor": [{"name": tag, "point": list(p)} for tag, p in corners.items()],
+       "surface": [{"name": "print", "center": list(centre), "normal": [0.0, -1.0, 0.0], "up": [0.0, 0.0, 1.0],
+                    "size": [POSTER_W, POSTER_H]}],
+       "look": [{"name": "print", "point": list(centre)}]}
+kit.card(K.card(use=use, origin="wall_center", front="-Y"))

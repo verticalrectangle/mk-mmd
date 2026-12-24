@@ -3,7 +3,7 @@
 //! The bake stores such a mesh whole on every frame (specs/bake.md (c)): its vertex positions, its corner normals and
 //! its triangles. Three parts:
 //!
-//! - [`Mesh`]: a mesh's static data, read from the folder `mkmmd/blender/mesh_dump.py` writes (`mesh.json`,
+//! - [`Mesh`]: a mesh's static data, read from the folder `mesh_dump` writes (`mesh.json`,
 //!   `mesh.bin`: docs/native_build.md, "Meshes").
 //! - [`PointCache`], [`Settings`], [`MeshCache`]: the cache file (PC2 or MDD, memory-mapped) and the modifier's
 //!   playback of it: the vertex positions on a scene frame ([`MeshCache::positions`]).
@@ -55,7 +55,7 @@
 //! a cache whose point count is not the mesh's; a PC2 version other than 1; triangles of a face of more than four
 //! corners (Blender's polygon fill). A fan whose normal sum vanishes (faces folded flat or collapsed on a frame) has
 //! the zero normal, and so has every custom normal of a fan without a space (that sum, or its reference edge flattened,
-//! vanishing): no normal rather than none of the mesh's (`mkmmd/core/bend.py`'s `_unit` gives the same zero).
+//! vanishing): no normal rather than none of the mesh's (`bend`'s `_unit` gives the same zero).
 //!
 //! This module reads files (the mesh dump, the cache) and memory-maps the cache: the one `unsafe` is
 //! `memmap2::Mmap::map` of a file this process does not write.
@@ -78,10 +78,11 @@ pub const MESH_FORMAT: u32 = 2;
 // ===================================================================================================== the mesh dump
 
 /// Which normals a mesh's corners get.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NormalsDomain {
     Point,
     Face,
+    #[default]
     Corner,
 }
 
@@ -93,7 +94,7 @@ pub struct NormalShape {
 }
 
 /// A mesh's static data (`mesh_dump.py`): the object's own mesh, before modifiers and shape keys.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Mesh {
     pub object: String,
     pub name: String,
@@ -126,6 +127,28 @@ pub struct Mesh {
     /// Blender's triangulation of the rest shape (`loop_triangles`): corners, and each triangle's face.
     pub tri_corners: Vec<[u32; 3]>,
     pub tri_faces: Vec<u32>,
+    /// Its number attributes, UV maps left out.
+    pub attributes: Vec<Attribute>,
+    /// It has a UV map.
+    pub uv: bool,
+    /// It is the object's evaluated mesh (its modifiers applied), not its own.
+    pub evaluated: bool,
+}
+
+/// A named attribute's values, flat.
+#[derive(Debug, Clone)]
+pub struct Attribute {
+    pub name: String,
+    /// `POINT`, `EDGE`, `FACE`, `CORNER`.
+    pub domain: String,
+    pub values: Numbers,
+}
+#[derive(Debug, Clone)]
+pub enum Numbers {
+    Floats(Vec<f32>),
+    Ints(Vec<i32>),
+    /// Four floats an element.
+    Colors(Vec<f32>),
 }
 
 #[derive(Deserialize)]
@@ -157,6 +180,10 @@ struct MeshDoc {
     shape_keys: Option<Vec<String>>,
     vertex_groups: Vec<String>,
     attributes: Vec<AttributeSpec>,
+    #[serde(default)]
+    uv_maps: Vec<String>,
+    #[serde(default)]
+    evaluated: bool,
     arrays: std::collections::HashMap<String, ArraySpec>,
 }
 
@@ -202,7 +229,31 @@ impl Blob<'_> {
     }
 }
 
+/// A file's bytes as the disk has them: what is not looked at is not read.
+fn mapped(path: &Path) -> Result<memmap2::Mmap> {
+    let f = std::fs::File::open(path).with_context(|| format!("cannot read {}", path.display()))?;
+    // SAFETY: a dump is written once and then only read
+    unsafe { memmap2::Mmap::map(&f) }.with_context(|| format!("cannot read {}", path.display()))
+}
+
 impl Mesh {
+    /// The points and triangles alone of the mesh dump in folder `dir`: all there is to a mesh that never changes.
+    pub fn read_form(dir: impl AsRef<Path>) -> Result<Mesh> {
+        let dir = dir.as_ref();
+        let text = std::fs::read_to_string(dir.join("mesh.json"))
+            .with_context(|| format!("cannot read {}", dir.join("mesh.json").display()))?;
+        let doc: MeshDoc = serde_json::from_str(&text).with_context(|| format!("{}/mesh.json", dir.display()))?;
+        let bytes = mapped(&dir.join("mesh.bin"))?;
+        let b = Blob { bytes: &bytes, doc: &doc, dir };
+        let nt = b.spec("tri_corners")?.shape.first().copied().unwrap_or(0);
+        let positions = b.vec3s("position", doc.vertices)?;
+        let corner_verts = b.u32s("corner_vert", &[doc.corners])?;
+        let tri_corners: Vec<[u32; 3]> = b.u32s("tri_corners", &[nt, 3])?.as_chunks().0.to_vec();
+        ensure!(corner_verts.iter().all(|&v| (v as usize) < positions.len()), "{}: a corner's vertex out of range", dir.display());
+        ensure!(tri_corners.as_flattened().iter().all(|&c| (c as usize) < corner_verts.len()), "{}: a triangle's corner out of range", dir.display());
+        Ok(Mesh { object: doc.object.clone(), name: doc.mesh.clone(), positions, corner_verts, tri_corners, evaluated: doc.evaluated, ..Mesh::default() })
+    }
+
     /// The mesh dump in folder `dir`.
     pub fn read(dir: impl AsRef<Path>) -> Result<Mesh> {
         let dir = dir.as_ref();
@@ -215,8 +266,7 @@ impl Mesh {
             dir.display(),
             doc.format
         );
-        let bytes =
-            std::fs::read(dir.join("mesh.bin")).with_context(|| format!("cannot read {}", dir.join("mesh.bin").display()))?;
+        let bytes = mapped(&dir.join("mesh.bin"))?;
         let b = Blob { bytes: &bytes, doc: &doc, dir };
         let (nv, ne, nf, nl) = (doc.vertices, doc.edges, doc.faces, doc.corners);
         let normals_domain = match doc.normals_domain.as_str() {
@@ -289,6 +339,21 @@ impl Mesh {
             }
             _ => Vec::new(),
         };
+        let attributes = doc
+            .attributes
+            .iter()
+            .filter(|a| !doc.uv_maps.contains(&a.name))
+            .filter_map(|a| {
+                let shape = || b.spec(&a.array).map(|s| s.shape.clone());
+                let values = match a.data_type.as_str() {
+                    "FLOAT" | "FLOAT_VECTOR" => shape().and_then(|s| b.f32s(&a.array, &s)).map(Numbers::Floats),
+                    "FLOAT_COLOR" | "BYTE_COLOR" => shape().and_then(|s| b.f32s(&a.array, &s)).map(Numbers::Colors),
+                    "INT" => shape().and_then(|s| Ok(b.words(&a.array, "<i4", &s)?.map(i32::from_le_bytes).collect())).map(Numbers::Ints),
+                    _ => return None,
+                };
+                Some(values.map(|values| Attribute { name: a.name.clone(), domain: a.domain.clone(), values }))
+            })
+            .collect::<Result<_>>()?;
         let nt = b.spec("tri_face")?.shape.first().copied().unwrap_or(0);
         let mesh = Mesh {
             object: doc.object.clone(),
@@ -311,6 +376,9 @@ impl Mesh {
             shape_key_positions,
             tri_corners: b.u32s("tri_corners", &[nt, 3])?.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect(),
             tri_faces: b.u32s("tri_face", &[nt])?,
+            attributes,
+            uv: !doc.uv_maps.is_empty(),
+            evaluated: doc.evaluated,
         };
         mesh.check().with_context(|| format!("{}", dir.display()))?;
         Ok(mesh)
@@ -335,6 +403,14 @@ impl Mesh {
         let ng = self.vertex_groups.len() as u32;
         ensure!(self.deform_groups.iter().all(|&g| g < ng), "a deform weight's group out of range");
         Ok(())
+    }
+
+    /// A float attribute of `domain`, flat; `None` without it.
+    pub fn floats(&self, name: &str, domain: &str) -> Option<&[f32]> {
+        self.attributes.iter().find(|a| a.name == name && a.domain == domain).and_then(|a| match &a.values {
+            Numbers::Floats(v) => Some(&v[..]),
+            _ => None,
+        })
     }
 
     /// Vertex group `g`'s weight per vertex (0 off the group).
@@ -777,7 +853,7 @@ pub fn acos_approx(x: f64) -> f64 {
 #[inline]
 fn acos_approx32(x: f32) -> f32 {
     let f = x.abs().min(1.0);
-    let a = (1.0 - f).sqrt() * (1.570_796_3 + f * (-0.213_300_99 + f * (0.077_980_48 + f * -0.021_640_95)));
+    let a = (1.0 - f).sqrt() * (std::f32::consts::FRAC_PI_2 + f * (-0.213_300_99 + f * (0.077_980_48 + f * -0.021_640_95)));
     if x < 0.0 { std::f32::consts::PI - a } else { a }
 }
 

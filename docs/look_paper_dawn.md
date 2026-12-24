@@ -17,7 +17,7 @@ what order, how its set is dressed. Fix those and every video is the same video.
 include = ["look:paper-dawn", "~/mk-assets/looks/my_model.paper-dawn.toml"]   # the look, then the character's colours in it
 ```
 
-`look:paper-dawn` is `mkmmd/looks/paper-dawn.toml` ([Includes and looks](design.md#includes-and-looks)): the project's own
+`look:paper-dawn` is inside the program (`mkr/mk-base/looks/paper-dawn.toml`; [Includes and looks](design.md#includes-and-looks)): the project's own
 keys are laid over it. It sets:
 
 | Key | Value | Rule |
@@ -32,12 +32,12 @@ The rest of the look is the library's own defaults: a project gets them by writi
 
 | What | Default | Where it lives |
 |---|---|---|
-| a sticker's rim | white, 16 px at 1080 on the short side | `mkmmd/core/sheet.py` `EDGE`: sheets and cut-out hands (a letter sticker's `rim` is the same 16) |
-| a sticker's shadow | `text`, offset `[0.004, 0.007]` frame heights, blur 6 px, alpha 0.3 | `sheet.py` `SHADOW`: sheets and cut-out hands (craft type's own is the same) |
-| thrown stickers | rim white 12 px, shadow alpha 0.25 | `sheet.py` `FLING` |
-| the paper cut | grain 0.6, the scissors wandering 1.6 px, pieces lifted 3 px, cut again 8 times a second | `mkmmd/core/cutout.py` |
+| a sticker's rim | white, 16 px at 1080 on the short side | `sheet` `EDGE`: sheets and cut-out hands (a letter sticker's `rim` is the same 16) |
+| a sticker's shadow | `text`, offset `[0.004, 0.007]` frame heights, blur 6 px, alpha 0.3 | `sheet` `SHADOW`: sheets and cut-out hands (craft type's own is the same) |
+| thrown stickers | rim white 12 px, shadow alpha 0.25 | `sheet` `FLING` |
+| the paper cut | grain 0.6, the scissors wandering 1.6 px, pieces lifted 3 px, cut again 8 times a second | `cutout` |
 | poses | 12 a second | `[[stepped]] fps`, a cut-out hand's `fps` |
-| footage ramps | cool: `text`, `pine`, `foam`, pale foam, `surface`; warm: `text`, `love`, `rose`, pale gold, `surface`; `warmth` 2.2 | `mkmmd/core/table.py` `RAMPS`, `WARMTH` |
+| footage ramps | cool: `text`, `pine`, `foam`, pale foam, `surface`; warm: `text`, `love`, `rose`, pale gold, `surface`; `warmth` 2.2 | `table` `RAMPS`, `WARMTH` |
 | a hand clip's skin | the grade stored with the clip | the asset registry, the clip's `extra.grade` |
 
 A project still writes what is its own: `style = "vector"` and `cutout = true` on each shot, its `[[stepped]]` windows, its

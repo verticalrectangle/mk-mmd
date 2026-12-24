@@ -1,4 +1,4 @@
-//! turn: one look's lines turning into another look (mkmmd.core.turn; mkmmd.gpufx.turn gives this frame's clock, the
+//! turn: one look's lines turning into another look (turn; turn gives this frame's clock, the
 //! wake sources in px and the sweeps' directions). The picture as it reaches the op is the first look (a [[medium]]
 //! window's: the pencil), `other` the same frame in the shot's own look. Each pixel's wake time is the first time a
 //! source reaches it; the picture's dark, unsaturated pixels woken by the clock are the woken lines, each grown thick
@@ -150,15 +150,14 @@ impl Effect for Turn {
         if let Some(s) = self.sources.iter().find(|s| s.first as usize + s.count as usize > self.angles.len()) {
             bail!("turn: a sweep reads directions {} .. {} of {}", s.first, s.first + s.count, self.angles.len());
         }
-        if !(self.ink[1] > self.ink[0]) || !(self.rate > 0.0) {
+        if [self.ink[1] - self.ink[0], self.rate].iter().any(|v| v.is_nan() || *v <= 0.0) {
             bail!("turn: ink {:?} (dark below light) and rate {} (above 0)", self.ink, self.rate);
         }
-        if let Some(s) = &self.strokes {
-            if !(s.pitch >= 1.0 && s.length >= 1.0 && s.far >= 0.0) {
+        if let Some(s) = &self.strokes
+            && !(s.pitch >= 1.0 && s.length >= 1.0 && s.far >= 0.0) {
                 bail!("turn: strokes {} px apart (1 or more), {} px long (1 or more), from gaps {} px (0 or more)",
                       s.pitch, s.length, s.far);
             }
-        }
         if self.regions.len() > SOURCES {
             bail!("turn: {} regions (at most {SOURCES})", self.regions.len());
         }

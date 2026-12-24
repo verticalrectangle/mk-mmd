@@ -1,25 +1,25 @@
-// sky (fx/sky.rs): a clip layer as mkmmd.table.carried_rgb and trued draw it, from the clip's own planes (fx/clip.rs),
-// the sky's melts (mkmmd.sky.melt_light, melt_all) and its smear (SkyFx._smeared). Each kernel follows the numpy /
+// sky (fx/sky.rs): a clip layer as table.carried_rgb and trued draw it, from the clip's own planes (fx/clip.rs),
+// the sky's melts (sky.melt_light, melt_all) and its smear (SkyFx._smeared). Each kernel follows the numpy /
 // OpenCV expression it stands for in float32 and in the same order; a product that numpy rounds before a sum goes
 // through `exact`, so the compiler never fuses the two.
 //
-//   yuv      a crop of the clip's frame (P.w x P.h from (x0, y0)) from its planes: mkmmd.footage.yuv_rgb (each code
+//   yuv      a crop of the clip's frame (P.w x P.h from (x0, y0)) from its planes: footage.yuv_rgb (each code
 //            through the luts, the chroma sample over the pixels it covers, rounded half to even and clipped to a byte,
-//            as cv2.add(..., dtype=CV_8U) does), times float32(1 / 255) (mkmmd.table.carried_rgb's read)
+//            as cv2.add(..., dtype=CV_8U) does), times float32(1 / 255) (table.carried_rgb's read)
 //   cubic    cv2.warpAffine(src, M, size, INTER_CUBIC, border) as OpenCV 5 draws a float picture: each pixel reads
 //            src at (rows[y] + cols[x]) (genericWarp's float32 row and column terms, from the CPU), the bicubic weights
 //            and sums of bicubicVec (A = -0.75, fused multiply-adds), OpenCV's border rule outside
 //   grade    carried_rgb's clip to 0..1, then trued: gain, x ** (1 / gamma), the saturation about the BT.709 luma, the
 //            clip, the toe onto the floor
-//   ramp     a grade by ramps (mkmmd.table.painted on what carried reads): each pixel's luma (P.v0: the weights times
+//   ramp     a grade by ramps (table.painted on what carried reads): each pixel's luma (P.v0: the weights times
 //            255) of the carried colours, unclipped as carried reads it, its step rint(luma * P.c) of the lookup
 //            tables `tab` (P.n RGB steps each: a gradient map's, or the cool ramp's then the warm one's) clipped to
 //            them; by warmth (P.flags 1) the two mixed by clip(warmth * P.a + P.b, 0, 1), the warmth red less blue
-//            times 255 (mkmmd.table.warmed)
+//            times 255 (table.warmed)
 //   melt_light, melt_sums, melt_all   the melts, a column a thread (fx/sky.rs Melt)
 //   carry_made, carry_own, smear_step, bled   a smear's step: the held picture carried a whole pixel a block along a
-//            made-up flow or the new picture's own (mkmmd.framefx.mosh_carry, mkmmd.sky.carry), the new picture's
-//            broken blocks laid in (mkmmd.sky.broken), the colours bled (mkmmd.sky.bled)
+//            made-up flow or the new picture's own (framefx.mosh_carry, sky.carry), the new picture's
+//            broken blocks laid in (sky.broken), the colours bled (sky.bled)
 
 struct Params {
     w: u32,             // the plane written
@@ -55,7 +55,7 @@ struct Params {
 @group(0) @binding(6) var<storage, read_write> sums: array<vec4<f32>>;
 @group(0) @binding(7) var<storage, read> aux: array<vec4<f32>>;
 
-const L709 = vec3<f32>(0.2126, 0.7152, 0.0722);   // mkmmd.table.LUMA709, mkmmd.sky.LUMA (float32)
+const L709 = vec3<f32>(0.2126, 0.7152, 0.0722);   // table.LUMA709, sky.LUMA (float32)
 
 // x rounded to float32 on its own: what is computed from it is not fused with what made it.
 fn exact(x: f32) -> f32 {
@@ -88,6 +88,16 @@ fn yuv(@builtin(global_invocation_id) id: vec3<u32>) {
     let x = P.x0 + id.x;
     let y = P.y0 + id.y;
     let n = P.n;
+    if ((P.flags & 2u) != 0u) {
+        // swscale's quick way: products of 16 bits cut down one by one, the chroma of every other row
+        let at = ((y & ~1u) / P.sy) * P.cw + x / 2u;
+        let l = ((i32(sample(y * P.sw + x)) * 8 - i32(P.v0.x)) * i32(P.v0.y)) >> 16u;
+        let cb = i32(sample(P.u_at + at)) * 8 - 1024;
+        let cr = i32(sample(P.v_at + at)) * 8 - 1024;
+        let c = vec3<i32>(l + ((cr * i32(P.v0.z)) >> 16u), l + ((cb * i32(P.v1.x)) >> 16u) + ((cr * i32(P.v1.y)) >> 16u), l + ((cb * i32(P.v0.w)) >> 16u));
+        dst[id.y * P.w + id.x] = vec4<f32>(vec3<f32>(clamp(c, vec3<i32>(0), vec3<i32>(255))) * P.a, 0.0);
+        return;
+    }
     let luma = tab[sample(y * P.sw + x)];
     let c = (y / P.sy) * P.cw + x / P.sx;
     let u = sample(P.u_at + c);
@@ -222,24 +232,26 @@ fn grade(@builtin(global_invocation_id) id: vec3<u32>) {
     dst[i] = vec4<f32>(x, 0.0);
 }
 
-@compute @workgroup_size(16, 16)
-fn ramp(@builtin(global_invocation_id) id: vec3<u32>) {
-    if (id.x >= P.w || id.y >= P.h) {
-        return;
-    }
-    let i = id.y * P.w + id.x;
-    let c = src[i].xyz;
+// A picture's colour by its luma through the ramps (and between the cool and the warm one by its warmth).
+fn ramped(c: vec3<f32>) -> vec3<f32> {
     let luma = exact(c.x * P.v0.x) + exact(c.y * P.v0.y) + exact(c.z * P.v0.z);
     let k = u32(clamp(round(exact(luma * P.c)), 0.0, f32(P.n - 1u)));
     let lo = vec3<f32>(tab[3u * k], tab[3u * k + 1u], tab[3u * k + 2u]);
     if ((P.flags & 1u) == 0u) {
-        dst[i] = vec4<f32>(lo, 0.0);
-        return;
+        return lo;
     }
     let j = 3u * (P.n + k);
     let hi = vec3<f32>(tab[j], tab[j + 1u], tab[j + 2u]);
     let u = clamp(exact(exact((c.x - c.z) * 255.0) * P.a) + P.b, 0.0, 1.0);
-    dst[i] = vec4<f32>(lo + exact3((hi - lo) * u), 0.0);
+    return lo + exact3((hi - lo) * u);
+}
+
+@compute @workgroup_size(16, 16)
+fn ramp(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x < P.w && id.y < P.h) {
+        let i = id.y * P.w + id.x;
+        dst[i] = vec4<f32>(ramped(src[i].xyz), 0.0);
+    }
 }
 
 // ---------------------------------------------------------------- melts
@@ -265,7 +277,7 @@ fn div_rn(a: f32, b: f32) -> f32 {
 }
 
 // A melt's result `out` at pixel (x, y) over the picture `img` it melted, kept inside its area (P.flags 1: tab2 holds
-// the area's row ramps then its column ramps, mkmmd.picturefx.rect_ramps): img + (out - img) * (row * column).
+// the area's row ramps then its column ramps, picturefx.rect_ramps): img + (out - img) * (row * column).
 fn melt_area(img: vec3<f32>, out: vec3<f32>, x: u32, y: u32) -> vec3<f32> {
     if ((P.flags & 1u) == 0u) {
         return out;
@@ -274,7 +286,7 @@ fn melt_area(img: vec3<f32>, out: vec3<f32>, x: u32, y: u32) -> vec3<f32> {
     return img + exact3((out - img) * m);
 }
 
-// melt_light, a column a thread: mkmmd.sky.melt_light. P.n 1 up (the nearest dark row at or below), 0 down (at or
+// melt_light, a column a thread: sky.melt_light. P.n 1 up (the nearest dark row at or below), 0 down (at or
 // above); P.a the level (a pixel whose luma is at most it is dark), P.b 1 / STRETCH (a power of two: d / STRETCH
 // exactly), P.c the length (float32), tab the columns' shares. A light pixel within the reach of its edge takes its
 // column at edge + d / STRETCH (rounded half to even, held to the frame), as much as (1 - d / reach)².
@@ -326,7 +338,7 @@ fn melt_sums(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 }
 
-// melt_all: mkmmd.sky.melt_all, each pixel the mean of its column over the rows round it its half-length reaches
+// melt_all: sky.melt_all, each pixel the mean of its column over the rows round it its half-length reaches
 // (round(0.5 * length * share), held to the frame), from the running sums. P.c the length, tab the shares.
 @compute @workgroup_size(16, 16)
 fn melt_all(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -344,8 +356,25 @@ fn melt_all(@builtin(global_invocation_id) id: vec3<u32>) {
     dst[id.y * P.w + id.x] = vec4<f32>(melt_area(img, out, id.x, id.y), 0.0);
 }
 
-// ---------------------------------------------------------------- the smear (mkmmd.sky.SkyFx._smeared)
-// The block of a w x h picture's pixel (x, y) in a grid of P.cw x P.n blocks, as mkmmd.sky.carry and broken index it:
+// What a melt of every pixel left in `dst` coloured by the ramps again, P.v1.x of the way, inside its area (flags & 2;
+// tab2: its rows then its columns) over the picture as it was (`src`).
+@compute @workgroup_size(16, 16)
+fn melt_again(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= P.w || id.y >= P.h) {
+        return;
+    }
+    let i = id.y * P.w + id.x;
+    let ran = dst[i].xyz;
+    var out = ran + exact3((ramped(ran) - ran) * P.v1.x);
+    if ((P.flags & 2u) != 0u) {
+        let img = src[i].xyz;
+        out = img + exact3((out - img) * exact(tab2[id.y] * tab2[P.h + id.x]));
+    }
+    dst[i] = vec4<f32>(out, 0.0);
+}
+
+// ---------------------------------------------------------------- the smear (sky.SkyFx._smeared)
+// The block of a w x h picture's pixel (x, y) in a grid of P.cw x P.n blocks, as sky.carry and broken index it:
 // (x * gw) // w, (y * gh) // h, held to the grid.
 fn block_of(x: u32, y: u32) -> u32 {
     let bx = min((x * P.cw) / P.w, P.cw - 1u);
@@ -361,7 +390,7 @@ fn behind(x: u32, y: u32, mx: f32, my: f32) -> vec4<f32> {
     return src[u32(sy) * P.w + u32(sx)];
 }
 
-// carry_made: one step of mkmmd.framefx.mosh_carry along a made-up flow's block moves (tab: gh x gw x 2, whole px),
+// carry_made: one step of framefx.mosh_carry along a made-up flow's block moves (tab: gh x gw x 2, whole px),
 // each pixel's block from tab2 (the w columns' blocks, then the h rows'), P.cw blocks a row.
 @compute @workgroup_size(16, 16)
 fn carry_made(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -372,7 +401,7 @@ fn carry_made(@builtin(global_invocation_id) id: vec3<u32>) {
     dst[id.y * P.w + id.x] = behind(id.x, id.y, tab[2u * b], tab[2u * b + 1u]);
 }
 
-// carry_own: mkmmd.sky.carry along the new picture's own motion: the flow averaged over its blocks (`sums`: gw x gh,
+// carry_own: sky.carry along the new picture's own motion: the flow averaged over its blocks (`sums`: gw x gh,
 // .xy small px) times the gain (P.a) and the full px a small px (P.b), rounded to whole pixels.
 @compute @workgroup_size(16, 16)
 fn carry_own(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -408,7 +437,7 @@ fn chroma(c: vec3<f32>) -> vec3<f32> {
     return c - luma709(c);
 }
 
-// bled: mkmmd.sky.bled, the smear's picture: the held picture (aux) where no block has broken, its chroma drifting
+// bled: sky.bled, the smear's picture: the held picture (aux) where no block has broken, its chroma drifting
 // toward the new one's (src) by P.b; the new picture where it has, keeping the chroma the carried picture (sums) had
 // by P.c.
 @compute @workgroup_size(16, 16)

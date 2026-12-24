@@ -1,4 +1,4 @@
-// shapes (mkmmd.shapes.picture; FrameFx._shapes): the picture as flat shapes, a cell each. Python (mkmmd.gpufx.shapes)
+// shapes (shapes.picture; FrameFx._shapes): the picture as flat shapes, a cell each. Python (shapes)
 // writes the frame's tables (`tab`, float32) for each layout (the new one, and the one before while the new one pops
 // in): per cell 8 numbers (the pixel its colour is read at, its shape's code, its ink, the cosine and sine of its turn,
 // its radius, 1 once its shape has begun to pop in), per picture row 4 (the row's first cell, the pixel's offset down
@@ -158,7 +158,7 @@ fn cells_group(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_i
 }
 
 // The signed distance (px, negative inside) of a shape of circumradius `rad` about its cell's middle, at offsets
-// (up, vp) from it in the shape's own turned frame (mkmmd.shapes._sdf): 0 circle, 1 square, 2 diamond, 3 triangle.
+// (up, vp) from it in the shape's own turned frame (shapes._sdf): 0 circle, 1 square, 2 diamond, 3 triangle.
 fn sdf(kind: u32, up: f32, vp: f32, rad: f32) -> f32 {
     if (kind == 0u) {
         return sqrt(up * up + vp * vp) - rad;

@@ -1,0 +1,483 @@
+"""The paper theatre's café (`[[set]] kind = "paper_theatre"` key `cafe`; docs/design.md:
+
+The hills, the grass, the sun and the hanging pieces are gone:
+
+  * the café's back wall, a flat of card across the stage at WALL_Y behind her chair: its paper (`wall`) over a dado
+    (`wall_low`) with a rail, a tall window with an arched head in a card frame and a sill (`window`) right behind her
+    (from close in front of her face it is all that is behind her head: sky and a little of its frame), a shelf of
+    paper cups on two brackets on her left, a chalkboard with a chalked doodle (a cup, steam, a heart; no lettering) on
+    her right, bunting across the wall's top on a cord between two brass pins, a potted plant of two crossed flats;
+  * outside the window the backdrop is pale teal paper sky (the `sky` role's default in a café, CAFE_SKY) with an old
+    rip taped shut with an X of masking tape upper right of her head as a close camera in front of her face sees it
+    (SKY_RIP), and a low paper skyline stands just outside the window (low enough that from close in front of her it
+    is behind her shoulders): plain blocks in two tones, a few with cut windows or a water tank, round a lattice tower
+    (legs in an arch, two decks, an antenna, its lattice cut out) and a stepped spire (setbacks, a mast, a needle,
+    pencilled piers);
+  * over the room a sky border: a big sheet of the same sky paper resting on the wall's top and hung from a batten at
+    its front edge (cut in cloud scallops, behind the valance), rising toward the stage's front; pencil guide lines on
+    it, two old rips taped shut with masking tape (a dark crack, its torn white fibres, strips of tape across), and two
+    paper pendant lamps (a rolled cone shade, a paper bulb) hanging from it on threads beside her, outside the
+    keep-out of her strings, swinging a little as the theatre's pieces do (pendulums of their own lengths);
+  * the hole: the third old rip is right above her and a little behind (HOLE); on `cafe.hole` it bursts open into a
+    ragged rip (jagged torn runs, a few deeper bites) round a white torn rim, its paper left hanging on straight folds
+    in flaps of different sizes, long tongues and short ones folded down into the café, and a card of pale clear sky
+    (`clear`, a light on it) stands over it; on `cafe.slap` a strip of masking tape is slapped across it from below,
+    flying in from under the border and landing ON its time, its torn ends well onto the sky paper past the rim where
+    no flap hangs (the object `<name>_slap`, whose origin is the strip's middle on the border, is a hand's point:
+    obj('<name>_slap').loc).
+
+Everything moving is held on the set's `step` grid; what lands on a moment is there on the step held on its frame
+(paper_theatre_pond.land), what travels sets off early."""
+import math
+
+import numpy as np
+
+import theatre as PT
+import theatre_coffee as PCO
+import theatre_pond as PP
+import theatre_shop as SH
+import theatre_stage as PS
+
+WINDOW = (0.58, 0.36, 2.0, 0.26)   # half width, sill, the arch's springing and its rise: right behind her head
+FRAME = (0.055, 0.008)          # the window frame's width and card
+SILL = (0.075, 0.016)           # the sill's depth and card
+SKYLINE_Y = 1.25                # the skyline's flat, just outside the window
+SLAP_TRAVEL = 0.2               # s it flies in from the hand
+SLAP_FROM = 0.45                # m under the border it flies in from (along the border's normal)
+BURST = 0.12                    # s the hole takes to burst open (it is open ON `hole`)
+CLOSE_EYE = (0.0, -1.1, 1.22)   # the close camera in front of her face the window and its old rip are laid out for
+SKY_RIP = (0.23, 1.48, 0.075, 0.26, 14.0)   # the old taped rip on the window's sky: where it is seen from CLOSE_EYE
+#                                             (x, z at her depth: upper right of her head, over her left ear), how far
+#                                             it stands in front of the backdrop, its length and turn on it (degrees)
+SKY_RIP_W = (0.009, 0.007, 0.055)  # its crack's width, the white fibres' (more or less) each side, its tape's width
+CAFE = {"hole": None, "slap": None, "stage": None, "coffee": None}
+
+
+def Flap(plate, hinge, angle):      # a torn flap: its Plate on the border's face (u, v), its hinge
+#                                                     ((u, v), (u, v)), the degrees it folds down
+    return record(plate=plate, hinge=hinge, angle=angle)
+
+
+def Cafe(frame, hole, flaps, rim, patch, slap, slap_rest, slap_R, slap_start, stage=None, patch_tape=None, at=SH.HOLE[:2], coffee=None):   # rim: the white torn rim's Plate on the border's face; slap_R:
+#                                                     the strip's turn; stage: paper_theatre_stage's Stage (with `stage`),
+#                                                     patch_tape the rip's tape apart then; at: the hole's middle (x, y);
+#                                                     coffee: paper_theatre_coffee's Coffee (with `coffee`)
+    return record(frame=frame, hole=hole, flaps=flaps, rim=rim, patch=patch, slap=slap, slap_rest=slap_rest, slap_R=slap_R, slap_start=slap_start, stage=stage, patch_tape=patch_tape, at=at, coffee=coffee)
+
+
+def _err(msg):
+    return ValueError(f"paper_theatre: {msg}")
+
+
+def check(v):
+    """`cafe`: true or a table {hole, slap, stage, coffee} (hole, slap: clip seconds; absent: the rip stays taped shut, no
+    tape is slapped; stage: paper_theatre_stage.check's; coffee: paper_theatre_coffee.check's, without `stage`, `hole`
+    or `slap`); None or false: no café."""
+    if v is None or v is False:
+        return None
+    if v is True:
+        v = {}
+    if not isinstance(v, dict):
+        raise _err(f"cafe = {v!r}: true or a table of {sorted(CAFE)}")
+    bad = sorted(set(v) - set(CAFE))
+    if bad:
+        raise _err(f"cafe: unknown keys {bad} (known: {sorted(CAFE)})")
+    o = dict(CAFE, **v)
+    for k in ("hole", "slap"):
+        o[k] = None if o[k] is None else PT._number(o[k], f"cafe.{k}")
+    if o["hole"] is not None and o["slap"] is not None and o["slap"] <= o["hole"]:
+        raise _err(f"cafe: the tape is slapped across the hole after it bursts open (slap {o['slap']:g} <= hole "
+                   f"{o['hole']:g})")
+    o["stage"] = PS.check(o["stage"])
+    o["coffee"] = PCO.check(o["coffee"])
+    if o["coffee"] is not None and (o["stage"] is not None or o["hole"] is not None or o["slap"] is not None):
+        raise _err("cafe: the coffee house is a dressing of its own, with no sky over the room: give `coffee` without "
+                   "`stage`, `hole` or `slap`")
+    return o
+
+
+def window_outline(hw, bottom, spring, rise, step=0.01):
+    """The window's opening (or its frame grown round it): straight sides from `bottom` to `spring`, a segmental arch
+    `rise` over them, counter-clockwise from its bottom left corner."""
+    R = (hw * hw + rise * rise) / (2.0 * rise)
+    cz = spring + rise - R
+    a = math.asin(hw / R)
+    arc = np.linspace(-a, a, max(int(2 * a * R / step), 8))
+    top = np.stack([R * np.sin(arc[::-1]), cz + R * np.cos(arc[::-1])], 1)       # right to left
+    return PT.ccw(geo.densify(np.vstack([[[-hw, bottom], [hw, bottom], [hw, spring]], top[1:-1], [[-hw, spring]]]),
+                             0.05))
+
+
+def window_frame_outline():
+    """The window frame's outer edge: the opening grown by the frame's width all round but at the sill."""
+    hw, sill, spring, rise = WINDOW
+    w = FRAME[0]
+    R = (hw * hw + rise * rise) / (2.0 * rise)
+    cz = spring + rise - R
+    R2, hw2 = R + w, hw + w
+    spring2 = cz + math.sqrt(R2 * R2 - hw2 * hw2)
+    return window_outline(hw2, sill - 0.03, spring2, cz + R2 - spring2)      # its foot hidden under the sill
+
+
+@cached
+def rim_drawing(seed, at=SH.HOLE[:2]):
+    """The outer edge of the white torn rim round the hole: its outline grown by a fibrous width, a slow wander between
+    RIM's least and most and tufts of fibres standing out of it."""
+    outline, _f = SH.hole_drawing(seed, at)
+    rng = PT._rng(seed, "rim")
+    n = len(outline)
+    x = rng.normal(0.0, 1.0, n)
+    x = sum(np.roll(x, j) for j in range(-3, 4))
+    w = SH.RIM[0] + 0.45 * (SH.RIM[1] - SH.RIM[0]) * (x - x.min()) / max(float(np.ptp(x)), 1e-9)
+    k = np.arange(-3, 4)
+    for i in rng.integers(0, n, 16):
+        w[(i + k) % n] += (SH.RIM[1] - SH.RIM[0]) * rng.uniform(0.35, 0.6) * np.cos(0.5 * math.pi * k / 3.5)
+    return PT.resample(SH._dilate(outline, np.array(SH.border_uv(*at)), np.clip(w, SH.RIM[0], SH.RIM[1])), 0.004)
+
+
+def strip_outline(length, width, rng, teeth=5):
+    """A strip of masking tape about the origin, its length along x: its long edges straight as the roll cut them, its
+    two ends torn across aslant, a zigzag of `teeth` teeth bold enough to read from a few metres off."""
+    hl, hw = 0.5 * length, 0.5 * width
+    k = 2 * teeth + 1
+
+    def end(sign):
+        z = np.linspace(-hw, hw, k)
+        z[1:-1] += rng.uniform(-0.2, 0.2, k - 2) * (z[1] - z[0])
+        x = hl + rng.uniform(-0.35, 0.35) * z + np.where(np.arange(k) % 2 == 0, 1.0, -1.0) * rng.uniform(0.004, 0.01, k)
+        return np.stack([sign * x, z], 1)
+    right, left = end(1.0), end(-1.0)[::-1]
+    t = np.linspace(0.0, 1.0, 40)[1:-1, None]
+    return PT.ccw(np.vstack([right, right[-1] + t * (left[0] - right[-1]), left, left[-1] + t * (right[0] - left[-1])]))
+
+
+# ===================================================================================================================
+# the layout
+# ===================================================================================================================
+def scene(opts):
+    """(Layout, Cafe) of a theatre with `cafe`: paper_theatre's layout with the café's statics in place of the hills,
+    the grass, the sun and the battens, the lamps for its hanging pieces (no sun: `sun` None), and the Cafe (what moves:
+    the hole's patch, flaps and rim, the tape strip); with `cafe.stage` paper_theatre_stage's statics and hangs (the
+    stage and the house), the hole at its place over the stage and the Stage (the crowd); with `cafe.coffee`
+    paper_theatre_coffee's statics and hangs (the coffee house: no sky over the room, the hole's pieces made but never
+    shown) and the Coffee (the audience)."""
+    return _scene(opts["width"], opts["height"], opts["depth"], opts["seed"], PS.layout_key(opts["cafe"]["stage"]),
+                  PCO.layout_key(opts["cafe"].get("coffee")))
+
+
+@cached
+def _scene(width, height, depth, seed, stage=None, coffee=None):
+    base = PT.layout(width, height, depth, seed)
+    at, st, co = SH.HOLE[:2], None, None
+    if coffee is not None:
+        statics, hangs, co = PCO.scene_of(base, seed, coffee)
+    elif stage is None:
+        statics = []
+        for p in base.statics:
+            if p.name == "sky":                            # the backdrop: no compass circle round a sun now
+                pen = dict(p.special["pencil_sky"], circles=[])
+                p = record(p, special=dict(p.special, pencil_sky=pen))
+            if p.name in ("floor", "base", "sky"):
+                statics.append(p)
+        statics += [_wall(seed), _skyline(seed), SH._border(seed), SH._clear(seed), SH._bunting(seed), SH._plant(seed),
+                    SH._flies(height), _sky_rip(seed, depth)]
+        hangs = _lamps(seed)
+    else:
+        at = PS.STAGE_HOLE
+        statics, hangs, st = PS.scene_of(base, seed, stage)
+    lay = record(base, statics=statics, hangs=hangs, sun=None)
+    frame = SH.border_frame()
+    outline, flaps = SH.hole_drawing(seed, at)
+    flap_list = [Flap(PT._plate("flap", P, 0.0005, 0.6 * SH.BORDER_T, None), hinge, deg)   # torn, not cut
+                 for P, hinge, deg in flaps]
+    rim = PT._plate("torn", rim_drawing(seed, at), -0.002, 0.0012, None, holes=(outline,))  # a hair under the face
+    patch, patch_tape = _patch(outline, seed, at, apart=st is not None)
+    tape = strip_outline(SH.SLAP[0], SH.SLAP[1], PT._rng(seed, "slap"))
+    slap = PT.Part("slap", [PT._plate("tape", tape, -SH.SLAP[3], SH.SLAP[3], None)], [], [], {})
+    u0, v0 = SH.border_uv(*at)
+    um, vm = u0 + SH.SLAP_AT[0], v0 + SH.SLAP_AT[1]
+    rest = SH.border_point(um, vm, SH.SLAP_AT[2])                # under the border, under the torn rim too
+    start = rest + SLAP_FROM * SH.border_normal() + np.array([0.0, -0.12, 0.0])
+    R, _t = SH.on_border(um, vm, SH.SLAP[2])
+    return lay, Cafe(frame, outline, flap_list, rim, patch, slap, tuple(float(v) for v in rest), R,
+                     tuple(float(v) for v in start), st, patch_tape, tuple(at), co)
+
+
+def _patch(outline, seed, at=SH.HOLE[:2], apart=False):
+    """The paper over the hole until it bursts: the hole's outline grown over its torn rim, a hair under the border's
+    face, with the rip it was and its tape; (patch Part, None), or `apart` (patch Part, tape Part `patch_tape`: the
+    rip's tape an object and a material, `rip_tape`, of its own)."""
+    R, t = SH.border_frame()
+    u0, v0 = SH.border_uv(*at)
+    P = PT.resample(SH._dilate(outline, np.array([u0, v0]), SH.RIM[3]), 0.01)
+    plate = PT._plate("sky", P, -0.001 - PT.PAPER, PT.PAPER, PT.SNIP, frame=(R, t))
+    strips, tapes = SH._rip_parts(SH.crack(u0, v0, 0.62, 8.0, seed, "rip1"), seed, "rip1", 3)
+    tapes = [record(p, y=p.y - PT.PAPER - 0.001) for p in tapes]     # on the patch's face, which is a hair down
+    special = {"strips": [(r, p, n, w, b + PT.PAPER + 0.001) for r, p, n, w, b in strips]}
+    if not apart:
+        return PT.Part("patch", [plate] + tapes, [], [], special), None
+    return PT.Part("patch", [plate], [], [], special), \
+        PT.Part("patch_tape", [record(p, role="rip_tape") for p in tapes], [], [], {})
+
+
+def _sky_rip(seed, depth):
+    """An old rip in the window's sky taped shut with an X of masking tape, upper right of her head as the close camera
+    sees it (SKY_RIP, SKY_RIP_W): its crack, the white fibres torn along both sides of it, two strips of tape crossed
+    over it, flat pieces facing -y. It stands SKY_RIP's offset in front of the backdrop: a cut-out lays its pieces far to
+    near by the median depth of each, and that high on the backdrop the close camera sees it farther off than most of
+    the sky round her head; in front of the backdrop by this much it is nearer, so the sky is laid under it."""
+    x, z, off, length, turn = SKY_RIP
+    crack_w, fibres, tape_w = SKY_RIP_W
+    eye = np.asarray(CLOSE_EYE, float)
+    y = depth - off
+    t = (y - eye[1]) / -eye[1]
+    mid = np.array([eye[0] + t * (x - eye[0]), eye[2] + t * (z - eye[2])])     # seen where (x, z) at her depth is
+    rng = PT._rng(seed, "sky rip")
+    b = math.radians(turn)
+    d, nrm = np.array([math.cos(b), math.sin(b)]), np.array([-math.sin(b), math.cos(b)])
+    line = SH.tear(mid - 0.5 * length * d, mid + 0.5 * length * d, rng, 0.012, 0.014)
+    s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(line, axis=0), axis=1))])
+    q = np.linspace(0.0, s[-1], int(s[-1] / 0.004) + 1)
+    fine = np.stack([np.interp(q, s, line[:, 0]), np.interp(q, s, line[:, 1])], 1)      # straight torn runs, finer
+    half = 0.5 * crack_w * (0.35 + 0.65 * np.sin(math.pi * q / s[-1]) ** 0.5)          # its two lips a gap apart
+    crack = np.vstack([fine + half[:, None] * nrm, (fine - half[:, None] * nrm)[::-1]])
+    f = rng.uniform(0.5, 1.5, (2, len(fine)))
+    f = fibres * (f + np.roll(f, 1, 1) + np.roll(f, -1, 1)) / 3.0
+    lens = np.vstack([[fine[0] - 0.01 * d], fine + (half + f[0])[:, None] * nrm, [fine[-1] + 0.01 * d],
+                      (fine - (half + f[1])[:, None] * nrm)[::-1]])
+    # its layers 5 mm apart: their medians never tie, so a cut-out lays the fibres, the crack, the X in that order
+    plates = [PT._plate("torn", lens, y - 0.001, 0.001, None), PT._plate("crack", crack, y - 0.006, 0.001, None)]
+    for k, sign in enumerate((1.0, -1.0)):                 # the X: each strip across the rip, the two crossed
+        a = b + math.radians(sign * float(rng.uniform(36.0, 46.0)))
+        tab = PT.tape_outline(tape_w, float(rng.uniform(0.19, 0.23)), rng)      # its length along z: turned to a
+        Rm = np.array([[math.cos(a), -math.sin(a)], [math.sin(a), math.cos(a)]])
+        at = mid + float(rng.uniform(-0.012, 0.012)) * d
+        plates.append(PT._plate("tape", tab @ Rm.T + at, y - 0.011 - 0.0025 * k - PT.TAPE[2], PT.TAPE[2], None))
+    return PT.Part("sky_rip", plates, [], [], {})
+
+
+def _wall(seed):
+    """The café's back wall: its card with the window cut in it, the dado and its rail, the window's frame and sill,
+    the shelf of cups on its brackets, the chalkboard with its doodle hung on a nail, and its stands behind."""
+    rng = PT._rng(seed, "wall")
+    hw, sill, spring, rise = WINDOW
+    win = window_outline(hw, sill, spring, rise)
+    y = SH.WALL_Y
+    plates = [record(PT._plate("wall", geo.densify(np.array([[-SH.WALL_X, 0.0], [SH.WALL_X, 0.0], [SH.WALL_X, SH.WALL_TOP],
+                                                     [-SH.WALL_X, SH.WALL_TOP]]), 0.25), y, SH.WALL_T, PT.SNIP_BIG,
+                        holes=(win,)), spacing=0.08)]
+    dado, rail = SH.DADO
+    plates.append(PT._plate("wall_low", geo.densify(np.array([[-SH.WALL_X, 0.0], [SH.WALL_X, 0.0], [SH.WALL_X, dado],
+                                                             [-SH.WALL_X, dado]]), 0.2), y - PT.PAPER - 0.001,
+                            PT.PAPER, PT.SNIP))
+    plates.append(PT._plate("window", geo.densify(np.array([[-SH.WALL_X, dado - 0.5 * rail], [SH.WALL_X, dado - 0.5 * rail],
+                                                           [SH.WALL_X, dado + 0.5 * rail], [-SH.WALL_X, dado + 0.5 * rail]]),
+                                                 0.2), y - 2 * PT.PAPER - 0.002, PT.PAPER, PT.SNIP))
+    fw, ft = FRAME
+    plates.append(PT._plate("window", window_frame_outline(), y - ft - 0.001, ft, PT.SNIP, holes=(win,)))
+    lying = ((1.0, 0.0, 0.0), (0.0, 0.0, 1.0), (0.0, -1.0, 0.0))           # a plate lying flat, its face up
+    sd, st = SILL
+    sx = hw + fw + 0.03
+    plates.append(PT._plate("window", geo.densify(np.array([[-sx, y - sd], [sx, y - sd], [sx, y + 0.002],
+                                                           [-sx, y + 0.002]]), 0.1), 0.0, st, PT.SNIP,
+                            frame=(lying, (0.0, 0.0, sill))))
+    # the shelf on her left, its brackets and its cups
+    x0, x1, zs, depth = 0.72, 1.08, 1.36, 0.09
+    plates.append(PT._plate("cardboard", geo.densify(np.array([[x0, y - depth], [x1, y - depth], [x1, y], [x0, y]]),
+                                                    0.1), 0.0, 0.012, PT.SNIP, frame=(lying, (0.0, 0.0, zs))))
+    side = ((0.0, -1.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, 1.0))             # standing across the wall, its x along +y
+    for xb in (x0 + 0.06, x1 - 0.06):
+        tri = PT.ccw(geo.densify(np.array([[-0.075, zs - 0.012], [0.0, zs - 0.012], [0.0, zs - 0.11]]), 0.01))
+        plates.append(PT._plate("cardboard", tri, -0.004, 0.008, None, frame=(side, (xb, y, 0.0))))     # knife-cut
+    roles = ("cup", "cup2", "cup3", "cup")
+    for k, (dx, w, h, saucer) in enumerate(((0.05, 0.06, 0.07, False), (0.15, 0.07, 0.055, True),
+                                            (0.25, 0.055, 0.075, False), (0.32, 0.05, 0.06, False))):
+        xc = x0 + dx
+        P, handle = SH.mug_drawing(w, h, saucer)
+        yc = y - 0.05 - 0.004 * (k % 2)
+        plates.append(PT._plate(roles[k], handle + (xc, zs + 0.012), yc + 0.0015, PT.PAPER * 0.6, PT.SNIP_FINE))
+        plates.append(PT._plate(roles[k], P + (xc, zs + 0.012), yc, PT.PAPER * 0.6, PT.SNIP_FINE))
+    # the chalkboard on her right: its frame, the board, the doodle, the string to its nail
+    bx0, bx1, bz0, bz1 = -1.08, -0.72, 1.0, 1.52
+    bw = 0.035
+    outer = geo.densify(np.array([[bx0, bz0], [bx1, bz0], [bx1, bz1], [bx0, bz1]]), 0.05)
+    inner = geo.densify(np.array([[bx0 + bw, bz0 + bw], [bx1 - bw, bz0 + bw], [bx1 - bw, bz1 - bw],
+                                 [bx0 + bw, bz1 - bw]]), 0.04)
+    yb = y - 0.012
+    plates.append(PT._plate("board", geo.densify(np.array([[bx0 + 0.02, bz0 + 0.02], [bx1 - 0.02, bz0 + 0.02],
+                                                          [bx1 - 0.02, bz1 - 0.02], [bx0 + 0.02, bz1 - 0.02]]), 0.05),
+                            yb, 0.006, PT.SNIP))
+    plates.append(PT._plate("cardboard", outer, yb - 0.01, 0.01, PT.SNIP, holes=(inner,)))
+    strips = SH._doodle(0.5 * (bx0 + bx1), 0.5 * (bz0 + bz1), yb, rng)
+    nail = (0.5 * (bx0 + bx1), bz1 + 0.12)
+    tubes = [((bx0 + 0.05, yb - 0.006, bz1), (nail[0], y - 0.008, nail[1]), PT.THREAD_R, "thread"),
+             ((bx1 - 0.05, yb - 0.006, bz1), (nail[0], y - 0.008, nail[1]), PT.THREAD_R, "thread")]
+    brads = [(nail[0], nail[1], y - 0.012, y + SH.WALL_T)]
+    for x in (-1.4, -0.95, 0.95, 1.4):                      # its stands behind, none where the window shows them
+        plates.append(PT._stand(x, y + SH.WALL_T, 0.55 * SH.WALL_TOP, 0.5))
+    return PT.Part("wall", plates, tubes, brads, {"strips": strips})
+
+
+def _skyline(seed):
+    """The low skyline just outside the window: plain blocks in two tones (some with cut windows, a water tank, a
+    mast or a setback), a lattice tower and a stepped spire among them, and its stands."""
+    y = SKYLINE_Y
+    plates, strips = [], []
+    for k, (x0, x1, h, role, roof, grid) in enumerate(SH.BLOCKS):
+        windows = tuple(SH.block_windows(x0, x1, h, grid))
+        plates.append(record(PT._plate(role, SH.block_drawing(x0, x1, h, roof), y + 0.003 * (k % 2), PT.PAPER, PT.SNIP_FINE,
+                                holes=windows), spacing=0.012 if windows else None))
+    P, holes = SH.tower_drawing(0.9)                          # the landmarks stand out of the low blocks: beside her
+    x = dict(SH.LANDMARKS)["tower"]                           # shoulders seen from close in front, over the sill from afar
+    plates.append(record(PT._plate("tower", P + (x, 0.0), y - 0.004, PT.PAPER, None,      # a lattice cut with a knife
+                            holes=tuple(hh + (x, 0.0) for hh in holes)), spacing=0.008))
+    P, piers = SH.spire_drawing()
+    x = dict(SH.LANDMARKS)["spire"]
+    k = (1.05, 1.08)                                       # drawn 0.8 m tall: standing 0.86
+    plates.append(PT._plate("spire", P * k + (x, 0.0), y - 0.004, PT.PAPER, PT.SNIP_FINE))
+    for px, z0, z1 in piers:
+        p = np.stack([np.full(12, x + k[0] * px), np.full(12, y - 0.0045), np.linspace(k[1] * z0, k[1] * z1, 12)], 1)
+        strips.append(("pencil", p, (0.0, -1.0, 0.0), 0.004, 0.0003))
+    for sx in (-0.6, 0.6):
+        plates.append(PT._stand(sx, y + 0.006, 0.3, 0.25))
+    return PT.Part("skyline", plates, [], [], {"strips": strips})
+
+
+def _lamps(seed):
+    """The pendant lamps hung from the border beside her: Hangs (paper_theatre's: their pendulums, their drop with
+    `arrive`), each a lathed paper shade with a bulb under it (part special `lamp`)."""
+    out = []
+    r0, r1, h, _t = SH.SHADE
+    for k, (x, y, length, role) in enumerate(SH.LAMPS):
+        rng = PT._rng(seed, "lamp", k)
+        u, v = SH.border_uv(x, y)
+        anchor = tuple(float(c) for c in SH.border_point(u, v, 0.001))
+        size = (2.0 * r1, h + SH.BULB_R)
+        part = PT.Part(f"lamp{k + 1}", [], [], [], {"lamp": role})
+        period = 2.0 * math.pi * math.sqrt((length + 0.5 * size[1]) / PT.G)
+        out.append(PT.Hang(f"lamp{k + 1}", "lamp", -1, anchor, float(length), size, part, float(period),
+                           float(rng.uniform(0, 2 * math.pi)), float(rng.uniform(*PT.TWIST_PERIOD)),
+                           float(rng.uniform(0, 2 * math.pi)), SH.LAMP_SWING, k))
+    return out
+
+
+def lamp_profiles():
+    """The lathe profiles (r, z) of a lamp in its piece's frame (the thread's end at the origin, hanging down -z): its
+    shade (a rolled paper cone with a turned-out rim, closed over the top round the thread) and its bulb."""
+    r0, r1, h, t = SH.SHADE
+    z = np.linspace(0.0, -h, 12)
+    r = r0 + (r1 - r0) * (1.0 - (1.0 + z / h) ** 1.3)        # a cone swelling a little toward its rim
+    outer = list(zip(r, z))
+    inner = list(zip(r[::-1] - t, z[::-1] + 0.5 * t))
+    shade = [(0.0, 0.006)] + [(r0 * 0.6, 0.006)] + outer + [(r1 + 0.004, -h - 0.004), (r1 - 0.002, -h - 0.006)] + \
+        inner[1:] + [(0.0, -0.4 * t)]
+    a = np.linspace(0.5 * math.pi, -0.5 * math.pi, 14)
+    zb = -h + 0.006
+    bulb = [(0.0, zb + 0.022)] + [(max(SH.BULB_R * math.cos(q), 0.0), zb - 0.012 + SH.BULB_R * math.sin(q))
+                                   for q in a[1:-1]] + [(0.0, zb - 0.012 - SH.BULB_R)]
+    return np.array(shade), np.array(bulb)
+
+
+# ===================================================================================================================
+# motion (clip seconds t, arrays)
+# ===================================================================================================================
+def hole_open(opts, t):
+    """How open the hole is (0 the rip taped shut; 1 open, its flaps folded down; past 1 they spring): bursting over
+    BURST, open ON `cafe.hole` (on the set's step held on its frame), springing and settling."""
+    t = np.asarray(t, float)
+    when = opts["cafe"]["hole"]
+    if when is None:
+        return np.zeros(t.shape)
+    t1 = PP.land(opts, when)
+    t0 = t1 - BURST
+    u = np.clip((t - t0) / BURST, 0.0, 1.0)
+    o = np.where(t < t0, 0.0, 0.25 + 0.75 * u ** 1.5)
+    return np.where(t >= t1, 1.0 + PT.settle(t, t1, 0.12, 2.6, 0.7, 0.5 * math.pi), o)
+
+
+def slap_place(opts, cafe, t):
+    """Where the tape strip's middle is at t (n, 3) and whether it is hidden: in the hand from SLAP_TRAVEL before
+    `cafe.slap`, flying up at the border faster and faster, flat on it ON its time; hidden before (always without
+    `slap`)."""
+    t = np.asarray(t, float)
+    rest, start = np.asarray(cafe.slap_rest), np.asarray(cafe.slap_start)
+    when = opts["cafe"]["slap"]
+    if when is None:
+        return np.broadcast_to(rest, (len(t), 3)).copy(), np.ones(t.shape, bool)
+    t1 = PP.land(opts, when)
+    t0 = t1 - SLAP_TRAVEL
+    u = np.clip((t - t0) / SLAP_TRAVEL, 0.0, 1.0) ** 1.6
+    return start + u[:, None] * (rest - start), t < t0
+
+
+def motion(opts, lay, cafe, t):
+    """Every keyed value at the clip seconds t of a theatre with `cafe`: ([Channel], {object: hidden}, {object: (states,
+    index)}): the frame, the curtains and the lamps as paper_theatre.motion keys them (there is no sun), the hole's
+    patch and flaps (a flipbook of how open it is) and the tape strip; with `cafe.stage` the paper stars' jerks and
+    the crowd (paper_theatre_stage.motion)."""
+    t = np.asarray(t, float)
+    ch, hidden = PT.motion(opts, lay, t)
+    ch = [c for c in ch if c.object != "sun_rays"]
+    o = hole_open(opts, t)
+    hidden["patch"] = o > 0.0
+    if cafe.patch_tape is not None:
+        hidden["patch_tape"] = o > 0.0
+    hidden["flaps"] = o <= 0.0
+    flips = {"flaps": PP._flip(o, 3)}
+    p, gone = slap_place(opts, cafe, t)
+    for i in range(3):
+        ch.append(PT.Channel("slap", "location", i, p[:, i]))
+    hidden["slap"] = gone
+    if cafe.stage is not None:
+        ch, hidden = PS.motion(opts, lay, cafe.stage, t, ch, hidden)
+    if cafe.coffee is not None:                           # no sky over the room: the hole's pieces are never shown
+        for nm in ("patch", "flaps", "slap"):
+            hidden[nm] = np.ones(t.shape, bool)
+        ch, hidden = PCO.motion(opts, lay, cafe.coffee, t, ch, hidden)
+    return ch, hidden, flips
+
+
+# ===================================================================================================================
+# the card
+# ===================================================================================================================
+def objects(name, lay, cafe):
+    out = PT.objects(name, lay) + [f"{name}_patch", f"{name}_flaps", f"{name}_slap"]
+    if cafe.stage is not None:
+        out += PS.objects(name, cafe.stage)
+    if cafe.coffee is not None:
+        out += PCO.objects(name, cafe.coffee)
+    return out
+
+
+def card_extra(name, opts, lay, cafe):
+    """What the café adds to the card: use.look `window` (the window's middle: with `stage` the rose window's), `hole`
+    (the hole's middle on the border's face) and `slap` (the tape strip's middle, riding `<name>_slap`: a hand's point),
+    and the `theatre` entry `cafe` (its times and where its pieces stand); with `stage` what paper_theatre_stage adds
+    (`cafe.stage` in the entry); with `coffee` what paper_theatre_coffee adds in their place (`cafe.coffee`)."""
+    if cafe.coffee is not None:
+        look, extra = PCO.card_extra(name, opts, cafe.coffee)
+        return look, {"cafe": {"coffee": extra}}
+    hw, sill, spring, rise = WINDOW
+    u0, v0 = SH.border_uv(*cafe.at)
+    hole = SH.border_point(u0, v0)
+    if cafe.stage is None:
+        window = [0.0, SH.WALL_Y, round(0.5 * (sill + spring + rise), 4)]
+    else:
+        window = [0.0, SH.WALL_Y, PS.ROSE[0]]
+    look = [{"name": "window", "point": window},
+            {"name": "hole", "point": [round(float(v), 4) for v in hole]},
+            {"name": "slap", "point": [round(v, 4) for v in cafe.slap_rest], "object": f"{name}_slap"}]
+    c = opts["cafe"]
+    info = {"cafe": {"hole": c["hole"], "slap": c["slap"], "wall": SH.WALL_Y,
+                     "window": {"half_width": hw, "sill": sill, "top": spring + rise} if cafe.stage is None else
+                     {"rose": window, "radius": PS.ROSE[1]},
+                     "border": {"back": [SH.WALL_Y, SH.WALL_TOP], "front": list(SH.BORDER_FRONT),
+                                "over_her": round(SH.WALL_TOP + SH.WALL_Y * math.tan(SH.border_angle()), 3)},
+                     "hole_at": [round(float(v), 4) for v in hole], "hole_size": [2 * SH.HOLE[2], 2 * SH.HOLE[3]],
+                     "lamps": [{"name": h.name, "anchor": [round(v, 4) for v in h.anchor], "length": h.length}
+                               for h in lay.hangs if h.kind == "lamp"]}}
+    if cafe.stage is not None:
+        more, extra = PS.card_extra(name, opts, cafe.stage)
+        look += more
+        info["cafe"]["stage"] = extra
+    return look, info

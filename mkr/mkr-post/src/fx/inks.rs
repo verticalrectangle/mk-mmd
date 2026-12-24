@@ -1,5 +1,5 @@
 //! inks: flat colours laid by small coverages over the picture, in order, then mixed in by the strength (a label's box,
-//! text and leader: mkmmd.labels.LabelFx._label_inks, laid as mkmmd.labels._ink lays them; shaders/fx_inks.wgsl).
+//! text and leader: labels.LabelFx._label_inks, laid as labels._ink lays them; shaders/fx_inks.wgsl).
 //! Python draws the coverages (type set by Pillow, dots by OpenCV) and writes them for this frame.
 
 use std::sync::Arc;

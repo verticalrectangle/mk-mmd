@@ -98,6 +98,20 @@ pub fn unpack(cx: &mut Ctx, packed: &wgpu::Buffer, out: &wgpu::Buffer, at: &Area
     run(cx, "unpack", Params::over(at), &[(2, out), (6, packed), (7, &lut)], tiles(at));
 }
 
+/// The plane `src` over `at` in all four of `out`'s.
+pub fn spread(cx: &mut Ctx, src: &wgpu::Buffer, out: &wgpu::Buffer, at: &Area) {
+    tinted_by(cx, src, out, at, [1.0; 4]);
+}
+
+/// The colour `c` times the plane `src` over `at`.
+pub fn tinted(cx: &mut Ctx, src: &wgpu::Buffer, out: &wgpu::Buffer, at: &Area, c: [f32; 3]) {
+    tinted_by(cx, src, out, at, [c[0], c[1], c[2], 0.0]);
+}
+
+fn tinted_by(cx: &mut Ctx, src: &wgpu::Buffer, out: &wgpu::Buffer, at: &Area, colour: [f32; 4]) {
+    run(cx, "tinted", Params { colour, ..Params::over(at) }, &[(1, src), (9, out)], tiles(at));
+}
+
 /// The .x of picture `pic` (the frame's) over `at`.
 pub fn crop(cx: &mut Ctx, pic: &wgpu::Buffer, out: &wgpu::Buffer, at: &Area) {
     run(cx, "crop", Params::over(at), &[(2, out), (8, pic)], tiles(at));

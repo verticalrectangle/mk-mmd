@@ -1,8 +1,8 @@
-//! sky: real footage behind everything laid after it (mkmmd.sky.SkyFx; mkmmd.gpufx.sky works out each frame's numbers
+//! sky: real footage behind everything laid after it (sky.SkyFx; sky works out each frame's numbers
 //! with the CPU path's own code). A clip layer is its clip's frame as the true read decodes it (fx/clip.rs: the clip's
-//! own planes from one long-lived ffmpeg a clip) carried into the frame through its view as mkmmd.table.carried_rgb
+//! own planes from one long-lived ffmpeg a clip) carried into the frame through its view as table.carried_rgb
 //! carries it (the part the frame shows, shrunk by area first where the view is far, softened, warped bilinear or
-//! bicubic as OpenCV 5's warpAffine, or nearest to keep a game's pixels hard, past the clip's edges reflected) and graded by mkmmd.table.trued, every step a
+//! bicubic as OpenCV 5's warpAffine, or nearest to keep a game's pixels hard, past the clip's edges reflected) and graded by table.trued, every step a
 //! kernel of shaders/fx_sky.wgsl or the sticker work's (fx/figure.rs: INTER_AREA, the Gaussian; fx/warp.rs: the
 //! bilinear warp). A sky's picture on a frame (`Picture`) is its segment's layer there, melted by the layer's melts,
 //! or through a smear's window the held picture carried along the new segment's motion (Farneback's flow on the GPU,
@@ -63,7 +63,7 @@ fn run(cx: &mut Ctx, entry: &'static str, p: Params, bind: &[(u32, &wgpu::Buffer
     cx.pass(&k, &all, groups);
 }
 
-/// A true-colour grade as mkmmd.table.trued lays it on, its numbers as numpy holds them in float32: the `gain` (None:
+/// A true-colour grade as table.trued lays it on, its numbers as numpy holds them in float32: the `gain` (None:
 /// 1 all three), the `power` 1 / gamma (None: gamma 1), the `saturation` (None: 1), the `floor` and 1 / the toe's knee
 /// (`knee`; None: no toe, a floor with no plane over 0).
 #[derive(Debug, Clone, Deserialize)]
@@ -79,7 +79,7 @@ pub struct Grade {
     pub knee: Option<f32>,
 }
 
-/// A grade by ramps as mkmmd.table.painted lays it on what mkmmd.table.carried reads (mkmmd.gpufx.sky.ramps): each
+/// A grade by ramps as table.painted lays it on what table.carried reads (sky.ramps): each
 /// pixel's luma (the carried colours times the weights `luma`, which carry 255), its step rint(luma * `step`) of the
 /// lookup tables in `luts` (a kept file of `count` RGB steps a table: a gradient map's, or the cool ramp's then the warm
 /// one's) clipped to them; by warmth (`warmth`: float32 of warmth / 255 and 0.5 + lean) the two mixed by each pixel's
@@ -94,7 +94,7 @@ pub struct Ramps {
     pub warmth: Option<[f32; 2]>,
 }
 
-/// A clip layer on a frame (mkmmd.gpufx.sky.layer: mkmmd.table.carry_plan's numbers): frame `index` of `source`, the
+/// A clip layer on a frame (sky.layer: table.carry_plan's numbers): frame `index` of `source`, the
 /// part of it read (`crop`: x0, y0, x1, y1), shrunk by area to `shrink` first, blurred by a Gaussian of `blur` (0:
 /// none), warped into the frame by `m` (each frame pixel's place in that picture: the inverse of the view's map as
 /// cv2.warpAffine works it out, float32), bicubic or bilinear (`cubic`), through the true-colour `grade` or the grade
@@ -110,7 +110,7 @@ pub struct Layer {
     pub blur: f64,
     #[serde(default)]
     pub m: [f32; 6],
-    /// Laid on a quad of the scene (mkmmd.core.onquad): the 3 x 3 (row-major) taking a frame pixel's centre (x + 0.5,
+    /// Laid on a quad of the scene (onquad): the 3 x 3 (row-major) taking a frame pixel's centre (x + 0.5,
     /// y + 0.5, 1) to the crop's (u, v, 1) up to a scale that is positive where the quad's plane is in front of the
     /// camera; in place of `m`, the crop whole, no `shrink` or `blur`. Off the quad the crop's edge is held; behind the
     /// camera, black.
@@ -130,8 +130,7 @@ impl Layer {
     /// The clip's frame, its planes decoded by mkr-post's reader, and a grade by ramps' lookup tables.
     pub fn inputs(&self) -> Vec<Input> {
         let mut v = vec![Input::Clip { source: self.source.clone(), index: self.index }];
-        v.extend(self.ramps.iter().map(|r| Input::Kept { path: r.luts.clone(), count: r.count as usize * 3
-            * if r.warmth.is_some() { 2 } else { 1 } }));
+        v.extend(self.ramps.iter().map(Ramps::input));
         v
     }
 }
@@ -196,8 +195,11 @@ pub fn decode(cx: &mut Ctx, s: &Source, input: &Input, decoded: &Arc<Decoded>, c
     let (cw, ch) = (x1 - x0, y1 - y0);
     let out = cx.scratch(label, plane_bytes(cw, ch));
     let (chroma_w, chroma_h) = s.chroma();
+    let quick = s.quick();
+    let q = quick.unwrap_or_default().map(|v| v as f32);
     let p = Params {
-        w: cw, h: ch, sw: fw, sh: fh, x0, y0, n: 1 << s.depth, flags: (s.depth > 8) as u32, cw: chroma_w,
+        v0: [q[0], q[1], q[2], q[3]], v1: [q[4], q[5], 0.0, 0.0],
+        w: cw, h: ch, sw: fw, sh: fh, x0, y0, n: 1 << s.depth, flags: (s.depth > 8) as u32 | (quick.is_some() as u32) << 1, cw: chroma_w,
         sx: s.sub[0], sy: s.sub[1], u_at: fw * fh, v_at: fw * fh + chroma_w * chroma_h, a: (1.0f64 / 255.0) as f32,
         ..Default::default()
     };
@@ -246,23 +248,24 @@ pub fn layer(cx: &mut Ctx, spec: &Layer, inputs: &[Arc<Decoded>], out: &wgpu::Bu
             bail!("sky: {}: the ramps' lookup tables were not read", s.path);
         };
         let luts = cx.upload(&names[1], tables);
-        let [wa, wb] = r.warmth.unwrap_or([0.0, 0.0]);
-        let p = Params {
-            w, h, n: r.count, flags: r.warmth.is_some() as u32, a: wa, b: wb, c: r.step,
-            v0: [r.luma[0], r.luma[1], r.luma[2], 0.0], ..Default::default()
-        };
+        let p = r.params(w, h);
         run(cx, "ramp", p, &[(1, &warped), (2, out), (4, &luts)], crate::gpu::tiles(w, h));
         cx.mark("sky ramp");
         return Ok(());
     }
     let Some(g) = &spec.grade else {
-        if spec.quad.is_none() {
-            bail!("sky: {}: a layer with neither a true-colour grade nor ramps", s.path);
-        }
-        figure::copy(cx, &warped, out, w, h);               // a quad's clip in its own colours, as the true read decodes it
+        figure::copy(cx, &warped, out, w, h);               // a clip in its own colours
         cx.mark("sky copy");
         return Ok(());
     };
+    grade(cx, g, &warped, out);
+    cx.mark("sky grade");
+    Ok(())
+}
+
+/// The plane `pic` of the frame's size through the true-colour grade `g` into `out`.
+pub fn grade(cx: &mut Ctx, g: &Grade, pic: &wgpu::Buffer, out: &wgpu::Buffer) {
+    let (w, h) = (cx.w, cx.h);
     let flags = g.gain.is_some() as u32 | (g.power.is_some() as u32) << 1 | (g.saturation.is_some() as u32) << 2
         | (g.knee.is_some() as u32) << 3;
     let gain = g.gain.unwrap_or([1.0; 3]);
@@ -270,16 +273,14 @@ pub fn layer(cx: &mut Ctx, spec: &Layer, inputs: &[Arc<Decoded>], out: &wgpu::Bu
         w, h, flags, a: g.power.unwrap_or(1.0), b: g.saturation.unwrap_or(1.0), c: g.knee.unwrap_or(0.0),
         v0: [gain[0], gain[1], gain[2], 0.0], v1: [g.floor[0], g.floor[1], g.floor[2], 0.0], ..Default::default()
     };
-    run(cx, "grade", p, &[(1, &warped), (2, out)], crate::gpu::tiles(w, h));
-    cx.mark("sky grade");
-    Ok(())
+    run(cx, "grade", p, &[(1, pic), (2, out)], crate::gpu::tiles(w, h));
 }
 
-/// A melt on a frame (mkmmd.sky.melt_light and melt_all; SkyFx._sky_melt): with `light` what is darker than `level`
+/// A melt on a frame (sky.melt_light and melt_all; SkyFx._sky_melt): with `light` what is darker than `level`
 /// runs into the light beside it, `up` or down, the column under its edge read back `stretch` (1 / STRETCH) as fast;
 /// else each pixel is the mean of its column about it. `length` the float32 of the melt's length (frame px, its
 /// strength in), times each column's share (`shares`: a file of w float32 written once and kept); inside its `area`
-/// (a file of the rect's ramps, h rows then w columns, mkmmd.picturefx.rect_ramps) or over the whole frame.
+/// (a file of the rect's ramps, h rows then w columns, picturefx.rect_ramps) or over the whole frame.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Melt {
     pub light: bool,
@@ -293,12 +294,35 @@ pub struct Melt {
     pub shares: String,
     #[serde(default)]
     pub area: Option<String>,
+    /// Under a grade by ramps, what a melt of every pixel mixed is no colour of theirs: coloured by them again.
+    #[serde(default)]
+    pub again: Option<Again>,
+}
+
+/// The ramps over the whole range (their steps from black to white) and how far they colour what ran: the melt's strength.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Again {
+    pub ramps: Ramps,
+    pub mix: f32,
+}
+
+impl Ramps {
+    fn input(&self) -> Input {
+        Input::Kept { path: self.luts.clone(), count: self.count as usize * 3 * if self.warmth.is_some() { 2 } else { 1 } }
+    }
+
+    fn params(&self, w: u32, h: u32) -> Params {
+        let [a, b] = self.warmth.unwrap_or([0.0, 0.0]);
+        Params { w, h, n: self.count, flags: self.warmth.is_some() as u32, a, b, c: self.step,
+                 v0: [self.luma[0], self.luma[1], self.luma[2], 0.0], ..Default::default() }
+    }
 }
 
 impl Melt {
     fn inputs(&self, w: u32, h: u32) -> Vec<Input> {
         let mut v = vec![Input::Kept { path: self.shares.clone(), count: w as usize }];
         v.extend(self.area.iter().map(|p| Input::Kept { path: p.clone(), count: (w + h) as usize }));
+        v.extend(self.again.iter().map(|a| a.ramps.input()));
         v
     }
 }
@@ -330,7 +354,7 @@ fn melt(cx: &mut Ctx, m: &Melt, files: &mut Files, pic: &wgpu::Buffer, tmp: &wgp
         None => cx.table("area", &[0.0f32]),
     };
     let p = Params {
-        w, h, n: m.up as u32, flags: m.area.is_some() as u32, a: m.level, b: m.stretch, c: m.length,
+        w, h, n: m.up as u32, flags: (m.area.is_some() && m.again.is_none()) as u32, a: m.level, b: m.stretch, c: m.length,
         ..Default::default()
     };
     let columns = (w.div_ceil(64), 1);
@@ -340,39 +364,198 @@ fn melt(cx: &mut Ctx, m: &Melt, files: &mut Files, pic: &wgpu::Buffer, tmp: &wgp
         let sums = cx.scratch("sky.sums", (h as u64 + 1) * w as u64 * 16);
         run(cx, "melt_sums", p, &[(1, pic), (6, &sums)], columns);
         run(cx, "melt_all", p, &[(1, pic), (2, tmp), (4, &shares), (5, &area), (6, &sums)], crate::gpu::tiles(w, h));
+        if let (Some(g), Some((name, file))) = (&m.again, names.last().zip(got.last())) {
+            let luts = cx.upload(name, file);
+            let mut p = g.ramps.params(w, h);
+            p.flags |= (m.area.is_some() as u32) << 1;
+            p.v1[0] = g.mix;
+            run(cx, "melt_again", p, &[(1, pic), (2, tmp), (4, &luts), (5, &area)], crate::gpu::tiles(w, h));
+        }
     }
     figure::copy(cx, tmp, pic, w, h);
     cx.mark("sky melt");
     Ok(())
 }
 
-/// A segment's picture on a frame (SkyFx.sky_segment): its clip layer, melted by the layer's own melts there.
+/// A layer of a segment on a frame: a clip's or a sheet of paper (a kept file of the frame's size, float32 RGBA), one of them, melted
+/// by its own melts there.
 #[derive(Debug, Clone, Deserialize)]
-pub struct Segment {
-    pub layer: Layer,
+pub struct Piece {
+    #[serde(default)]
+    pub layer: Option<Layer>,
+    #[serde(default)]
+    pub paper: Option<String>,
     #[serde(default)]
     pub melts: Vec<Melt>,
 }
 
+/// A layer laid over those before it: inside its `area` (a file of its ramps as a melt's), and with `dark` where it is darker than
+/// what is round it.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Over {
+    #[serde(flatten)]
+    pub piece: Piece,
+    #[serde(default)]
+    pub area: Option<String>,
+    #[serde(default)]
+    pub dark: Option<Dark>,
+}
+
+/// A flock kept against its sky: wholly where its luma is `range` under the largest of the `reach` px square round it, softened;
+/// nothing past the clip's edges (`m` from a frame px to the clip's shrunk to `size`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct Dark {
+    pub reach: u32,
+    pub range: f32,
+    pub m: [f32; 6],
+    pub size: [u32; 2],
+}
+
+/// A segment's picture on a frame (SkyFx.sky_segment): its layers, in order.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Segment {
+    #[serde(flatten)]
+    pub first: Piece,
+    #[serde(default)]
+    pub over: Vec<Over>,
+}
+
+const OVER: &str = "struct P_ { w: u32, h: u32, half: i32, flags: u32, range: f32, sw: f32, sh: f32, pad: f32, u: vec4<f32>, v: vec4<f32> }
+    @group(0) @binding(0) var<uniform> P: P_;
+    @group(0) @binding(1) var<storage, read> a: array<vec4<f32>>;
+    @group(0) @binding(2) var<storage, read_write> o: array<vec4<f32>>;
+    @group(0) @binding(3) var<storage, read> near: array<vec4<f32>>;
+    @group(0) @binding(4) var<storage, read> ramps: array<f32>;
+    fn light(c: vec3<f32>) -> f32 { return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)); }
+    @compute @workgroup_size(16, 16)
+    fn put(@builtin(global_invocation_id) id: vec3<u32>) {
+        if (id.x < P.w && id.y < P.h) { let i = id.y * P.w + id.x; o[i] = a[i]; }
+    }
+    @compute @workgroup_size(16, 16)
+    fn across(@builtin(global_invocation_id) id: vec3<u32>) {
+        if (id.x >= P.w || id.y >= P.h) { return; }
+        var most = 0.0;
+        let x = i32(id.x);
+        for (var j = max(x - P.half, 0); j <= min(x + P.half, i32(P.w) - 1); j += 1) { most = max(most, light(a[id.y * P.w + u32(j)].xyz)); }
+        o[id.y * P.w + id.x] = vec4<f32>(most, 0.0, 0.0, 0.0);
+    }
+    @compute @workgroup_size(16, 16)
+    fn down(@builtin(global_invocation_id) id: vec3<u32>) {
+        if (id.x >= P.w || id.y >= P.h) { return; }
+        var most = 0.0;
+        let y = i32(id.y);
+        for (var j = max(y - P.half, 0); j <= min(y + P.half, i32(P.h) - 1); j += 1) { most = max(most, a[u32(j) * P.w + id.x].x); }
+        o[id.y * P.w + id.x] = vec4<f32>(most, 0.0, 0.0, 0.0);
+    }
+    @compute @workgroup_size(16, 16)
+    fn over(@builtin(global_invocation_id) id: vec3<u32>) {
+        if (id.x >= P.w || id.y >= P.h) { return; }
+        let i = id.y * P.w + id.x;
+        var m = 1.0;
+        if ((P.flags & 1u) != 0u) { m = ramps[id.y] * ramps[P.h + id.x]; }
+        if ((P.flags & 2u) != 0u) {
+            let p = vec3<f32>(f32(id.x), f32(id.y), 1.0);
+            let q = vec2<f32>(dot(P.u.xyz, p), dot(P.v.xyz, p));
+            let n = clamp(min(q + 1.0, vec2<f32>(P.sw, P.sh) - q), vec2<f32>(0.0), vec2<f32>(1.0));
+            m *= clamp((near[i].x - light(a[i].xyz)) / P.range, 0.0, 1.0) * n.x * n.y;
+        }
+        o[i] = vec4<f32>(o[i].xyz + (a[i].xyz - o[i].xyz) * m, o[i].w);
+    }";
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable, Default)]
+struct OverParams {
+    w: u32,
+    h: u32,
+    half: i32,
+    flags: u32,
+    range: f32,
+    size: [f32; 2],
+    pad: f32,
+    m: [[f32; 4]; 2],
+}
+
+impl Piece {
+    fn paper(&self, w: u32, h: u32) -> Option<Input> {
+        self.paper.as_ref().map(|p| Input::Kept { path: p.clone(), count: (w * h * 4) as usize })
+    }
+
+    fn inputs(&self, w: u32, h: u32) -> Vec<Input> {
+        let mut v = self.layer.as_ref().map(Layer::inputs).unwrap_or_default();
+        v.extend(self.paper(w, h));
+        v.extend(self.melts.iter().flat_map(|m| m.inputs(w, h)));
+        v
+    }
+
+    fn draw(&self, cx: &mut Ctx, files: &mut Files, out: &wgpu::Buffer) -> Result<()> {
+        let (w, h) = (cx.w, cx.h);
+        match (&self.layer, self.paper(w, h)) {
+            (Some(l), None) => {
+                let got = files.take(l.inputs().len())?;
+                layer(cx, l, got, out)?;
+            }
+            (None, Some(paper)) => {
+                let sheet = cx.upload(&paper, &files.take(1)?[0]);
+                super::kit::pass(cx, ("fx_sky_over", OVER), "put", &OverParams { w, h, ..Default::default() }, &[(1, &sheet), (2, out)], (w, h));
+            }
+            _ => bail!("sky: a layer is a clip or a sheet of paper"),
+        }
+        if !self.melts.is_empty() {
+            let tmp = cx.scratch("sky.melt", plane_bytes(w, h));
+            for m in &self.melts {
+                melt(cx, m, files, out, &tmp)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Over {
+    fn ramps(&self, w: u32, h: u32) -> Option<Input> {
+        self.area.as_ref().map(|p| Input::Kept { path: p.clone(), count: (w + h) as usize })
+    }
+
+    fn draw(&self, cx: &mut Ctx, files: &mut Files, out: &wgpu::Buffer) -> Result<()> {
+        let (w, h) = (cx.w, cx.h);
+        let n = plane_bytes(w, h);
+        let pic = cx.scratch("sky.over", n);
+        self.piece.draw(cx, files, &pic)?;
+        let ramps = match self.ramps(w, h) {
+            Some(i) => cx.upload(&i, &files.take(1)?[0]),
+            None => cx.table("area", &[0.0f32]),
+        };
+        let mut p = OverParams { w, h, flags: u32::from(self.area.is_some()), ..Default::default() };
+        let round = cx.scratch("sky.round", n);
+        if let Some(d) = &self.dark {
+            let [a, b, c, e, f, g] = d.m;
+            p = OverParams { half: (d.reach / 2) as i32, flags: p.flags | 2, range: d.range, size: d.size.map(|v| v as f32),
+                             m: [[a, b, c, 0.0], [e, f, g, 0.0]], ..p };
+            let tmp = cx.scratch("sky.round2", n);
+            super::kit::pass(cx, ("fx_sky_over", OVER), "across", &p, &[(1, &pic), (2, &tmp)], (w, h));
+            super::kit::pass(cx, ("fx_sky_over", OVER), "down", &p, &[(1, &tmp), (2, &round)], (w, h));
+            figure::blur(cx, &round, &round, &tmp, w, h, f64::from(d.reach) / 2.0);
+        }
+        super::kit::pass(cx, ("fx_sky_over", OVER), "over", &p, &[(1, &pic), (2, out), (3, &round), (4, &ramps)], (w, h));
+        cx.mark("sky over");
+        Ok(())
+    }
+}
+
 impl Segment {
     fn inputs(&self, w: u32, h: u32) -> Vec<Input> {
-        let mut v = self.layer.inputs();
-        v.extend(self.melts.iter().flat_map(|m| m.inputs(w, h)));
+        let mut v = self.first.inputs(w, h);
+        for o in &self.over {
+            v.extend(o.piece.inputs(w, h));
+            v.extend(o.ramps(w, h));
+        }
         v
     }
 }
 
 /// Segment `seg` into `out` (a plane of the frame's size).
 fn segment(cx: &mut Ctx, seg: &Segment, files: &mut Files, out: &wgpu::Buffer) -> Result<()> {
-    let got = files.take(seg.layer.inputs().len())?;
-    layer(cx, &seg.layer, got, out)?;
-    if !seg.melts.is_empty() {
-        let tmp = cx.scratch("sky.melt", plane_bytes(cx.w, cx.h));
-        for m in &seg.melts {
-            melt(cx, m, files, out, &tmp)?;
-        }
-    }
-    Ok(())
+    seg.first.draw(cx, files, out)?;
+    seg.over.iter().try_for_each(|o| o.draw(cx, files, out))
 }
 
 /// Segment `seg` into `out`, its inputs read here and now (a smear worked out again from its start: the frames before
@@ -383,7 +566,7 @@ fn segment_now(cx: &mut Ctx, seg: &Segment, out: &wgpu::Buffer) -> Result<()> {
     segment(cx, seg, &mut Files { all: &got, at: 0 }, out)
 }
 
-/// A smear's made-up motion (mkmmd.framefx.mosh_flow, carried by mosh_carry): its blocks' whole-pixel moves (a kept
+/// A smear's made-up motion (framefx.mosh_flow, carried by mosh_carry): its blocks' whole-pixel moves (a kept
 /// file of gh x gw x 2 float32), the block of each of the frame's columns then rows (a kept file of w + h float32),
 /// `steps` carries a frame.
 #[derive(Debug, Clone, Deserialize)]
@@ -395,7 +578,7 @@ pub struct Made {
     pub steps: u32,
 }
 
-/// The new picture's own motion (mkmmd.sky.flow_moves and carry): Farneback's flow between its pictures shrunk by area
+/// The new picture's own motion (sky.flow_moves and carry): Farneback's flow between its pictures shrunk by area
 /// to `small` (w, h; fx/farneback.rs), averaged by area over gw x gh blocks, times `gain`, times `scale` (frame px a
 /// small px), rounded to whole pixels.
 #[derive(Debug, Clone, Deserialize)]
@@ -415,8 +598,8 @@ pub struct Step {
     pub u: f32,
 }
 
-/// A smear on its frame (SkyFx._smeared): `old` (the segment before, or the sky it is from, on the frame before the
-/// smear, the sky's melts there in `old_melts`) held and carried from frame to frame along the new segment's own
+/// A smear on its frame (SkyFx._smeared): `old` (the picture on the frame before the smear, melted: of the segment
+/// before, or of the sky it is from, itself in a smear or not) held and carried from frame to frame along the new segment's own
 /// motion (`own`; its first picture `first`, the new segment on the frame before) or a made-up one (`made`), the new
 /// picture breaking through block by block by the break order (a kept file of oh x ow float32); `steps` the window's
 /// frames up to this one (mkr-post takes only the last when it holds the frame before, as the CPU path does); the
@@ -425,9 +608,7 @@ pub struct Step {
 #[derive(Debug, Clone, Deserialize)]
 pub struct Smear {
     pub segment: u32,
-    pub old: Segment,
-    #[serde(default)]
-    pub old_melts: Vec<Melt>,
+    pub old: Box<Picture>,
     #[serde(default)]
     pub first: Option<Segment>,
     pub steps: Vec<Step>,
@@ -469,10 +650,7 @@ fn smeared(cx: &mut Ctx, id: u32, frame: i64, sm: &Smear, files: &mut Files, out
     let mine = files.take(now)?;
     let more = files.take(names.len() - now)?;
     let order = cx.upload(&names[now], &more[0]);
-    let made = match &sm.made {
-        Some(m) => Some((cx.upload(&names[now + 1], &more[1]), cx.upload(&names[now + 2], &more[2]), m)),
-        None => None,
-    };
+    let made = sm.made.as_ref().map(|m| (cx.upload(&names[now + 1], &more[1]), cx.upload(&names[now + 2], &more[2]), m));
     let tag = format!("sky{id}.{}:{}", sm.segment, sm.order);   // the order's file: this smear's, of this output
     let (kept, kept_at) = cx.held(&format!("{tag}.out"), bytes);
     if kept_at == Some(frame) {                         // the same frame again: the same picture
@@ -487,16 +665,8 @@ fn smeared(cx: &mut Ctx, id: u32, frame: i64, sm: &Smear, files: &mut Files, out
     let todo = if on {
         &sm.steps[sm.steps.len() - 1..]
     } else {                                            // from the start: the old picture held, the motion's first
-        segment_now(cx, &sm.old, &held)?;
-        if !sm.old_melts.is_empty() {
-            let got = sm.old_melts.iter().flat_map(|m| m.inputs(w, h)).map(|i| super::read(&i, w, h))
-                .collect::<Result<Vec<_>>>()?;
-            let mut f = Files { all: &got, at: 0 };
-            let tmp = cx.scratch("sky.melt", bytes);
-            for m in &sm.old_melts {
-                melt(cx, m, &mut f, &held, &tmp)?;
-            }
-        }
+        let got = sm.old.inputs().iter().map(|i| super::read(i, w, h)).collect::<Result<Vec<_>>>()?;
+        picture(cx, &sm.old, &got, &held)?;
         if let (Some(o), Some((p, _))) = (&sm.own, &prev) {
             let Some(first) = &sm.first else { bail!("sky {id}: a smear along its own motion with no first picture") };
             segment_now(cx, first, &fresh)?;
@@ -553,7 +723,7 @@ fn smeared(cx: &mut Ctx, id: u32, frame: i64, sm: &Smear, files: &mut Files, out
     Ok(())
 }
 
-/// What a sky draws on a frame (mkmmd.gpufx.sky.picture; SkyFx.sky_picture): its segment there, or the smear into it
+/// What a sky draws on a frame (sky.picture; SkyFx.sky_picture): its segment there, or the smear into it
 /// through the smear's window, then the sky's own melts (`melts`).
 #[derive(Debug, Clone, Deserialize)]
 pub struct Picture {

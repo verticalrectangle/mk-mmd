@@ -1,5 +1,5 @@
-//! tint: the Dark Hour's green over a stop (mkmmd.framefx.gradient_map; FrameFx._tint), a gradient map mixed in by the
-//! strength (shaders/fx_tint.wgsl); Python (mkmmd.gpufx.tint) gives the strength and the colours.
+//! tint: the Dark Hour's green over a stop (framefx.gradient_map; FrameFx._tint), a gradient map mixed in by the
+//! strength (shaders/fx_tint.wgsl); Python (tint) gives the strength and the colours.
 
 use std::sync::Arc;
 

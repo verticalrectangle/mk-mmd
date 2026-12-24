@@ -1,4 +1,4 @@
-//! A silkscreen print of a collage's figure (mkmmd.framefx.silk_bands, silk_print; shaders/fx_silk.wgsl): its luma
+//! A silkscreen print of a collage's figure (framefx.silk_bands, silk_print; shaders/fx_silk.wgsl): its luma
 //! smoothed inside the figure, cut into flat bands at quantiles of the luma the figure covers (worked out here from a
 //! read back of it, as np.quantile works them out), the key plate with the lines where the luma dips under its mean.
 
@@ -8,9 +8,11 @@ use serde::Deserialize;
 
 use super::Ctx;
 use super::figure::{self, plane_bytes};
+use super::plan::{Plan, values};
+use super::recipe::Step;
 
 const SRC: &str = include_str!("../shaders/fx_silk.wgsl");
-/// mkmmd.framefx.SILK_KEY, SILK_DEPTH.
+/// framefx.SILK_KEY, SILK_DEPTH.
 const SILK_KEY: f64 = 0.2;
 const SILK_DEPTH: f32 = 0.06;
 /// silk_levels takes its quantiles of at most about this many of the figure's pixels (every k-th).
@@ -24,6 +26,54 @@ pub struct Bands {
     pub soft: f64,
     pub line: f64,
     pub offset: [f64; 2],
+}
+
+/// A print whole: how it is cut in bands, and its inks, the darkest band's first.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Silk {
+    pub bands: Bands,
+    pub inks: Vec<[f32; 3]>,
+}
+
+impl Silk {
+    fn inks(&self, p: &mut Plan) {
+        let mut data: Vec<[f32; 4]> = self.inks.iter().map(|c| [c[0], c[1], c[2], 1.0]).collect();
+        data.resize(4, *data.last().unwrap_or(&[0.0; 4]));
+        p.steps.push(Step::Put { to: "inks".into(), size: [4, 1], data });
+    }
+
+    /// The print over the plane `to`, where its figure ("cover") lies in the first of its colours.
+    pub fn over(&self, p: &mut Plan, to: &'static str) {
+        self.inks(p);
+        let [dx, dy] = self.bands.offset;
+        p.formula(to, None, &["plates", "cover", "inks"], values([("dx", dx), ("dy", dy), ("steps", self.inks.len() as f64 - 2.0)]),
+                  "let s = plates(p);
+                   let i1 = inks(vec2<i32>(1, 0)).rgb;
+                   let i2 = inks(vec2<i32>(2, 0)).rgb;
+                   var c = vec3<f32>(0.0);
+                   if (steps > 0.5) { c += (i2 - i1) * s.y; }
+                   if (steps > 1.5) { c += (inks(vec2<i32>(3, 0)).rgb - i2) * s.z; }
+                   let k = plates_in(vec2<f32>(p) - vec2<f32>(dx, dy)).x;
+                   return vec4<f32>(mix(old.rgb + c * cover(p).x, inks(vec2<i32>(0, 0)).rgb, k), old.w);");
+    }
+
+    /// The print of plates "plates" (.x the key's, .y and .z the steps', laid where the figure is) over nothing into the
+    /// plane `to`: its colours times its coverage, and that coverage. "cover" is the figure's; `way`: -1, its key misses the
+    /// other way across (a reflection's).
+    pub fn put(&self, p: &mut Plan, to: &'static str, way: f64) {
+        self.inks(p);
+        let [dx, dy] = self.bands.offset;
+        p.formula(to, None, &["plates", "cover", "inks"], values([("dx", dx * way), ("dy", dy), ("steps", self.inks.len() as f64 - 2.0)]),
+                  "let s = plates(p);
+                   let i1 = inks(vec2<i32>(1, 0)).rgb;
+                   let i2 = inks(vec2<i32>(2, 0)).rgb;
+                   var c = i1;
+                   if (steps > 0.5) { c += (i2 - i1) * s.y; }
+                   if (steps > 1.5) { c += (inks(vec2<i32>(3, 0)).rgb - i2) * s.z; }
+                   let m = cover(p).x;
+                   let k = plates_in(vec2<f32>(p) - vec2<f32>(dx, dy)).x;
+                   return vec4<f32>(c * m * (1.0 - k) + inks(vec2<i32>(0, 0)).rgb * k, m + k - m * k);");
+    }
 }
 
 #[repr(C)]
@@ -52,7 +102,7 @@ fn run(cx: &mut Ctx, entry: &'static str, p: Params, bind: &[(u32, &wgpu::Buffer
     cx.pass(&k, &all, tiles);
 }
 
-/// mkmmd.framefx.silk_levels: the n - 1 thresholds of luma `vals` (the figure's pixels covered over half, in order),
+/// framefx.silk_levels: the n - 1 thresholds of luma `vals` (the figure's pixels covered over half, in order),
 /// np.quantile (linear) of every k-th of them at the key's share and the others' equal shares, half a code value up,
 /// as float32; None for no pixel.
 pub fn levels(vals: &[f32], n: u32) -> Option<Vec<f32>> {
@@ -77,7 +127,7 @@ pub fn levels(vals: &[f32], n: u32) -> Option<Vec<f32>> {
     }).collect())
 }
 
-/// mkmmd.framefx.silk_bands of the figure (its picture `pic`, coverage `cov` .x; w x h planes) printed as `b` says,
+/// framefx.silk_bands of the figure (its picture `pic`, coverage `cov` .x; w x h planes) printed as `b` says,
 /// into plane `out`: .x the key plate times the coverage, .y and .z the colour steps (their ink over the one before).
 /// Waits for the GPU (the quantiles are worked out from what it gives back).
 pub fn bands(cx: &mut Ctx, pic: &wgpu::Buffer, cov: &wgpu::Buffer, out: &wgpu::Buffer, b: &Bands) -> Result<()> {

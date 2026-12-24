@@ -1,4 +1,4 @@
-// A sticker sheet's live figure sticker (fx/sheet.rs; mkmmd.sheet.SheetFx._sheet, live_rim, ZapFx._lay_live): the
+// A sticker sheet's live figure sticker (fx/sheet.rs; sheet.SheetFx._sheet, live_rim, ZapFx._lay_live): the
 // figure's picture times its coverage before it is carried (pic * m[..., None]), the coverage clipped, the figure
 // opened by a disc before its rim is grown (live_rim's `thin`) and the sticker laid, each the numpy expression it
 // stands for in float32. Planes are single floats over a box of the frame as fx_plane.wgsl's: P.w x P.h the box,
@@ -37,7 +37,7 @@ fn here(id: vec3<u32>) -> i32 {
 }
 
 // ---------------------------------------------------------------- the cut
-// premul_plate: the plate's picture (its packed bytes widened by `lut`, as mkmmd.post.read reads it) times the
+// premul_plate: the plate's picture (its packed bytes widened by `lut`, as post.read reads it) times the
 // figure's coverage `fa`, over the frame: pic * m[..., None] (rgb; 0 in .w).
 @compute @workgroup_size(16, 16)
 fn premul_plate(@builtin(global_invocation_id) id: vec3<u32>) {

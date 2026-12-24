@@ -1,9 +1,9 @@
-//! cutout and clip: a video sticker laid on the frame (mkmmd.videosticker: StickerFx._cutout, _clip and `lay`;
-//! mkmmd.gpufx.videosticker works out where it stands, the part of its clip it shows and at what size, its maps into
+//! cutout and clip: a video sticker laid on the frame (videosticker: StickerFx._cutout, _clip and `lay`;
+//! videosticker works out where it stands, the part of its clip it shows and at what size, its maps into
 //! the frame and the box it works over with the CPU path's own code). The clip's frame (and a cutout's matte) is
 //! decoded by fx/clip.rs through the matrix OpenCV's decode takes (fx/sky.rs `decode`), the part shown resized as
 //! cv2.resize fits it (by area, or bicubic), rounded to 8 bits, mirrored, a matte's noise under its floor cut and a
-//! cutout's grade laid on (mkmmd.videosticker.grade); then carried into the frame (shrunk by area first where it is laid
+//! cutout's grade laid on (videosticker.grade); then carried into the frame (shrunk by area first where it is laid
 //! much smaller) and cut out by the matte carried with it, or by the sticker's outline filled antialiased, under its
 //! die-cut rim and drop shadow (fx/plane.rs, as a collage's figure wears them), laid over, screened or added and mixed
 //! in by the strength (shaders/fx_vsticker.wgsl).
@@ -18,6 +18,7 @@ use bytemuck::{Pod, Zeroable};
 use serde::Deserialize;
 
 use super::clip::Source;
+use super::plan::{Plan, values};
 use super::figure::{self, BORDER_CONSTANT, BORDER_REPLICATE, Edge, Shadow, plane_bytes};
 use super::plane::{self, Area};
 use super::{Ctx, Decoded, Drawn, Effect, Input, sky, warp};
@@ -38,6 +39,45 @@ pub struct Part {
     pub mirror: bool,
 }
 
+impl Part {
+    pub fn input(&self) -> Input {
+        Input::Clip { source: self.source.clone(), index: self.index }
+    }
+}
+
+/// A clip's frame as a picture of `size`: its `part` whole at `at` (px), `back` round it where it is letterboxed.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Video {
+    pub part: Part,
+    pub size: [u32; 2],
+    #[serde(default)]
+    pub at: [u32; 2],
+    #[serde(default)]
+    pub back: [f32; 3],
+}
+
+impl Video {
+    pub(super) fn draw(&self, cx: &mut Ctx, decoded: &Arc<Decoded>) -> Result<wgpu::Buffer> {
+        let pic = shown(cx, &self.part, decoded)?;
+        let [w, h] = self.size;
+        if self.part.size == self.size {
+            return Ok(pic);
+        }
+        let out = cx.scratch("video.boxed", plane_bytes(w, h));
+        let mut p = Plan::default();
+        p.give("pic", pic, self.part.size);
+        p.give("boxed", out.clone(), self.size);
+        let b = self.back.map(f64::from);
+        let v = values([("x", self.at[0] as f64), ("y", self.at[1] as f64), ("r", b[0]), ("g", b[1]), ("b", b[2])]);
+        p.formula("boxed", None, &["pic"], v,
+                  "let q = p - vec2<i32>(i32(x), i32(y));
+                   if (any(q < vec2<i32>(0)) || any(q >= pic_size())) { return vec4<f32>(r, g, b, 1.0); }
+                   return pic(q);");
+        p.run_aside(cx, &[], &[])?;
+        Ok(out)
+    }
+}
+
 /// A cutout's matte: frame `index` of its own clip, shown as the clip's part is.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Matte {
@@ -45,7 +85,7 @@ pub struct Matte {
     pub index: u32,
 }
 
-/// A cutout's grade (mkmmd.videosticker.grade) in float32 as numpy works it: the gain, saturation, warm gains, the
+/// A cutout's grade (videosticker.grade) in float32 as numpy works it: the gain, saturation, warm gains, the
 /// colour lifted toward and by how much, and the near-white paper left as shot (luma from, chroma under).
 #[derive(Debug, Clone, Deserialize)]
 pub struct Grade {
@@ -78,6 +118,11 @@ pub struct Vsticker {
     pub polygon: Option<Vec<[f32; 2]>>,
     #[serde(default)]
     pub grade: Option<Grade>,
+    /// The matte runs on past the clip's own edges (a cutout's `extend`): where it is cut off by one it goes on as it
+    /// is there, `extend` px in from the edge (the video's softness there left out: videosticker.heal), as far as
+    /// the frame. `area` is then where it can reach.
+    #[serde(default)]
+    pub extend: Option<u32>,
     /// The least 8-bit matte code over the matte's floor.
     #[serde(default)]
     pub kmin: u32,
@@ -126,9 +171,9 @@ fn run(cx: &mut Ctx, entry: &'static str, p: Params, bind: &[(u32, &wgpu::Buffer
     cx.pass(&k, &all, crate::gpu::tiles(p.w, p.h));
 }
 
-/// The part `part` of `source`'s frame (its planes `decoded`) decoded and resized as mkmmd.footage.fitted resizes it,
+/// The part `part` of `source`'s frame (its planes `decoded`) decoded and resized as footage.fitted resizes it,
 /// a vec4 plane of the part's size, through the scratch planes `labels`.
-fn fitted(cx: &mut Ctx, source: &Source, index: u32, decoded: &Arc<Decoded>, part: &Part,
+pub(super) fn fitted(cx: &mut Ctx, source: &Source, index: u32, decoded: &Arc<Decoded>, part: &Part,
           labels: [&'static str; 2]) -> Result<wgpu::Buffer> {
     let input = Input::Clip { source: source.clone(), index };
     let crop = sky::decode(cx, source, &input, decoded, part.crop, labels[0])?;
@@ -147,6 +192,22 @@ fn fitted(cx: &mut Ctx, source: &Source, index: u32, decoded: &Arc<Decoded>, par
         figure::resize_area(cx, &crop, (cw, ch), &out, (tw, th));
     }
     Ok(out)
+}
+
+/// The clip's part as the CPU path has it: fitted, 8-bit, mirrored (a plane of the part's size).
+pub(super) fn shown(cx: &mut Ctx, part: &Part, decoded: &Arc<Decoded>) -> Result<wgpu::Buffer> {
+    let fit = fitted(cx, &part.source, part.index, decoded, part, ["vsticker.crop", "vsticker.fit"])?;
+    let [tw, th] = part.size;
+    let tile = cx.scratch("vsticker.tile", plane_bytes(tw, th));
+    let flags = if part.mirror { MIRROR } else { 0 };
+    run(cx, "tile", Params { w: tw, h: th, flags, ..Default::default() }, &[(1, &fit), (2, &tile)]);
+    Ok(tile)
+}
+
+/// The outline `points` (on the finer grid) filled over `at` into the single-float plane `cov`.
+pub(super) fn filled(cx: &mut Ctx, points: &[[f32; 2]], at: &Area, cov: &wgpu::Buffer) {
+    let t = cx.table("polygon", points);
+    run(cx, "polygon", Params { w: at.w, h: at.h, x0: at.x0, y0: at.y0, n: points.len() as u32, ..Default::default() }, &[(4, &t), (3, cov)]);
 }
 
 impl Effect for Vsticker {
@@ -181,6 +242,33 @@ impl Effect for Vsticker {
             p.toward = [g.toward[0], g.toward[1], g.toward[2], 0.0];
         }
         run(cx, "tile", p, &[(1, &fit), (2, &tile)]);
+        let alpha = match (&self.matte, inputs.get(1)) {
+            (Some(m), Some(decoded)) => {
+                let fit = fitted(cx, &m.source, m.index, decoded, &self.clip, ["vsticker.mcrop", "vsticker.mfit"])?;
+                let alpha = cx.scratch("vsticker.alpha", tw as u64 * th as u64 * 4);
+                run(cx, "alpha", Params { w: tw, h: th, flags: mirror, kmin: self.kmin, ..Default::default() },
+                    &[(1, &fit), (3, &alpha)]);
+                Some(alpha)
+            }
+            (Some(_), None) => bail!("vsticker: the matte was not read"),
+            _ => None,
+        };
+        // a matte that runs on: which of its edges cut it off, and the tile and matte there as they are further in
+        let sides = cx.scratch("vsticker.sides", 16);
+        let (tile, alpha) = match (self.extend, alpha) {
+            (Some(b), Some(alpha)) => {
+                let k = cx.kernel("fx_vsticker", SRC, "touch");
+                let p = Params { w: tw, h: th, n: b, ..Default::default() };
+                let u = cx.uniform(&p);
+                cx.enc.clear_buffer(&sides, 0, None);
+                cx.pass(&k, &[(0, &u), (5, &alpha), (7, &sides)], (tw.max(th).div_ceil(64), 1));
+                let (whole, healed) = (cx.scratch("vsticker.whole", plane_bytes(tw, th)),
+                                       cx.scratch("vsticker.healed", tw as u64 * th as u64 * 4));
+                run(cx, "heal", p, &[(1, &tile), (2, &whole), (5, &alpha), (3, &healed), (7, &sides)]);
+                (whole, Some(healed))
+            }
+            (_, alpha) => (tile, alpha),
+        };
         let (pic, size) = match self.rgb.shrink {
             Some([sw, sh]) => {
                 let small = cx.scratch("vsticker.small", plane_bytes(sw, sh));
@@ -195,13 +283,8 @@ impl Effect for Vsticker {
 
         // its coverage: the matte carried with it, or the outline filled
         let cov = cx.scratch("vsticker.cov", at.bytes());
-        match (&self.matte, &self.mask, &self.polygon) {
-            (Some(m), Some(carry), _) => {
-                let Some(decoded) = inputs.get(1) else { bail!("vsticker: the matte was not read") };
-                let fit = fitted(cx, &m.source, m.index, decoded, &self.clip, ["vsticker.mcrop", "vsticker.mfit"])?;
-                let alpha = cx.scratch("vsticker.alpha", tw as u64 * th as u64 * 4);
-                run(cx, "alpha", Params { w: tw, h: th, flags: mirror, kmin: self.kmin, ..Default::default() },
-                    &[(1, &fit), (3, &alpha)]);
+        match (alpha, &self.mask, &self.polygon) {
+            (Some(alpha), Some(carry), _) => {
                 let (a, from) = match carry.shrink {
                     Some([sw, sh]) => {
                         let small = cx.scratch("vsticker.asmall", sw as u64 * sh as u64 * 4);
@@ -210,12 +293,17 @@ impl Effect for Vsticker {
                     }
                     None => (alpha, Area::whole(tw, th)),
                 };
-                plane::warp(cx, &a, &from, &cov, &at, &carry.m, BORDER_CONSTANT);
+                if self.extend.is_some() {
+                    let m = carry.m;
+                    let p = Params { w: at.w, h: at.h, x0, y0, fw: from.w, n: from.h, gain: m[0], sat: m[1], lift: m[2],
+                                     p0: m[3], p1: m[4], pad0: m[5], ..Default::default() };
+                    run(cx, "carry_on", p, &[(5, &a), (3, &cov), (7, &sides)]);
+                } else {
+                    plane::warp(cx, &a, &from, &cov, &at, &carry.m, BORDER_CONSTANT);
+                }
             }
             (None, None, Some(points)) if points.len() >= 3 => {
-                let t = cx.table("polygon", points);
-                run(cx, "polygon", Params { w: at.w, h: at.h, x0, y0, n: points.len() as u32, ..Default::default() },
-                    &[(4, &t), (3, &cov)]);
+                filled(cx, points, &at, &cov);
             }
             _ => bail!("vsticker: neither a matte with its map nor an outline"),
         }

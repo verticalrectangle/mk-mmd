@@ -1,6 +1,6 @@
-//! grid: the frame shrunk into boxes (mkmmd.framefx.cells; FrameFx._grid), each showing the whole frame contain-fitted
-//! and centred in it, the figure on the box's back (shaders/fx_grid.wgsl). Python (mkmmd.gpufx.grid) works out the
-//! boxes (mkmmd.core.framefx.grid_cells), their backs and fills, the shrunk size and the tile's padding; the tile (the
+//! grid: the frame shrunk into boxes (framefx.cells; FrameFx._grid), each showing the whole frame contain-fitted
+//! and centred in it, the figure on the box's back (shaders/fx_grid.wgsl). Python (grid) works out the
+//! boxes (framefx.grid_cells), their backs and fills, the shrunk size and the tile's padding; the tile (the
 //! figure's coverage and picture shrunk by area, its ring, its shadow, the plates of its silkscreen prints: fx/silk.rs)
 //! is made once here and laid into every box.
 
@@ -11,7 +11,9 @@ use bytemuck::{Pod, Zeroable};
 use serde::Deserialize;
 
 use super::figure::{self, Cutout, Edge, Shadow, plane_bytes};
+use super::fields::PatternSpec;
 use super::silk::{self, Bands};
+use super::spiral;
 use super::{Ctx, Decoded, Drawn, Effect, Input};
 
 const SRC: &str = include_str!("../shaders/fx_grid.wgsl");
@@ -27,6 +29,8 @@ const SILK_KEYS: [&str; 3] = ["grid.silkkey2", "grid.silkkey3", "grid.silkkey4"]
 pub enum CellBack {
     Color([f32; 3]),
     Picture { part: [u32; 4], at: [i32; 2] },
+    /// A pattern about its place in the cell.
+    Pattern(PatternSpec),
 }
 
 /// A box's figure printed in silkscreen: the print (one of the grid's `silks`) and its inks (the key's first).
@@ -195,6 +199,13 @@ impl Effect for Grid {
                 CellBack::Color(col) => {
                     run(cx, "cell_fill", Params { colour: [col[0], col[1], col[2], 0.0], ..base }, &[(2, &dst)],
                         (x1 - x0, y1 - y0));
+                }
+                CellBack::Pattern(p) => {
+                    let (bw, bh) = (x1 - x0, y1 - y0);
+                    let s = cx.scratch("grid.pattern", plane_bytes(bw, bh));
+                    spiral::paint(cx, p, &s, bw, bh);
+                    let p = Params { tw: bw, th: bh, sw: bw, tx: x0 as i32, ty: y0 as i32, ..base };
+                    run(cx, "cell_back", p, &[(1, &s), (2, &dst)], (bw, bh));
                 }
                 CellBack::Picture { part, at } => {
                     let s = match &small {

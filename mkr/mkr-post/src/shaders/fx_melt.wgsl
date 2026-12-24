@@ -1,5 +1,5 @@
 // needs sample.wgsl
-// mkmmd.core.remap.melt_field and RemapFx._melt: the picture displaced by a melt's field, the pixel at p showing the
+// remap.melt_field and RemapFx._melt: the picture displaced by a melt's field, the pixel at p showing the
 // picture at p + (fx, fy) (cv2.remap, INTER_LINEAR, BORDER_REFLECT), or left as it is when the field moves nothing by
 // 0.01 px or more (`melt_reach` first: the largest |fx|, |fy| into `reach`). With d the offset from the centre, r = |d|:
 //   0 breathe  k = k0 * exp(-(r / su)^2); (fx, fy) = -k * d

@@ -1,0 +1,40 @@
+"""Studio sets: `sweep`, a photo studio's seamless paper sweep."""
+import math
+
+import numpy as np
+
+
+def profile(depth, height, radius, segments):
+    """(n, 2) points (y, z) of the sweep's cross-section, front to top: the floor from y = -depth to 0, a quarter circle
+    of `radius` up to (radius, radius), then the wall straight up to `height`."""
+    a = np.linspace(0.0, math.pi / 2, segments + 1)
+    cove = np.stack([radius * np.sin(a), radius * (1.0 - np.cos(a))], 1)
+    return np.concatenate([[[-depth, 0.0]], cove, [[radius, height]]])
+
+
+name = kit.name
+root = kit.root
+palette = kit.colors
+spec = slots
+known = {"name", "kind", "at", "yaw", "width", "depth", "height", "radius", "color", "rough", "segments"}
+unknown = sorted(set(spec) - known)
+if unknown:
+    raise ValueError(f"sweep {name!r}: unknown keys {unknown} (known: {sorted(known - {'name', 'kind', 'at', 'yaw'})})")
+w = float(spec.get("width", 8.0))
+depth, height = float(spec.get("depth", 6.0)), float(spec.get("height", 4.0))
+r = float(spec.get("radius", 1.2))
+if min(w, depth, height, r) <= 0.0 or height <= r:
+    raise ValueError(f"set {name!r} (sweep): width, depth and radius must be positive and height above radius")
+P = profile(depth, height, r, int(spec.get("segments", 24)))
+bm = geo.Poly()
+left = [bm.vert((-w / 2, y, z)) for y, z in P]
+right = [bm.vert((w / 2, y, z)) for y, z in P]
+for i in range(len(P) - 1):                       # facing the subject: up on the floor, toward -y on the wall
+    bm.face((left[i], right[i], right[i + 1], left[i + 1]), 0, True)
+mat = kit.material(f"{name}_paper", kit.resolve(str(spec.get("color", "base")), palette), float(spec.get("rough", 0.8)))
+kit.mesh_obj(f"{name}_sweep", bm, root, mat)
+kit.card({"kind": "sweep", "paths": {},
+        "use": {"look": [{"name": "centre", "point": [0.0, 0.0, 1.0]}],
+                "surface": [{"name": "wall", "center": [0.0, r, (r + height) / 2], "normal": [0.0, -1.0, 0.0],
+                             "up": [0.0, 0.0, 1.0], "size": [w, height - r]}]},
+        "colliders": [], "lights": []})

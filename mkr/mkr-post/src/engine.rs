@@ -1,6 +1,6 @@
 //! One output's frames on the GPU: the picture (the cut's frame or a worker's), the frame effects still to draw, the
-//! screen type, the keep mask, the grade, the bytes the encoder takes and the darkest luma (mkmmd.postframes,
-//! mkmmd.post, mkmmd.core.screentype as the Python side runs them).
+//! screen type, the keep mask, the grade, the bytes the encoder takes and the darkest luma (postframes,
+//! post, screentype as the Python side runs them).
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -10,7 +10,8 @@ use anyhow::{Context, Result, bail};
 use bytemuck::{Pod, Zeroable};
 use rayon::prelude::*;
 
-use crate::fx::{self, Ctx, Decoded, Drawn, Resources, STAMPS};
+use crate::fx::page::Print;
+use crate::fx::{self, Ctx, Decoded, Drawn, Effect, Input, Resources, STAMPS};
 use crate::gpu::{Gpu, tiles};
 use crate::job::{Grade, Job, Setup};
 use crate::pngio::{self, Kind};
@@ -109,11 +110,25 @@ impl Stamps {
 
 /// Where a frame's input layers come from: the picture its ops start from, its screen layer, its negative layer and its
 /// keep mask (staged for the GPU), and what its ops read (fx::Effect::inputs: figure layers, plates, the cut's frames
-/// before, clip frames). `Files` reads the files a job names (today's mk post: PNGs); the next implementation takes
-/// what a renderer drew on the same device (Gpu::from_device), with no file between.
+/// before, clip frames). `Files` reads the files a job names (today's mk post: PNGs); mk-film's shelf hands over what
+/// the renderer drew on the same device (Gpu::from_device), with no file between.
 pub trait Layers: Send + Sync {
+    /// Wait until what `job` reads is there (asked job after job, in their order, on a thread that does nothing else:
+    /// the reading itself, shared out over a pool, must never wait for a picture still to be drawn).
+    fn wait(&self, _job: &Job) -> Result<()> {
+        Ok(())
+    }
+
     /// The inputs of `job` for a `w` x `h` output, staged on `device` (called on a reader thread, ahead of the GPU).
-    fn inputs(&self, job: &Job, w: u32, h: u32, device: &wgpu::Device) -> Result<Inputs>;
+    fn inputs(&self, job: &Job, w: u32, h: u32, device: &wgpu::Device) -> Result<Inputs> {
+        read(job, w, h, device, self)
+    }
+
+    /// The `w` x `h` picture of file `path`, read as `kind`, when it is held on the GPU rather than on disk (waited for
+    /// when it is still to be drawn): a Decoded::Held, or a Decoded::Sized for Kind::Own.
+    fn held(&self, _path: &str, _kind: Kind, _w: u32, _h: u32) -> Result<Option<Decoded>> {
+        Ok(None)
+    }
 }
 
 /// The files a job names, read on the calling thread: the frame (or the worker's picture, then removed), its screen
@@ -121,43 +136,55 @@ pub trait Layers: Send + Sync {
 /// or the bytes of a frame Python finished (then removed).
 pub struct Files;
 
-impl Layers for Files {
-    fn inputs(&self, job: &Job, w: u32, h: u32, device: &wgpu::Device) -> Result<Inputs> {
-        if let Some(f) = &job.finished {
-            let bytes = std::fs::read(&f.path).with_context(|| format!("{}: cannot read", f.path))?;
-            std::fs::remove_file(&f.path).ok();
-            if bytes.len() != (w * h * 3) as usize {
-                bail!("{}: {} bytes, not a {w}x{h} rgb24 frame", f.path, bytes.len());
-            }
-            return Ok(Inputs { picture: Picture::Finished(bytes), layer: None, negative: None, keep: None,
-                               files: Vec::new(), staged: HashMap::new() });
+impl Layers for Files {}
+
+/// The inputs of `job`: the pictures `layers` holds on the GPU, the rest from the files the job names.
+pub fn read<L: Layers + ?Sized>(job: &Job, w: u32, h: u32, device: &wgpu::Device, layers: &L) -> Result<Inputs> {
+    if let Some(f) = &job.finished {
+        let bytes = std::fs::read(&f.path).with_context(|| format!("{}: cannot read", f.path))?;
+        std::fs::remove_file(&f.path).ok();
+        if bytes.len() != (w * h * 3) as usize {
+            bail!("{}: {} bytes, not a {w}x{h} rgb24 frame", f.path, bytes.len());
         }
-        let picture = match (&job.png, &job.raw) {
-            (Some(p), None) => Picture::Packed(staged(device, &pngio::read(Path::new(p), w, h, Kind::Picture)?)?),
-            (None, Some(r)) => {
-                let bytes = std::fs::read(r).with_context(|| format!("{r}: cannot read"))?;
-                std::fs::remove_file(r).ok();
-                if bytes.len() != (w * h * 12) as usize {
-                    bail!("{r}: {} bytes, not a {w}x{h} float RGB picture", bytes.len());
-                }
-                Picture::Raw(bytes)
-            }
-            _ => bail!("frame {}: one of png and raw", job.k),
-        };
-        let layer = job.layer.as_ref()
-            .map(|p| staged(device, &pngio::read(Path::new(p), w, h, Kind::Layer)?)).transpose()?;
-        let negative = job.negative.as_ref()
-            .map(|p| staged(device, &pngio::read(Path::new(p), w, h, Kind::Layer)?)).transpose()?;
-        let keep = job.keep.as_ref()
-            .map(|p| staged(device, &pngio::read(Path::new(p), w, h, Kind::Mask)?)).transpose()?;
-        let files = job.ops.par_iter()
-            .map(|op| op.effect().inputs().par_iter().map(|i| fx::read(i, w, h)).collect::<Result<Vec<_>>>())
-            .collect::<Result<Vec<_>>>()?;
-        let staged = fx::stage(device, job.ops.iter().zip(&files)
-            .flat_map(|(op, got)| op.effect().inputs().into_iter().zip(got.iter().cloned()))
-            .collect());
-        Ok(Inputs { picture, layer, negative, keep, files, staged })
+        return Ok(Inputs { picture: Picture::Finished(bytes), layer: None, negative: None, keep: None,
+                           files: Vec::new(), staged: HashMap::new() });
     }
+    let packed = |p: &String, kind: Kind| -> Result<wgpu::Buffer> {
+        match layers.held(p, kind, w, h)? {
+            Some(Decoded::Held(words, _)) => Ok(words),
+            Some(_) => bail!("{p}: held otherwise than as a picture"),
+            None => staged(device, &pngio::read(Path::new(p), w, h, kind)?),
+        }
+    };
+    let picture = match (&job.png, &job.raw) {
+        (Some(p), None) => Picture::Packed(packed(p, Kind::Picture)?),
+        (None, Some(r)) => {
+            let bytes = std::fs::read(r).with_context(|| format!("{r}: cannot read"))?;
+            std::fs::remove_file(r).ok();
+            if bytes.len() != (w * h * 12) as usize {
+                bail!("{r}: {} bytes, not a {w}x{h} float RGB picture", bytes.len());
+            }
+            Picture::Raw(bytes)
+        }
+        _ => bail!("frame {}: one of png and raw", job.k),
+    };
+    let layer = job.layer.as_ref().map(|p| packed(p, Kind::Layer)).transpose()?;
+    let negative = job.negative.as_ref().map(|p| packed(p, Kind::Layer)).transpose()?;
+    let keep = job.keep.as_ref().map(|p| packed(p, Kind::Mask)).transpose()?;
+    let one = |i: &fx::Input| -> Result<Arc<Decoded>> {
+        if let fx::Input::Png(p, kind) = i
+            && let Some(got) = layers.held(p, *kind, w, h)? {
+                return Ok(Arc::new(got));
+            }
+        fx::read(i, w, h)
+    };
+    let files = job.ops.par_iter()
+        .map(|op| op.effect().inputs().par_iter().map(one).collect::<Result<Vec<_>>>())
+        .collect::<Result<Vec<_>>>()?;
+    let staged = fx::stage(device, job.ops.iter().zip(&files)
+        .flat_map(|(op, got)| op.effect().inputs().into_iter().zip(got.iter().cloned()))
+        .collect());
+    Ok(Inputs { picture, layer, negative, keep, files, staged })
 }
 
 #[repr(C)]
@@ -216,8 +243,8 @@ pub struct Engine {
     h: u32,
     k: Kernels,
     lut: wgpu::Buffer,
-    vig: wgpu::Buffer,
-    grain: wgpu::Buffer,
+    /// The grade's vignette and grain, then each span's.
+    looks: Vec<[wgpu::Buffer; 2]>,
     packed: [wgpu::Buffer; 4],
     raw: wgpu::Buffer,
     img: [wgpu::Buffer; 2],
@@ -276,8 +303,9 @@ impl Engine {
             nv12: gpu.kernel("nv12", NV12, "nv12"),
         };
         let lut = gpu.storage_init("lut", bytemuck::cast_slice(&setup.lut));
-        let vig = gpu.storage_init("vignette", &floats(&setup.vignette, n as usize)?);
-        let grain = gpu.storage_init("grain", &floats(&setup.grain.file, n as usize * setup.grain.count as usize)?);
+        let looks = std::iter::once((&setup.vignette, &setup.grain)).chain(setup.spans.iter().map(|l| (&l.vignette, &l.grain))).map(|(v, g)| {
+            Ok([gpu.storage_init("vignette", &floats(v, n as usize)?), gpu.storage_init("grain", &floats(&g.file, n as usize * g.count as usize)?)])
+        }).collect::<Result<_>>()?;
         let packed = [gpu.storage("frame", n * 4), gpu.storage("layer8", n * 4), gpu.storage("mask8", n * 4),
                       gpu.storage("negative8", n * 4)];
         let raw = gpu.storage("raw", n * 12);
@@ -297,7 +325,7 @@ impl Engine {
         }));
         let stamps = Stamps::new(&gpu);
         Ok(Engine {
-            gpu, setup, w, h, k, lut, vig, grain, packed, raw, img, layer, mask, neg, rgb, yuv, darkest, readback,
+            gpu, setup, w, h, k, lut, looks, packed, raw, img, layer, mask, neg, rgb, yuv, darkest, readback,
             slot: std::sync::atomic::AtomicUsize::new(0), res: Resources::default(), stamps,
         })
     }
@@ -371,12 +399,11 @@ impl Engine {
         // MKR_POST_PROFILE: a GPU timestamp after each step, named by what it closes
         let mut marks: Vec<String> = Vec::new();
         let stamp = |enc: &mut wgpu::CommandEncoder, marks: &mut Vec<String>, what: &str| {
-            if let Some(s) = &self.stamps {
-                if (marks.len() as u32) < STAMPS {
+            if let Some(s) = &self.stamps
+                && (marks.len() as u32) < STAMPS {
                     enc.write_timestamp(&s.sets[slot], marks.len() as u32);
                     marks.push(what.to_string());
                 }
-            }
         };
         let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
         stamp(&mut enc, &mut marks, "start");
@@ -414,7 +441,7 @@ impl Engine {
         }
         let plain = self.setup.plain;
         let graded = self.setup.screen == "graded" && !plain;
-        let keep = inputs.keep.is_some() && !plain;
+        let mut keep = inputs.keep.is_some() && !plain;
         if let Some(m) = &inputs.keep {
             enc.copy_buffer_to_buffer(m, 0, &self.packed[2], 0, m.size());
             gpu.pass(&mut enc, &self.k.unpack_mask, &[(0, &dims), (1, &self.packed[2]), (2, &self.lut), (4, &self.mask)],
@@ -425,20 +452,65 @@ impl Engine {
             gpu.pass(&mut enc, &self.k.unpack_picture,
                      &[(0, &dims), (1, &self.packed[1]), (2, &self.lut), (3, &self.layer)], groups);
         }
-        let negative = inputs.negative.is_some() && !plain;
+        let mut negative = inputs.negative.is_some() && !plain;
+        let mut layer = inputs.layer.is_some();
+        if !job.craft.is_empty() && !plain {
+            if !layer {
+                enc.clear_buffer(&self.layer, 0, None);
+            }
+            let mut cx = Ctx { dst: &self.layer, staged: &inputs.staged, ..self.ctx(&mut enc, cur) };
+            fx::craft::on_layer(&mut cx, &job.craft).with_context(|| format!("frame {}: craft type", job.k))?;
+            stamp(&mut enc, &mut marks, "craft");
+            layer = true;
+        }
         if let (Some(n), false) = (&inputs.negative, plain) {
             enc.copy_buffer_to_buffer(n, 0, &self.packed[3], 0, n.size());
             gpu.pass(&mut enc, &self.k.unpack_alpha,
                      &[(0, &dims), (1, &self.packed[3]), (2, &self.lut), (4, &self.neg)], groups);
         }
         if graded {
-            self.composite(&mut enc, cur, keep, inputs.layer.is_some(), negative);
+            self.composite(&mut enc, cur, keep, layer, negative);
+        }
+        if job.kept.is_some() || job.turn.is_some() {
+            let [src, dst] = [&self.img[cur], &self.img[1 - cur]];
+            let mut cx = Ctx { gpu, enc: &mut enc, w, h, src, dst, lut: &self.lut, levels: &self.setup.lut, res: &self.res, stamps: None,
+                               staged: &inputs.staged };
+            // the type laid before the grade is on the picture; only what is still to come is turned beside it
+            let mut beside = [layer && !graded && !plain, keep, negative && !graded];
+            let turned = self.leaf(&mut cx, job, &mut beside).with_context(|| format!("frame {}: the page's turn", job.k))?;
+            if turned {
+                cur = 1 - cur;
+            }
+            keep = beside[1];
+            if !graded {
+                (layer, negative) = (beside[0], beside[2]);
+            }
         }
         if !plain {
-            self.grade(&mut enc, job.k, job.grade.as_ref().unwrap_or(&self.setup.grade), keep, cur);
-            cur = 1 - cur;
+            let base = job.grade.as_ref().unwrap_or(&self.setup.grade);
+            cur = match &job.span {
+                None => self.looked(&mut enc, job.k, base, 0, keep, cur)?,
+                Some(s) => {
+                    let Some(l) = self.setup.spans.get(s.look) else { bail!("frame {}: span {} of {}", job.k, s.look, self.setup.spans.len()) };
+                    let own = s.grade.as_ref().unwrap_or(&l.grade);
+                    if s.weight >= 1.0 {
+                        self.looked(&mut enc, job.k, own, s.look + 1, keep, cur)?
+                    } else {
+                        // the picture graded both ways, one over the other
+                        let bytes = self.img[cur].size();
+                        let [raw, one] = ["span.raw", "span.one"].map(|n| self.ctx(&mut enc, cur).scratch(n, bytes));
+                        enc.copy_buffer_to_buffer(&self.img[cur], 0, &raw, 0, bytes);
+                        let a = self.looked(&mut enc, job.k, base, 0, keep, cur)?;
+                        enc.copy_buffer_to_buffer(&self.img[a], 0, &one, 0, bytes);
+                        enc.copy_buffer_to_buffer(&raw, 0, &self.img[cur], 0, bytes);
+                        let b = self.looked(&mut enc, job.k, own, s.look + 1, keep, cur)?;
+                        fx::figure::mix(&mut self.ctx(&mut enc, b), &one, &self.img[b], w, self.h, s.weight as f64);
+                        b
+                    }
+                }
+            };
             if !graded {
-                self.composite(&mut enc, cur, false, inputs.layer.is_some(), negative);
+                self.composite(&mut enc, cur, false, layer, negative);
             }
         }
         stamp(&mut enc, &mut marks, "grade");
@@ -519,7 +591,59 @@ impl Engine {
         Ok(())
     }
 
-    /// The screen type over the picture `img[cur]` (mkmmd.core.screentype.composite): the screen layer laid over it
+    /// The picture `cx.src`, and what goes with it after the grade (`beside`: a layer, the keep mask, a negative), kept under
+    /// `job.kept` or turned as `job.turn` says, into `cx.dst`: whether it was. A turn brings what the page under it has.
+    fn leaf(&self, cx: &mut Ctx, job: &Job, beside: &mut [bool; 3]) -> Result<bool> {
+        let (w, h) = (self.w, self.h);
+        let (n, whole) = (fx::figure::plane_bytes(w, h), fx::plane::Area::whole(w, h));
+        let own = [&self.layer, &self.mask, &self.neg];
+        let name = |key: &str, i: usize| format!("{key}.{}", ["layer", "mask", "negative"][i]);
+        if let Some(key) = &job.kept {
+            let at = job.k as i64;
+            let (pic, _) = cx.held(key, n);
+            fx::figure::copy(cx, &cx.src.clone(), &pic, w, h);
+            cx.hold(key, at);
+            for i in (0..3).filter(|i| beside[*i]) {
+                let (b, _) = cx.held(&name(key, i), n);
+                if i == 0 { fx::figure::copy(cx, own[i], &b, w, h) } else { fx::plane::spread(cx, own[i], &b, &whole) }
+                cx.hold(&name(key, i), at);
+            }
+        }
+        let Some(page) = &job.turn else { return Ok(false) };
+        let Some(key) = &page.plate.held else { bail!("a page turned over no kept frame") };
+        if !page.lifted() {
+            return Ok(false);
+        }
+        let (under, at) = cx.held(key, n);
+        if at != Some(page.plate.held_frame) {
+            bail!("frame {} is not kept under {key} (it holds {at:?}): the pass did not draw it first", page.plate.held_frame);
+        }
+        page.turn(cx, &under, Print::Picture)?;
+        for i in 0..3 {
+            let (below, there) = cx.held(&name(key, i), n);
+            if there.is_none() && !beside[i] {
+                continue;
+            }
+            let [from, to] = [0, 1].map(|k| cx.scratch_at("engine.leaf", k, n));
+            let clear = |cx: &mut Ctx, b: &wgpu::Buffer| cx.enc.clear_buffer(b, 0, None);
+            if there.is_none() {
+                clear(cx, &below);
+            }
+            match (beside[i], i) {
+                (false, _) => clear(cx, &from),
+                (true, 0) => fx::figure::copy(cx, own[0], &from, w, h),
+                (true, _) => fx::plane::spread(cx, own[i], &from, &whole),
+            }
+            let mut sub = Ctx { gpu: cx.gpu, enc: &mut *cx.enc, w, h, src: &from, dst: &to, lut: cx.lut, levels: cx.levels, res: cx.res,
+                                stamps: None, staged: cx.staged };
+            page.turn(&mut sub, &below, if i == 0 { Print::Layer } else { Print::Cover })?;
+            if i == 0 { fx::figure::copy(cx, &to, own[0], w, h) } else { fx::plane::crop(cx, &to, own[i], &whole) }
+            beside[i] = true;
+        }
+        Ok(true)
+    }
+
+    /// The screen type over the picture `img[cur]` (screentype.composite): the screen layer laid over it
     /// (`layer`), then the negative type inverting what is under it (`negative`: it goes last, as on the CPU).
     fn composite(&self, enc: &mut wgpu::CommandEncoder, cur: usize, keep: bool, layer: bool, negative: bool) {
         if !layer && !negative {
@@ -536,7 +660,26 @@ impl Engine {
         }
     }
 
-    fn grade(&self, enc: &mut wgpu::CommandEncoder, k: u32, g: &Grade, keep: bool, cur: usize) {
+    /// What an effect draws with, from the picture `cur` into the other.
+    fn ctx<'a>(&'a self, enc: &'a mut wgpu::CommandEncoder, cur: usize) -> Ctx<'a> {
+        static NONE: std::sync::LazyLock<HashMap<Input, wgpu::Buffer>> = std::sync::LazyLock::new(HashMap::new);
+        Ctx { gpu: &self.gpu, enc, w: self.w, h: self.h, src: &self.img[cur], dst: &self.img[1 - cur], lut: &self.lut, levels: &self.setup.lut,
+              res: &self.res, stamps: None, staged: &NONE }
+    }
+
+    /// The picture `cur` through the grade `g` with a look's vignette and grain; which picture holds it.
+    fn looked(&self, enc: &mut wgpu::CommandEncoder, k: u32, g: &Grade, look: usize, keep: bool, mut cur: usize) -> Result<usize> {
+        if let Some(h) = &g.halation {
+            h.draw(&mut self.ctx(enc, cur), &[])?;
+            cur = 1 - cur;
+        }
+        self.grade(enc, k, g, look, keep, cur);
+        Ok(1 - cur)
+    }
+
+    fn grade(&self, enc: &mut wgpu::CommandEncoder, k: u32, g: &Grade, look: usize, keep: bool, cur: usize) {
+        let grain = if look == 0 { &self.setup.grain } else { &self.setup.spans[look - 1].grain };
+        let [vignette, grains] = &self.looks[look];
         let n = self.w * self.h;
         let mut p = GradeParams {
             w: self.w,
@@ -544,12 +687,12 @@ impl Engine {
             keep: keep as u32,
             split: g.split.is_some() as u32,
             floor: g.floor.is_some() as u32,
-            grain_offset: (k % self.setup.grain.count) * n,
+            grain_offset: (k % grain.count) * n,
             sat: g.saturation,
             keep_delta: g.keep_delta,
             pivot: g.pivot,
             contrast: g.contrast,
-            grain_amount: self.setup.grain.amount,
+            grain_amount: grain.amount,
             ..Zeroable::zeroed()
         };
         if let Some(s) = &g.split {
@@ -566,7 +709,7 @@ impl Engine {
         }
         let u = self.gpu.uniform(bytemuck::bytes_of(&p));
         self.gpu.pass(enc, &self.k.grade,
-                      &[(0, &u), (1, &self.img[cur]), (2, &self.img[1 - cur]), (3, &self.vig), (4, &self.grain),
+                      &[(0, &u), (1, &self.img[cur]), (2, &self.img[1 - cur]), (3, vignette), (4, grains),
                         (5, &self.mask)],
                       tiles(self.w, self.h));
     }

@@ -1,0 +1,286 @@
+"""Wall decor of the cafe: `cafe_fairy_lights` (two runs of string lights) and `cafe_poster` (a paper print taped to the
+back wall). Both are built to the set's reference layout: the wall planes and the anchors below are in the
+world-aligned cafe frame, the frame the room set uses as well."""
+import math
+
+import numpy as np
+
+# ================================================================= layout
+# The string lights hang on the room's own geometry, so `cafe_fairy_lights` is built in the world-aligned cafe frame of
+# the reference layout: root at the origin with yaw 0, floor at z = 0, +Z up, the camera side of the room at -Y.
+WINDOW_X = -0.80                    # window wall plane; the room is at x > WINDOW_X
+BACK_WALL_Y = 1.05                  # back wall plane; the room is at y < BACK_WALL_Y
+WIN_RUN_X = WINDOW_X + 0.06         # window run: the wire hangs 6 cm into the room from the window plane
+WIN_RUN_Z = 2.90                    # height of its brass hooks: on the top casing of the window opening (z 2.85-2.925)
+WIN_RUN_Y0 = -1.75                  # y of its first (front) hook
+WIN_RUN_SPANS = (0.50, 0.46, 0.49, 0.45, 0.50)      # hook spacings along +Y (m): five swags, the last hook at y = +0.65
+BACK_PINS_X = (-0.74, 0.14, 1.00)   # back swag: the three pins of its double scallop
+BACK_PINS_Z = (2.900, 2.866, 2.890)
+BACK_BULB_Y = BACK_WALL_Y - 0.010   # its bulbs hang 1 to 1.6 cm off the wall
+WIRE_R = 0.00075                    # wire radius (m)
+PIGTAIL_R = 0.0005                  # radius of the little cable a bulb hangs from
+WIRE_STEP = 0.008                   # distance between the wire's rings (m)
+# ================================================================= colours
+# Recipes (kwargs of Kit.blend) fitted on Rose Pine Dawn to the reference colours of the scene (OKLab error x100 in the
+# comments; below 2 is a close match).
+WIRE = dict(foam=0.5, base=0.3, gold=0.2, k=1.3)            # pale grey-green cable (1.4)
+
+
+def _pt(p):
+    """A point for the card: [x, y, z] rounded to 0.1 mm."""
+    return [round(float(v), 4) for v in p]
+
+
+def _catenary_k(ratio):
+    """Catenary shape factor k with (cosh k - 1) / (2 k) = sag / span."""
+    lo, hi = 1e-4, 14.0
+    for _ in range(70):
+        mid = 0.5 * (lo + hi)
+        if (math.cosh(mid) - 1.0) / (2.0 * mid) < ratio:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+
+def _swag(a, b, sag, off, step=WIRE_STEP):
+    """Hanging catenary from a to b (Vectors) with its lowest point `sag` below the chord; `off` (Vector) is a
+    sideways bulge applied at mid-span (zero at both clips). Returns the dense polyline incl. both ends."""
+    span = (b - a).length
+    n = max(10, int(math.ceil(span / step)))
+    k = _catenary_k(sag / span)
+    ck = math.cosh(k)
+    out = []
+    for i in range(n + 1):
+        t = i / n
+        drop = (ck - math.cosh(k * (2.0 * t - 1.0))) / (ck - 1.0)
+        out.append(a.lerp(b, t) + geo.vec((0.0, 0.0, -sag * drop)) + off * math.sin(math.pi * t))
+    return out
+
+
+def _resample(pts, step):
+    cum = [0.0]
+    for i in range(1, len(pts)):
+        cum.append(cum[-1] + (pts[i] - pts[i - 1]).length)
+    n = max(2, int(round(cum[-1] / step)))
+    out, j = [], 0
+    for k in range(n + 1):
+        s = cum[-1] * k / n
+        while j < len(pts) - 2 and cum[j + 1] < s:
+            j += 1
+        seg = cum[j + 1] - cum[j]
+        out.append(pts[j].lerp(pts[j + 1], 0.0 if seg < 1e-12 else min(1.0, (s - cum[j]) / seg)))
+    return out
+
+
+def _tail(anchor, rel, step=WIRE_STEP):
+    """Loose cable hanging from `anchor` through the relative offsets `rel` (first one (0,0,0)); smooth, even
+    spacing."""
+    return _resample(geo.catmull([geo.vec(anchor) + geo.vec(r) for r in rel], 6), step)
+
+
+def _chain(parts):
+    """Join polylines end to start. marks[0] = 0 and marks[i] = index of the last vertex of parts[i-1]."""
+    pts, marks = [], [0]
+    for p in parts:
+        if pts and (pts[-1] - p[0]).length < 1e-7:
+            p = p[1:]
+        pts.extend(p)
+        marks.append(len(pts) - 1)
+    return pts, marks
+
+
+def _cum(pts):
+    cum = [0.0]
+    for i in range(1, len(pts)):
+        cum.append(cum[-1] + (pts[i] - pts[i - 1]).length)
+    return cum
+
+
+def _point_at(pts, cum, s):
+    lo, hi = 0, len(pts) - 1
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if cum[mid] <= s:
+            lo = mid
+        else:
+            hi = mid
+    seg = cum[hi] - cum[lo]
+    t = 0.0 if seg < 1e-12 else min(1.0, max(0.0, (s - cum[lo]) / seg))
+    return pts[lo].lerp(pts[hi], t)
+
+
+# ================================================================= fairy lights: parts
+def _proto_lathe(prof_mm, segs, mat):
+    bm = geo.Poly()
+    geo.bm_lathe(bm, [(r * 1e-3, z * 1e-3) for r, z in prof_mm], segs=segs, mat=mat)
+    return bm
+
+
+def _protos():
+    """Tiny parts built once per run: brass socket cap (material 1) and teardrop bulb (material 2) hanging below the
+    origin (z = 0 is the top of the cap, the bulb tip sits at z = -20 mm), brass wall rosette and brass pin head
+    (material 1, axis +Z)."""
+    cap = _proto_lathe([(3.0, -6.5), (3.25, -6.2), (3.25, -1.5), (3.6, -1.15), (3.6, -0.35), (2.7, 0.0), (0.0, 0.0)],
+                       14, 1)
+    bulb_prof = [(0.0, 0.0), (1.5, 0.25), (3.0, 0.9), (4.5, 2.0), (5.7, 3.5), (6.4, 5.3), (6.6, 7.2), (6.2, 9.0),
+                 (5.2, 10.8), (4.0, 12.3), (3.2, 13.5), (2.9, 14.5)]
+    bulb = _proto_lathe([(r, z - 20.0) for r, z in bulb_prof], 16, 2)
+    rose = _proto_lathe([(0.0, 0.0), (6.6, 0.0), (7.0, 0.5), (6.8, 1.4), (5.5, 2.3), (3.0, 2.9), (0.0, 3.0)], 16, 1)
+    pin = _proto_lathe([(2.7, 0.0), (2.7, 0.3), (2.45, 0.9), (1.9, 1.5), (1.0, 1.85), (0.0, 2.0)], 12, 1)
+    return {"cap": cap, "bulb": bulb, "rose": rose, "pin": pin}
+
+
+def _put(bm, proto, mat4, var=None):
+    """Append a prototype and (optionally) stamp the per-bulb variation colour on its corners."""
+    if var is None:
+        return geo.bm_append(bm, proto, mat4)
+    return geo.bm_append(bm, proto, mat4, bulb_var=var)
+
+
+def _down(d):
+    """Rotation (4x4) taking the prototypes' hanging axis (-Z) onto direction d."""
+    return geo.turn_between(geo.vec((0.0, 0.0, -1.0)), d.normalized())
+
+
+def _unit(bm, pr, rng, anchor, lean, length, final=False, tangent=None):
+    """One hanging bulb: knot on the wire, pigtail down to anchor + lean + (0, 0, -length), brass cap, glass bulb.
+    final=True: the wire itself ends in the cap (no pigtail); `tangent` = the wire's direction at its end."""
+    var = (rng.random(), rng.random(), 0.0, 1.0)
+    if final:
+        p3, dr = geo.vec(anchor), tangent.normalized()
+    else:
+        a = geo.vec(anchor)
+        p1 = a + geo.vec((lean.x * 0.15, lean.y * 0.15, -0.30 * length))
+        p2 = a + geo.vec((lean.x * 0.65, lean.y * 0.65, -0.70 * length))
+        p3 = a + geo.vec((lean.x, lean.y, -length))
+        dr = (p3 - p2).normalized()
+        dr = (dr + geo.vec((rng.uniform(-0.09, 0.09), rng.uniform(-0.09, 0.09), 0.0))).normalized()
+        geo.bm_uv_sphere(bm, 0.0011, loc=a, seg=6, rings=4, mat=0)
+        geo.bm_tube(bm, geo.catmull([a, p1, p2, p3, p3 + dr * 0.0016], 4), PIGTAIL_R, sides=5, mat=0, cap=("none", "none"))
+    sc = rng.uniform(0.93, 1.07)
+    m = geo.translation(p3) @ _down(dr) @ geo.scaling(sc)
+    _put(bm, pr["cap"], m)
+    _put(bm, pr["bulb"], m, var)
+
+
+def _bulb_arcs(s0, s1, avoid, rng, gap=(0.088, 0.112), margin=0.030):
+    """Arc positions of the bulbs along the wire, one every 9-11 cm; a bulb that would land within `margin` of a clip is
+    nudged clear of it (back if that keeps >= 8 cm to its neighbour, else forward)."""
+    out, s = [], s0 + rng.uniform(0.0, 0.04)
+    while s < s1:
+        for a in avoid:
+            if abs(s - a) < margin:
+                back = a - margin
+                s = back if (not out or back - out[-1] >= 0.08) else a + margin
+        if s < s1:
+            out.append(s)
+        s += rng.uniform(*gap)
+    return out
+
+
+def _plug(bm, top, yaw):
+    """Pebble plug dangling from the cable end `top` (prongs down)."""
+    body = _proto_lathe([(0.0, -30.0), (9.0, -30.0), (10.8, -28.3), (11.8, -24.5), (12.0, -18.0), (11.9, -10.0),
+                         (11.0, -4.5), (8.5, -1.2), (5.0, 0.0), (3.0, 1.2), (2.5, 4.5), (2.4, 9.0), (0.0, 9.4)],
+                        24, 0)
+    for x in (-0.0045, 0.0045):
+        geo.bm_tube(body, [geo.vec((x, 0.0, -0.0295)), geo.vec((x, 0.0, -0.0425))], 0.0011, sides=8, mat=1, cap="flat")
+    geo.bm_append(bm, body, geo.translation(geo.vec(top) - geo.vec((0.0, 0.0, 0.0075))) @ geo.rotation(yaw, "Z"))
+
+
+# ================================================================= fairy lights: the two runs
+def _run_window(rng, pr, bm):
+    """Along the top of the window frame (room side): five catenary swags resting on ball-tipped brass peg hooks
+    (rosette on the wall plane, 6.6 cm rod), a loose tail at the front end, a cable drop to a pebble plug at the back
+    end. Returns the wire polyline and the indices of the hooks on it."""
+    ys = [WIN_RUN_Y0]
+    for d in WIN_RUN_SPANS:
+        ys.append(ys[-1] + d)
+    clips = [geo.vec((WIN_RUN_X, y, WIN_RUN_Z + rng.uniform(-0.004, 0.004))) for y in ys]
+    sags = (0.070, 0.086, 0.058, 0.082, 0.066)
+    spans = [_swag(clips[i], clips[i + 1], sags[i], geo.vec((rng.uniform(-0.004, 0.004), 0.0, 0.0)))
+             for i in range(5)]
+    front = _tail(clips[0], [(0, 0, 0), (0.001, -0.030, -0.004), (0.003, -0.055, -0.020), (0.006, -0.072, -0.052),
+                             (0.009, -0.082, -0.092), (0.011, -0.086, -0.138), (0.012, -0.088, -0.172)])[::-1]
+    drop = _tail(clips[5], [(0, 0, 0), (0.0, 0.022, -0.003), (0.002, 0.036, -0.026), (0.004, 0.040, -0.075),
+                            (0.004, 0.0405, -0.150), (0.004, 0.0405, -0.2425)])
+    pts, marks = _chain([front] + spans + [drop])
+    cum = _cum(pts)
+    clip_i = marks[1:7]
+    geo.bm_tube(bm, pts, WIRE_R, sides=6, mat=0, cap=("none", "none"))
+    tip = WIN_RUN_X + 0.0065
+    for i in clip_i:                                   # peg hook: rosette on the wall, rod under the wire, ball tip
+        p = pts[i]
+        zr = p.z - 0.00175
+        _put(bm, pr["rose"], geo.translation((WINDOW_X - 0.0002, p.y, zr)) @ geo.rotation(math.pi / 2, "Y"))
+        geo.bm_tube(bm, [geo.vec((WINDOW_X + 0.002, p.y, zr)), geo.vec((0.5 * (WINDOW_X + tip), p.y, zr)),
+                     geo.vec((tip, p.y, zr))], 0.0009, sides=6, mat=1, cap=("none", "none"))
+        geo.bm_uv_sphere(bm, 0.0017, loc=(tip, p.y, zr), seg=8, rings=5, mat=1)
+    avoid = [cum[i] for i in clip_i]
+    for s in _bulb_arcs(0.015, cum[clip_i[-1]] - 0.02, avoid, rng):
+        a = _point_at(pts, cum, s)
+        lean = geo.vec((rng.uniform(0.003, 0.009), rng.uniform(-0.004, 0.004), 0.0))
+        _unit(bm, pr, rng, a, lean, rng.uniform(0.010, 0.020))
+    _unit(bm, pr, rng, pts[0], None, 0.0, final=True, tangent=pts[0] - pts[1])
+    _plug(bm, pts[-1], math.radians(24.0))
+    return pts, clip_i
+
+
+def _run_back(rng, pr, bm):
+    """Double scallop on the back wall: brass pins, the wire ~ 1 cm off the wall at the belly, a cable drop to a plug
+    in the corner at the start, a loose tail with a last bulb at the far end. Returns the wire polyline and the
+    indices of the pins on it."""
+    wy = BACK_WALL_Y - 0.0012
+    pins = [geo.vec((x, wy, z)) for x, z in zip(BACK_PINS_X, BACK_PINS_Z)]
+    sags = (0.230, 0.190)
+    spans = [_swag(pins[i], pins[i + 1], sags[i], geo.vec((0.0, -rng.uniform(0.006, 0.009), 0.0))) for i in range(2)]
+    start = _tail(pins[0], [(0, 0, 0), (0.0, -0.0025, -0.030), (0.0015, -0.012, -0.090), (0.0030, -0.024, -0.170),
+                            (0.0030, -0.031, -0.2625)])[::-1]
+    end = _tail(pins[2], [(0, 0, 0), (0.040, -0.002, -0.006), (0.074, -0.004, -0.032), (0.094, -0.006, -0.078),
+                          (0.104, -0.007, -0.125), (0.107, -0.008, -0.160)])
+    pts, marks = _chain([start] + spans + [end])
+    cum = _cum(pts)
+    pin_i = marks[1:4]
+    geo.bm_tube(bm, pts, WIRE_R, sides=6, mat=0, cap=("none", "none"))
+    for i in pin_i:
+        p = pts[i]
+        _put(bm, pr["pin"], geo.translation((p.x, BACK_WALL_Y - 0.0003, p.z)) @ geo.rotation(math.pi / 2, "X"))
+    avoid = [cum[i] for i in pin_i]
+    for s in _bulb_arcs(cum[pin_i[0]] + 0.04, cum[-1] - 0.02, avoid, rng):
+        a = _point_at(pts, cum, s)
+        lean = geo.vec((rng.uniform(-0.004, 0.004), (BACK_BULB_Y - rng.uniform(0.0, 0.006)) - a.y, 0.0))
+        _unit(bm, pr, rng, a, lean, rng.uniform(0.010, 0.020))
+    _unit(bm, pr, rng, pts[-1], None, 0.0, final=True, tangent=pts[-1] - pts[-2])
+    _plug(bm, pts[0], math.radians(-31.0))
+    return pts, pin_i
+
+
+# ================================================================= fairy lights: materials
+def _wire_mat(K):
+    return K.simple_mat("wire", K.blend(**WIRE), rough=0.5, spec=0.5)
+
+
+def _brass_mat(K):
+    return K.simple_mat("brass", K.slot("gold"), rough=0.35, metal=0.6)
+
+
+name = kit.name
+root = kit.root
+K = kit.Kit(name, root, slots)
+K.prop("bulb_gain", 1.0, 0.0, None, "multiplier of the emission strength of every bulb")
+mats = [_wire_mat(K), _brass_mat(K), kit.materials.cafe_deco.bulb_mat(K)]
+runs = {}
+for base, fn, seed in (("StringLightsWindow", _run_window, 101), ("StringLightsBack", _run_back, 202)):
+    rng = random.Random(seed)
+    pr = _protos()
+    bm = geo.Poly()
+    runs[base] = fn(rng, pr, bm)
+    K.to_obj(base, bm, mats)
+win_pts, hooks = runs["StringLightsWindow"]
+back_pts, pins = runs["StringLightsBack"]
+scallops = back_pts[pins[0]:pins[-1] + 1]
+swag = (np.min(scallops, 0) + np.max(scallops, 0)) / 2
+look = [{"name": "window_start", "point": _pt(win_pts[hooks[0]])},
+        {"name": "window_end", "point": _pt(win_pts[hooks[-1]])}, {"name": "swag", "point": _pt(swag)}]
+kit.card(K.card(use={"look": look}, origin="cafe_frame", front="-Y"))

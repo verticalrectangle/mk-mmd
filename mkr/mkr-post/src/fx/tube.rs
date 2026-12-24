@@ -1,5 +1,5 @@
 //! tube: a picture on a screen in the scene as a picture tube at close range, and the light it throws
-//! (mkmmd.core.tube; mkmmd.gpufx.tube gives this frame's level). The screen's layer says where the glass is: its box on
+//! (tube; tube gives this frame's level). The screen's layer says where the glass is: its box on
 //! this frame sets the picture rows' pitch and the light's centre; a faint line under each row on the glass, a soft
 //! glow of its own colours round it, and with `lit` that layer's coverage lit in the light's colour, falling off from
 //! the glass's middle (shaders/fx_tube.wgsl). A frame with no glass in it is left as it is.

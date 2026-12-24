@@ -1,9 +1,9 @@
-//! The exact search (`mkmmd.core.clip`): the least depth inside a perspective view, the least distance inside a
+//! The exact search (`clip`): the least depth inside a perspective view, the least distance inside a
 //! fisheye's cone, of objects given as boxes in their own frames, their triangles read only when their boxes come
 //! nearer than what was found. Each function is the numpy one of the same name for one item, in numpy's order of
 //! arithmetic (the module's doc).
 
-use super::{BATCH, Cone, TOL, View, nmax, nmin};
+use super::{Cone, TOL, View, nmax, nmin};
 use crate::math::{DMat4, DVec3};
 use anyhow::{Result, bail};
 use std::cmp::Ordering;
@@ -77,7 +77,12 @@ impl Affine {
     #[inline(always)]
     pub(crate) fn box_corners(&self, lo: DVec3, hi: DVec3) -> [[f64; 3]; 8] {
         let (lo, d) = ([lo.x, lo.y, lo.z], [hi.x - lo.x, hi.y - lo.y, hi.z - lo.z]);
-        CORNERS.map(|f| self.corner([lo[0] + f[0] * d[0], lo[1] + f[1] * d[1], lo[2] + f[2] * d[2]]))
+        // loops, not closures, all through the search: a closure is compiled without the caller's processor features
+        let mut out = [[0.0; 3]; 8];
+        for (o, f) in out.iter_mut().zip(&CORNERS) {
+            *o = self.corner([lo[0] + f[0] * d[0], lo[1] + f[1] * d[1], lo[2] + f[2] * d[2]]);
+        }
+        out
     }
 }
 
@@ -112,10 +117,14 @@ fn sort_key(a: f64, b: f64) -> Ordering {
     }
 }
 
-/// `np.argsort(v, kind="stable")` into `out` (`pairs` a buffer): sorting (value, index) pairs gives the stable order.
-fn argsort(v: &[f64], pairs: &mut Vec<(f64, u32)>, out: &mut Vec<u32>) {
+/// The places in `v` of what is not over `best`, the least first, of two equal the first (`pairs` a buffer).
+fn nearer(v: &[f64], best: f64, pairs: &mut Vec<(f64, u32)>, out: &mut Vec<u32>) {
     pairs.clear();
-    pairs.extend(v.iter().enumerate().map(|(i, &x)| (x, i as u32)));
+    for (i, &x) in v.iter().enumerate() {
+        if x < best || x == best && best < f64::INFINITY {
+            pairs.push((x, i as u32));
+        }
+    }
     pairs.sort_unstable_by(|a, b| sort_key(a.0, b.0).then(a.1.cmp(&b.1)));
     out.clear();
     out.extend(pairs.iter().map(|p| p.1));
@@ -182,13 +191,17 @@ fn tri_depth_sided(t: &[[f64; 3]; 3], s: &[[f64; 4]; 3], view: &View) -> f64 {
     nmin(best, nmin(d, hit))
 }
 
-fn box_depth_at(lo: DVec3, hi: DVec3, a: &Affine, m: &DMat4, view: &View) -> f64 {
+#[inline(always)]
+fn box_depth_at(lo: DVec3, hi: DVec3, a: &Affine, o: DVec3, view: &View) -> f64 {
     let c = a.box_corners(lo, hi);
+    let mut s = [[0.0; 4]; 8];
+    for (s, c) in s.iter_mut().zip(&c) {
+        *s = view.sides(*c);
+    }
     let mut d = f64::INFINITY;
     for [i, j, k] in BOX_TRIS {
-        d = nmin(d, tri_depth(&[c[i], c[j], c[k]], view));
+        d = nmin(d, tri_depth_sided(&[c[i], c[j], c[k]], &[s[i], s[j], s[k]], view));
     }
-    let o = m.inverse().w_axis;
     let inside = o.x >= lo.x - TOL
         && o.x <= hi.x + TOL
         && o.y >= lo.y - TOL
@@ -201,9 +214,10 @@ fn box_depth_at(lo: DVec3, hi: DVec3, a: &Affine, m: &DMat4, view: &View) -> f64
 /// The least depth inside `view` of the box [lo, hi] (in its own frame; `m` that frame to the camera's axes): 0 with
 /// the camera inside the box (so it starts at the nearest), inf where the box is outside the view.
 pub fn box_depth(lo: DVec3, hi: DVec3, m: &DMat4, view: &View) -> f64 {
-    box_depth_at(lo, hi, &Affine::of(m), m, view)
+    box_depth_at(lo, hi, &Affine::of(m), m.inverse().w_axis.truncate(), view)
 }
 
+#[inline(always)]
 fn corner_bound_at(lo: DVec3, hi: DVec3, a: &Affine, view: &View) -> f64 {
     let c = a.box_corners(lo, hi);
     let mut out = [true; 4];
@@ -226,8 +240,8 @@ pub fn corner_bounds(lo: DVec3, hi: DVec3, m: &DMat4, view: &View) -> f64 {
 }
 
 /// Triangle indices grouped in chunks of at most `size` nearby ones: their `centres` split at the median of their
-/// longest extent until each part is small enough. The chunks in `mkmmd.core.clip.chunks`' order, as ranges of
-/// `idx`.
+/// longest extent until each part is small enough. The chunks in `clip.chunks`' order, as ranges of
+/// `idx`, the triangles of one in no order.
 pub fn chunks(centres: &[[f64; 3]], size: usize, idx: &mut Vec<u32>, out: &mut Vec<(u32, u32)>) {
     idx.clear();
     idx.extend(0..centres.len() as u32);
@@ -256,14 +270,15 @@ pub fn chunks(centres: &[[f64; 3]], size: usize, idx: &mut Vec<u32>, out: &mut V
                 ax = a;
             }
         }
-        part.sort_by(|&a, &b| sort_key(centres[a as usize][ax], centres[b as usize][ax]));
-        let mid = s + (e - s) / 2;
+        let half = (e - s) / 2;
+        part.select_nth_unstable_by(half, |&a, &b| sort_key(centres[a as usize][ax], centres[b as usize][ax]).then(a.cmp(&b)));
+        let mid = s + half;
         todo.push((s, mid));
         todo.push((mid, e));
     }
 }
 
-/// An object's triangles in chunks of nearby ones (`mkmmd.core.clip.Piece`), made from the vertices it is first seen
+/// An object's triangles in chunks of nearby ones (`clip.Piece`), made from the vertices it is first seen
 /// with; [`Piece::boxes`] the chunks' boxes for its vertices on any frame, so a deforming object keeps its chunks while
 /// it moves.
 #[derive(Clone, Debug)]
@@ -297,11 +312,26 @@ impl Piece {
             .collect();
         let (mut idx, mut parts) = (Vec::new(), Vec::new());
         chunks(&centres, size, &mut idx, &mut parts);
+        Ok(Piece::of(tris, n, &idx, &parts))
+    }
+
+    /// The piece of triangles that lie next to one another as they come (a cable's, ring after ring), without looking where
+    /// they are: it holds for any `verts` vertices.
+    pub fn in_order(verts: usize, tris: &[[u32; 3]], size: usize) -> Result<Piece> {
+        if tris.as_flattened().iter().any(|&v| v as usize >= verts) {
+            bail!("clip: a triangle names a vertex past the {verts} given");
+        }
+        let idx: Vec<u32> = (0..tris.len() as u32).collect();
+        let parts: Vec<(u32, u32)> = (0..idx.len()).step_by(size).map(|s| (s as u32, (s + size).min(idx.len()) as u32)).collect();
+        Ok(Piece::of(tris, verts, &idx, &parts))
+    }
+
+    fn of(tris: &[[u32; 3]], n: usize, idx: &[u32], parts: &[(u32, u32)]) -> Piece {
         let mut order = Vec::with_capacity(tris.len());
         let mut start = vec![0u32];
         let (mut at, mut vstart) = (Vec::new(), vec![0u32]);
         let mut seen = Vec::new();
-        for &(s, e) in &parts {
+        for &(s, e) in parts {
             let c = &idx[s as usize..e as usize];
             order.extend_from_slice(c);
             start.push(order.len() as u32);
@@ -312,7 +342,7 @@ impl Piece {
             at.extend_from_slice(&seen);
             vstart.push(at.len() as u32);
         }
-        Ok(Piece { tris: tris.to_vec(), order, start, at, vstart, verts: n })
+        Piece { tris: tris.to_vec(), order, start, at, vstart, verts: n }
     }
 
     /// How many chunks.
@@ -399,17 +429,26 @@ trait Sight {
     const SIDES: bool;
     fn bound(&self, lo: DVec3, hi: DVec3, a: &Affine) -> f64;
     fn solid(&self, i: usize, b0: f64, item: &Item, a: &Affine) -> f64;
+    /// A lower bound of what a box holds, closer than `bound` (`eye`: the camera in the box's frame).
+    fn reach(&self, lo: DVec3, hi: DVec3, eye: DVec3, a: &Affine) -> f64;
     fn sides(&self, p: [f64; 3]) -> [f64; 4];
     fn tri(&self, t: &[[f64; 3]; 3], s: &[[f64; 4]; 3]) -> f64;
 }
 
 impl Sight for View {
     const SIDES: bool = true;
+    #[inline(always)]
     fn bound(&self, lo: DVec3, hi: DVec3, a: &Affine) -> f64 {
         corner_bound_at(lo, hi, a, self)
     }
+    #[inline(always)]
     fn solid(&self, _: usize, _: f64, item: &Item, a: &Affine) -> f64 {
-        box_depth_at(item.lo, item.hi, a, &item.m, self)
+        box_depth_at(item.lo, item.hi, a, item.m.inverse().w_axis.truncate(), self)
+    }
+    #[inline(always)]
+    fn reach(&self, lo: DVec3, hi: DVec3, eye: DVec3, a: &Affine) -> f64 {
+        // what of the box is in the view, less the rounding of a triangle's own depth
+        box_depth_at(lo, hi, a, eye, self) * (1.0 - 1e-9) - 1e-9
     }
     #[inline(always)]
     fn sides(&self, p: [f64; 3]) -> [f64; 4] {
@@ -423,11 +462,16 @@ impl Sight for View {
 
 impl Sight for Cone {
     const SIDES: bool = false;
+    #[inline(always)]
     fn bound(&self, lo: DVec3, hi: DVec3, a: &Affine) -> f64 {
         sphere_bound_at(lo, hi, a, self)
     }
+    #[inline(always)]
     fn solid(&self, _: usize, b0: f64, _: &Item, _: &Affine) -> f64 {
         b0
+    }
+    fn reach(&self, _: DVec3, _: DVec3, _: DVec3, _: &Affine) -> f64 {
+        0.0
     }
     fn sides(&self, _: [f64; 3]) -> [f64; 4] {
         [0.0; 4]
@@ -438,23 +482,54 @@ impl Sight for Cone {
     }
 }
 
-fn least_of<S: Sight>(items: &[Item], pieces: &mut dyn Pieces, sight: &S, sc: &mut Scratch) -> Result<(f64, Option<usize>)> {
+/// A triangle that was the nearest before: the object's place among the items, its place in the object's piece.
+pub type Seed = Option<(usize, u32)>;
+
+/// Whether what cannot be nearer than `x` need not be looked at; `first`: of two as near it is the one to name.
+#[inline(always)]
+fn past(x: f64, best: f64, first: bool) -> bool {
+    x > best || x == best && !first
+}
+
+/// Of two objects as near as each other the one whose box is nearer is named, then the earlier one, whatever `seed` was
+/// tried first: the seed hangs on which thread did the frame before.
+///
+/// [`least_of`]'s body, inlined into a version with fused multiply-adds as instructions and one without.
+#[inline(always)]
+fn search<S: Sight>(items: &[Item], pieces: &mut dyn Pieces, sight: &S, sc: &mut Scratch, seed: Seed) -> Result<(f64, Seed, Option<usize>)> {
     let Scratch { b0, order, b1, order1, at: vat, sides: vsides, pairs } = sc;
     b0.clear();
-    b0.extend(items.iter().map(|it| sight.bound(it.lo, it.hi, &Affine::of(&it.m))));
-    argsort(b0, pairs, order);
-    let (mut best, mut at) = (f64::INFINITY, None);
+    b0.reserve(items.len());
+    for it in items {
+        b0.push(sight.bound(it.lo, it.hi, &Affine::of(&it.m)));
+    }
+    let (mut best, mut at, mut tri) = (f64::INFINITY, None, None);
+    // what was the nearest is as near as it is now: most of the rest is then seen to be farther without being read
+    if let Some((i, t)) = seed
+        && b0[i] < best
+        && let Some(mesh) = pieces.get(i)?
+        && let Some(&t3) = mesh.piece.tris.get(t as usize)
+    {
+        let a = Affine::of(&items[i].m);
+        let p = t3.map(|v| a.vertex(mesh.verts[v as usize]));
+        let d = sight.tri(&p, &p.map(|p| sight.sides(p)));
+        if d < best {
+            (best, at, tri) = (d, Some(i), Some((i, t)));
+        }
+    }
+    nearer(b0, best, pairs, order);
     for &i in order.iter() {
         let i = i as usize;
-        if b0[i] >= best {
+        let mut first = at.is_some_and(|k: usize| (b0[i], i) < (b0[k], k));
+        if past(b0[i], best, first) {
             break;
         }
         let item = &items[i];
         let a = Affine::of(&item.m);
         let Some(mesh) = pieces.get(i)? else {
             let d = sight.solid(i, b0[i], item, &a);
-            if d < best {
-                (best, at) = (d, Some(i));
+            if !past(d, best, first) {
+                (best, at, tri) = (d, Some(i), None);
             }
             continue;
         };
@@ -474,46 +549,64 @@ fn least_of<S: Sight>(items: &[Item], pieces: &mut dyn Pieces, sight: &S, sc: &m
             vsides.resize(mesh.verts.len(), [0.0; 4]);
         }
         b1.clear();
-        b1.extend(mesh.boxes.iter().map(|[lo, hi]| sight.bound(*lo, *hi, &a)));
-        argsort(b1, pairs, order1);
-        let n = order1.iter().take_while(|&&j| b1[j as usize] < best).count();
-        let mut k = 0;
-        while k < n && b1[order1[k] as usize] < best {
-            let (from, mut tris) = (k, 0);
-            while k < n && b1[order1[k] as usize] < best && (k == from || tris < BATCH) {
-                tris += mesh.piece.chunk(order1[k] as usize).len();
-                k += 1;
+        b1.reserve(mesh.boxes.len());
+        for [lo, hi] in mesh.boxes {
+            b1.push(sight.bound(*lo, *hi, &a));
+        }
+        nearer(b1, best, pairs, order1);
+        let eye = item.m.inverse().w_axis.truncate();
+        for &c in order1.iter() {
+            let c = c as usize;
+            if past(b1[c], best, first) {
+                break;
             }
-            let mut d = f64::INFINITY;
-            for &c in &order1[from..k] {
-                let c = c as usize;
-                for &v in mesh.piece.chunk_verts(c) {
-                    let p = a.vertex(mesh.verts[v as usize]);
-                    vat[v as usize] = p;
-                    if S::SIDES {
-                        vsides[v as usize] = sight.sides(p);
-                    }
-                }
-                for &t in mesh.piece.chunk(c) {
-                    let [p, q, r] = mesh.piece.tris[t as usize].map(|v| v as usize);
-                    let s = if S::SIDES { [vsides[p], vsides[q], vsides[r]] } else { [[0.0; 4]; 3] };
-                    d = nmin(d, sight.tri(&[vat[p], vat[q], vat[r]], &s));
+            let [lo, hi] = mesh.boxes[c];
+            if past(sight.reach(lo, hi, eye, &a), best, first) {
+                continue;
+            }
+            for &v in mesh.piece.chunk_verts(c) {
+                let p = a.vertex(mesh.verts[v as usize]);
+                vat[v as usize] = p;
+                if S::SIDES {
+                    vsides[v as usize] = sight.sides(p);
                 }
             }
-            if d < best {
-                (best, at) = (d, Some(i));
+            for &t in mesh.piece.chunk(c) {
+                let [p, q, r] = mesh.piece.tris[t as usize].map(|v| v as usize);
+                let s = if S::SIDES { [vsides[p], vsides[q], vsides[r]] } else { [[0.0; 4]; 3] };
+                let d = sight.tri(&[vat[p], vat[q], vat[r]], &s);
+                if !past(d, best, first) {
+                    (best, at, tri, first) = (d, Some(i), Some((i, t)), false);
+                }
             }
         }
     }
-    Ok((best, at))
+    Ok((best, tri, at))
 }
 
-/// The least depth (m) of the geometry of `items` inside `view`, inf when there is none, and the index of the object
-/// it is the depth of (`least_depth_of(..., who=True)`). Objects and their chunks are taken nearest corner first, the
-/// chunks' triangles `BATCH` at a time, until none left can be nearer. The depth is the least over every triangle
-/// (a box for an object without a piece) of every object.
-pub fn least_depth_of(items: &[Item], pieces: &mut dyn Pieces, view: &View, sc: &mut Scratch) -> Result<(f64, Option<usize>)> {
-    least_of(items, pieces, view, sc)
+/// # Safety
+/// The processor has AVX2 and FMA.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn search_fused<S: Sight>(items: &[Item], pieces: &mut dyn Pieces, sight: &S, sc: &mut Scratch, seed: Seed) -> Result<(f64, Seed, Option<usize>)> {
+    search(items, pieces, sight, sc, seed)
+}
+
+fn least_of<S: Sight>(items: &[Item], pieces: &mut dyn Pieces, sight: &S, sc: &mut Scratch, seed: Seed) -> Result<(f64, Seed, Option<usize>)> {
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+        // SAFETY: just asked of the processor
+        return unsafe { search_fused(items, pieces, sight, sc, seed) };
+    }
+    search(items, pieces, sight, sc, seed)
+}
+
+/// The least depth (m) of the geometry of `items` inside `view`, inf when there is none, the triangle it is the depth of
+/// (none: a box) and its object. Objects and their chunks are taken nearest corner first until none left can be nearer;
+/// the depth is the least over every triangle (a box for an object without a piece) of every object. `seed`: a triangle
+/// that is likely near, tried first.
+pub fn least_depth_of(items: &[Item], pieces: &mut dyn Pieces, view: &View, sc: &mut Scratch, seed: Seed) -> Result<(f64, Seed, Option<usize>)> {
+    least_of(items, pieces, view, sc, seed)
 }
 
 /// Whether a sphere (centre `c` in the camera's axes, radius `rho`) reaches into `cone`: one round the camera always
@@ -529,6 +622,7 @@ fn reaches(c: [f64; 3], rho: f64, cone: &Cone) -> bool {
     off - spread <= cone.half
 }
 
+#[inline(always)]
 fn sphere_bound_at(lo: DVec3, hi: DVec3, a: &Affine, cone: &Cone) -> f64 {
     let p = a.box_corners(lo, hi);
     let mut s = p[0];
@@ -584,6 +678,6 @@ pub fn tri_distance(t: &[[f64; 3]; 3], cone: &Cone) -> f64 {
 /// `least_depth_of` for a fisheye: the least distance (m) from the camera of the geometry of `items` that may lie
 /// inside `cone`, inf when there is none, and whose. An object that only has its box counts with its bounding sphere's
 /// distance.
-pub fn least_distance_of(items: &[Item], pieces: &mut dyn Pieces, cone: &Cone, sc: &mut Scratch) -> Result<(f64, Option<usize>)> {
-    least_of(items, pieces, cone, sc)
+pub fn least_distance_of(items: &[Item], pieces: &mut dyn Pieces, cone: &Cone, sc: &mut Scratch, seed: Seed) -> Result<(f64, Seed, Option<usize>)> {
+    least_of(items, pieces, cone, sc, seed)
 }

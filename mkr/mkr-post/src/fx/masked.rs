@@ -1,5 +1,5 @@
-//! What the remaps share under a `mask` (mkmmd.remap.RemapFx._remapped, fill, pushpull, sticker, shade;
-//! shaders/fx_masked.wgsl), and the pyramid they sample shrunk pictures from (mkmmd.remap.Pyramid). Under a mask the
+//! What the remaps share under a `mask` (remap.RemapFx._remapped, fill, pushpull, sticker, shade;
+//! shaders/fx_masked.wgsl), and the pyramid they sample shrunk pictures from (remap.Pyramid). Under a mask the
 //! figure's place in the picture is filled from the ground round it, then either the ground is remapped and the figure
 //! laid back on top as rendered ("ground"), or the figure alone is remapped over the filled ground or a flat `back`
 //! ("figure"); the figure wears its `edge` and `shadow` as a collage's sticker does. Planes are w x h vec4<f32>.
@@ -18,10 +18,10 @@ use crate::pngio::Kind;
 
 const SRC: &str = include_str!("../shaders/fx_masked.wgsl");
 
-/// mkmmd.remap.HOLE_CUT as numpy compares a float32 coverage with it.
+/// remap.HOLE_CUT as numpy compares a float32 coverage with it.
 pub const HOLE_CUT: f32 = 1.0 / 255.0;
 
-/// A remap's `mask` (mkmmd.gpufx.masked.masking): its figure layer, which way it masks, how far past the figure its
+/// A remap's `mask` (masked.masking): its figure layer, which way it masks, how far past the figure its
 /// place is filled (px: HOLE_MARGIN and the room an edge and a shadow take), the sticker's edge and shadow, a figure
 /// mask's flat back.
 #[derive(Debug, Clone, Deserialize)]
@@ -38,7 +38,7 @@ pub struct Masking {
 }
 
 impl Masking {
-    /// The figure layer, read as mkmmd.cutfx.read_figure reads it (Pillow's L).
+    /// The figure layer, read as cutfx.read_figure reads it (Pillow's L).
     pub fn input(&self) -> Input {
         Input::Png(self.figure.clone(), Kind::Luma)
     }
@@ -102,7 +102,7 @@ fn pyr_down_how(cx: &mut Ctx, src: &wgpu::Buffer, (w, h): (u32, u32), dst: &wgpu
     (dw, dh)
 }
 
-/// mkmmd.remap.Pyramid: plane `pic` (w x h) and its copies halved again and again, as many as level `want` needs (no
+/// remap.Pyramid: plane `pic` (w x h) and its copies halved again and again, as many as level `want` needs (no
 /// more once one is 2 px or less on a side): [(plane, size)], the picture itself first.
 pub fn pyramid(cx: &mut Ctx, pic: &wgpu::Buffer, (w, h): (u32, u32), want: u32) -> Vec<(wgpu::Buffer, (u32, u32))> {
     let mut out = vec![(pic.clone(), (w, h))];
@@ -124,6 +124,14 @@ pub fn bbox_into(cx: &mut Ctx, cov: &wgpu::Buffer, cut: f32, b: &wgpu::Buffer) {
     let (w, h) = (cx.w, cx.h);
     cx.enc.clear_buffer(b, 0, Some(16));
     run(cx, "bbox", Params { a: cut, ..Params::size(w, h) }, &[(1, cov), (7, b)], crate::gpu::tiles(w, h));
+}
+
+/// `bbox_into`'s box (x0, y0, x1, y1), read back; None when there are none.
+pub fn box_over(cx: &mut Ctx, cov: &wgpu::Buffer, cut: f32) -> Result<Option<[u32; 4]>> {
+    let b = cx.scratch("mk_box", 16);
+    bbox_into(cx, cov, cut, &b);
+    let got: Vec<u32> = bytemuck::pod_collect_to_vec(&cx.read_back(&b, 16)?);
+    Ok((got[2] > 0).then(|| [cx.w - got[0], cx.h - got[1], got[2], got[3]]))
 }
 
 /// The box (x, y, w, h) of the pixels of coverage `cov` (single floats, the frame's) over HOLE_CUT
@@ -150,7 +158,7 @@ pub fn figure_box(cx: &Ctx, figure: &Decoded) -> Result<Option<(u32, u32, u32, u
     Ok(cover.bbox(t).map(|[x0, y0, x1, y1]| (x0, y0, x1 - x0, y1 - y0)))
 }
 
-/// mkmmd.remap.pushpull: the picture `img` with its colours where `hole` (.x over HOLE_CUT) is spread smoothly in from
+/// remap.pushpull: the picture `img` with its colours where `hole` (.x over HOLE_CUT) is spread smoothly in from
 /// the rest: the known colours and their weights halved down a pyramid, each level's gaps filled from the one below on
 /// the way back up. The plane it is in (full size). Every pass runs only when the flag `lost` (fill_lost's, its first
 /// word) is set: a `gate` pass turns it into their indirect dispatches, all their workgroups or none.
@@ -210,7 +218,7 @@ fn pushpull(cx: &mut Ctx, img: &wgpu::Buffer, hole: &wgpu::Buffer, lost: &wgpu::
     cols[cur].clone()
 }
 
-/// mkmmd.remap.fill into `out`: picture `img` with the place `hole` (.x) covers filled from the ground round it. What
+/// remap.fill into `out`: picture `img` with the place `hole` (.x) covers filled from the ground round it. What
 /// pushpull spreads is worked out only when some pixel of the hole has no ground to mirror in, as the GPU finds
 /// (`fill_lost`); fill_mix reads it only at such a pixel.
 fn fill(cx: &mut Ctx, img: &wgpu::Buffer, hole: &wgpu::Buffer, out: &wgpu::Buffer) {
@@ -252,7 +260,7 @@ fn grow_near(cx: &mut Ctx, m: &wgpu::Buffer, (x, y, bw, bh): (u32, u32, u32, u32
     run(cx, "uncrop", p, &[(8, &g), (9, hole)], crate::gpu::tiles(near.w, near.h));
 }
 
-/// mkmmd.remap.shade: how much of each pixel of a box (w x h) the drop shadow of coverage `cov` darkens, before its
+/// remap.shade: how much of each pixel of a box (w x h) the drop shadow of coverage `cov` darkens, before its
 /// alpha: `cov` moved, its edge repeated, blurred, a wide blur worked out at a quarter of the size. The plane it is in.
 fn shade(cx: &mut Ctx, cov: &wgpu::Buffer, (w, h): (u32, u32), shadow: &Shadow) -> wgpu::Buffer {
     let q = if shadow.blur >= 6.0 && w.min(h) >= 64 { 4 } else { 1 };
@@ -279,7 +287,7 @@ fn shade(cx: &mut Ctx, cov: &wgpu::Buffer, (w, h): (u32, u32), shadow: &Shadow) 
     out
 }
 
-/// mkmmd.remap.sticker: plane `dst` (in place) with a figure laid on it, its premultiplied picture in `prem` (rgb) and
+/// remap.sticker: plane `dst` (in place) with a figure laid on it, its premultiplied picture in `prem` (rgb) and
 /// its coverage in `cov` (the frame's, single floats), over an `edge` grown round it, the two casting a `shadow`; only
 /// the box the figure, its edge and its shadow reach is worked on. `b` the box of the coverage, None when only the GPU
 /// has it (read back: bbox).

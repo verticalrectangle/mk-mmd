@@ -1,0 +1,168 @@
+"""    [[prop]]
+    name = "tightrope"
+    card = "library:line"
+    at = [-2.0, 0.0, 0.0]
+    slots = { length = 40, ticks = 0.6, bar = 4, ripples = [[3.79, 4.5, -0.04]] }   # [t, x, amp]
+    [[key]]                                   # the line retracts into its +X end and shoots back out
+    target = "tightrope"
+    prop = "extent"
+    keys = [[17.36, 1.0], [17.42, 0.0], [17.83, 0.0], [17.86, 1.0]]
+
+    [[prop]]
+    name = "bh"
+    card = "library:hole"                     # a black sphere: root property `breathe` scales it
+    at = [38.0, 0.0, 0.0]
+    slots = { radius = 1.6 }
+
+    [[prop]]
+    name = "board"
+    card = "library:round_board"              # rings `board_r<i>` turn by omega_i * `phase`; overlays `board_hot_r<i>s<j>`
+    at = [38.0, 0.0, 0.0]
+    slots = { inner = 2.4, width = 0.9, rings = 6, sectors = 16 }
+
+    [[prop]]
+    name = "knight1"
+    card = "library:chess"
+    parent = "board_r3"                       # it rides the ring
+    slots = { piece = "knight", height = 2.2, color = "#F4F6FF", metal = 0.6 }
+
+    [[prop]]
+    name = "sky"
+    card = "library:stars"                    # flat stars facing -Y: [x, z, size, t] in the root's frame
+    at = [0.0, 3.0, 0.0]
+    slots = { points = [[1.0, 2.2, 1.0, 0.0], [1.6, 2.6, 0.8, 0.38]], lines = true }
+
+    [[prop]]
+    name = "ground"
+    card = "library:floor"                    # to the horizon: mirror | chess | grid | asphalt
+    slots = { kind = "chess", cell = 2.0, color = "text", fade = [40, 220] }   # fade_to = "clear": the world beyond
+
+    [[prop]]
+    name = "warp"
+    card = "library:starfield"                # streaks along -X past the root, two tiles leapfrogging
+    slots = { speed = 14, streak = 1.2, surge = [[11.0, 0.0], [12.2, 90.0]] }
+
+    [[prop]]
+    name = "accretion"
+    card = "library:disc"                     # a glowing ring round the hole, its streaks orbiting (Kepler)
+    at = [38.0, 0.0, 0.0]
+    rot = [12.0, 0.0, 0.0]
+    slots = { inner = 2.0, outer = 7.5, color = "iris", spin = 0.3 }
+
+Objects: line `<name>_seg<k>` (k from the anchor) and `<name>_tick<j>` (tagged `mk_line`), hole `<name>_shadow` (tagged
+`mk_hole` = its radius), board `<name>_r<i>` and `<name>_hot_r<i>s<j>` (hidden: a [[key]] on `hide_render` shows an
+attacked square), chess `<name>_piece`, stars `<name>_star<i>` and `<name>_line<i>` (from star i to i + 1), floor
+`<name>_floor`, starfield `<name>_tile0` / `<name>_tile1`, disc `<name>_disc`.
+Materials `<name>_line`, `<name>_shadow`, `<name>_light` / `<name>_dark` / `<name>_hot`, `<name>_piece`, `<name>_star`,
+`<name>_floor`, `<name>_disc`: a vector look's `[vector] materials` rules give them tones by these names."""
+import math
+
+import numpy as np
+
+PIECES = ("pawn", "rook", "knight", "bishop", "queen", "king")
+CHESS = {"piece": "pawn", "height": 1.0, "color": "text", "rough": 0.12, "metal": 0.0}
+
+
+def options(defaults, slots, what):
+    """The prop's options: `defaults` with the `slots` given laid over them. A slot that is no option and no palette
+    colour override (`#hex` under a palette slot's name) is a SpaceError listing the options."""
+    out = {k: (dict(v) if isinstance(v, dict) else list(v) if isinstance(v, list) else v) for k, v in defaults.items()}
+    colours = set(kit.PALETTES["rose-pine"])
+    for k, v in (slots or {}).items():
+        if k in out:
+            out[k] = v
+        elif not (k in colours and isinstance(v, str)):
+            raise ValueError(f"{what}: unknown option {k!r} (options: {', '.join(sorted(defaults))})")
+    return out
+
+
+def _positive(o, keys, what):
+    for k in keys:
+        if not isinstance(o[k], (int, float)) or o[k] <= 0:
+            raise ValueError(f"{what}: {k} must be a positive number, not {o[k]!r}")
+
+
+# ================================================================================================================ chess
+# Profiles (r, z) as shares of the piece's height, bottom up, outside on the right (core.shell.lathe).
+_BASE = [(0.0, 0.0), (0.33, 0.0), (0.33, 0.045), (0.30, 0.07), (0.27, 0.085), (0.27, 0.10), (0.22, 0.125)]
+_PROFILES = {
+    "pawn": _BASE + [(0.15, 0.19), (0.11, 0.33), (0.10, 0.44), (0.17, 0.48), (0.17, 0.51), (0.10, 0.54)]
+    + [(0.19 * math.cos(a), 0.74 + 0.19 * math.sin(a)) for a in np.radians(np.linspace(-60, 90, 9))],
+    "rook": _BASE + [(0.19, 0.18), (0.17, 0.60), (0.23, 0.66), (0.25, 0.70), (0.25, 1.0), (0.17, 1.0), (0.17, 0.93),
+                     (0.0, 0.93)],
+    "bishop": _BASE + [(0.15, 0.19), (0.10, 0.45), (0.17, 0.50), (0.17, 0.53), (0.09, 0.56)]
+    + [(0.16 * math.cos(a), 0.70 + 0.21 * math.sin(a)) for a in np.radians(np.linspace(-55, 75, 8))]
+    + [(0.035, 0.91), (0.06 * math.cos(math.radians(-40)), 0.95 + 0.06 * math.sin(math.radians(-40))), (0.06, 0.95),
+       (0.04, 0.99), (0.0, 1.0)],
+    "queen": _BASE + [(0.16, 0.19), (0.10, 0.52), (0.18, 0.57), (0.18, 0.60), (0.10, 0.63), (0.12, 0.70), (0.24, 0.86),
+                      (0.20, 0.88), (0.12, 0.88), (0.07, 0.90)]
+    + [(0.06 * math.cos(a), 0.94 + 0.06 * math.sin(a)) for a in np.radians(np.linspace(-45, 90, 6))],
+    "king": _BASE + [(0.16, 0.19), (0.10, 0.52), (0.18, 0.57), (0.18, 0.60), (0.10, 0.63), (0.12, 0.70), (0.21, 0.82),
+                     (0.21, 0.84), (0.12, 0.86), (0.0, 0.86)],
+}
+# The knight's head, side on, facing +x: (x, z) as shares of the height, from z = 0.10 up (it stands on the base).
+_KNIGHT = [(-0.24, 0.10), (0.22, 0.10), (0.20, 0.30), (0.26, 0.42), (0.38, 0.53), (0.44, 0.60), (0.42, 0.67),
+           (0.30, 0.66), (0.20, 0.70), (0.17, 0.79), (0.10, 0.88), (0.04, 0.99), (-0.02, 0.92), (-0.10, 0.86),
+           (-0.20, 0.72), (-0.26, 0.52), (-0.25, 0.30)]
+
+
+def chess_options(slots):
+    o = options(CHESS, slots, "chess")
+    if o["piece"] not in PIECES:
+        raise ValueError(f"chess: piece is one of {', '.join(PIECES)}, not {o['piece']!r}")
+    _positive(o, ("height",), "chess")
+    return o
+
+
+def profile(piece, height=1.0):
+    """The lathe profile (r, z) of a piece other than the knight, in metres for a piece `height` tall."""
+    if piece not in _PROFILES:
+        raise ValueError(f"chess: no lathe profile for {piece!r} (have {', '.join(_PROFILES)})")
+    return np.asarray(_PROFILES[piece], float) * height
+
+
+def knight_outline(height=1.0):
+    """The knight's head outline (x, z), counter-clockwise, in metres."""
+    P = np.asarray(_KNIGHT, float)
+    return (P if geo.polygon_area(P) > 0 else P[::-1]) * height
+
+
+def piece_mesh(piece, height=1.0, seg=40):
+    """The piece's mesh standing on z = 0 at the origin, `height` tall (the knight faces +X)."""
+    if piece == "knight":
+        base = geo.lathe(np.asarray(_BASE + [(0.20, 0.13), (0.0, 0.13)], float) * height, seg=seg)
+        half = geo.rounded_panel(knight_outline(height), 0.15 * height, r_edge=0.05 * height, n=4, dome=0.05 * height)
+        plate = geo.merge([half, half.apply(np.diag([1.0, 1.0, -1.0]))])               # domed on both faces
+        return geo.merge([base, plate.rot(90.0, 0.0, 0.0)])                             # stood up, on the base
+    body = geo.lathe(profile(piece, height), seg=seg)
+    if piece != "king":
+        return body
+    w, t, top = 0.05 * height, 0.06 * height, 0.86 * height                     # the cross on the crown
+    upright = geo.rounded_box((t, t, 0.20 * height), center=(0.0, 0.0, top + 0.10 * height), r=0.012 * height)
+    arm = geo.rounded_box((0.16 * height, t, w), center=(0.0, 0.0, top + 0.13 * height), r=0.012 * height)
+    return geo.merge([body, upright, arm])
+
+
+def _colour(spec, slots):
+    palette = {k: v for k, v in slots.items() if isinstance(v, str) and (v.startswith("#") or k in kit.PALETTES["rose-pine"])}
+    return kit.linear(kit.resolve(spec, palette))
+
+
+def _bounds(lo, hi):
+    return {"min": [round(float(v), 4) for v in lo], "max": [round(float(v), 4) for v in hi]}
+
+
+# ================================================================================================================ chess
+
+
+name = kit.name
+root = kit.root
+o = chess_options(slots)
+rgb = _colour(o["color"], slots or {})
+mat = kit.materials.space.flat(f"{name}_piece", rgb, rough=float(o["rough"]), metal=float(o["metal"]), coat=(0.6, 0.05))
+h = float(o["height"])
+mesh = piece_mesh(o["piece"], h)
+ob = kit.mesh_object(f"{name}_piece", mesh, root, lambda _r: mat)
+lo, hi = mesh.bbox()
+kit.card({"size": [round(float(v), 4) for v in hi - lo], "origin": "floor_center", "front": "+X", "blocks": False,
+        "bounds": _bounds(lo, hi), "layers": [], "chess": {"piece": o["piece"], "object": ob.name}})

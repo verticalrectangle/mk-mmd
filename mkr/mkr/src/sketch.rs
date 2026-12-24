@@ -1,9 +1,9 @@
 //! The vector look drawn as line art in pencil, finished in mkr (docs/design.md: mkr's looks; the look itself is
-//! mkmmd.core.shotstyle's `_vector_slots` and `_sketch`, which stay the reference): what the GPU stage (sketch_gpu.rs,
+//! shotstyle's `_vector_slots` and `_sketch`, which stay the reference): what the GPU stage (sketch_gpu.rs,
 //! shaders/sketch.wgsl) needs from a job's `finish` record, and the random fields numpy draws there, drawn here by the
 //! same seeds and draws (nprng.rs).
 //!
-//! `mk render` (mkmmd.render.compose.gpu_finish) gives a pencil look job a record in the request's looks
+//! `mk render` (compose.gpu_finish) gives a pencil look job a record in the request's looks
 //! (`outputs.<output>.finish.<job>`):
 //!
 //!   {files: [PNG path],
@@ -105,10 +105,10 @@ pub fn px_of(w: usize, h: usize) -> f64 {
 }
 
 impl Widths {
-    pub fn of(fin: &Finish, w: usize, h: usize) -> Widths {
+    pub fn of(lines: &Lines, w: usize, h: usize) -> Widths {
         let px = px_of(w, h);
         let r = disc(crate::cutout::SCALE as f64);
-        Widths { inner: disc(fin.lines.inner * px / 2.0), cover: r, outline: disc(fin.lines.outline * px / 2.0), lit: r,
+        Widths { inner: disc(lines.inner * px / 2.0), cover: r, outline: disc(lines.outline * px / 2.0), lit: r,
                  dense: disc((1.5 * px).max(1.0)) }
     }
 }

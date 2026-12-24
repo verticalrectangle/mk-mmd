@@ -1,0 +1,754 @@
+[
+[
+"7 // -2",
+"-4"
+],
+[
+"-7 // 2",
+"-4"
+],
+[
+"-7 % 3",
+"2"
+],
+[
+"7 % -3",
+"-2"
+],
+[
+"7.5 // -2",
+"-4.0"
+],
+[
+"-7.5 % 2",
+"0.5"
+],
+[
+"2 ** -1",
+"0.5"
+],
+[
+"2 ** 10",
+"1024"
+],
+[
+"-2 ** 2",
+"-4"
+],
+[
+"2 ** 3 ** 2",
+"512"
+],
+[
+"0.1 + 0.2",
+"0.30000000000000004"
+],
+[
+"1 / 3",
+"0.3333333333333333"
+],
+[
+"1 < 2 < 3",
+"True"
+],
+[
+"1 < 2 > 3",
+"False"
+],
+[
+"3 == 3.0",
+"True"
+],
+[
+"not 1 and 2 or 3",
+"3"
+],
+[
+"1 if 0 else 2",
+"2"
+],
+[
+"0 or [] or 'x'",
+"'x'"
+],
+[
+"[x * 2 for x in range(5) if x % 2]",
+"[2, 6]"
+],
+[
+"[(i, j) for i in range(3) for j in range(i)]",
+"[(1, 0), (2, 0), (2, 1)]"
+],
+[
+"{k: v for k, v in zip('abc', [1, 2, 3])}",
+"{'a': 1, 'b': 2, 'c': 3}"
+],
+[
+"sum(x for x in [0.1] * 10)",
+"1.0"
+],
+[
+"sum([0.1, 0.2, 0.3], 1)",
+"1.6"
+],
+[
+"max([3, 1, 2], key=lambda x: -x)",
+"1"
+],
+[
+"min((1, 2), (0, 5))",
+"(0, 5)"
+],
+[
+"min([], default=4)",
+"4"
+],
+[
+"min([])",
+"ValueError: min() iterable argument is empty"
+],
+[
+"sorted([3, 1, 2], reverse=True)",
+"[3, 2, 1]"
+],
+[
+"sorted(['b', 'a'])",
+"['a', 'b']"
+],
+[
+"sorted([1, 'a'])",
+"TypeError: '<' not supported between instances of 'str' and 'int'"
+],
+[
+"round(2.5)",
+"2"
+],
+[
+"round(3.5)",
+"4"
+],
+[
+"round(2.675, 2)",
+"2.67"
+],
+[
+"round(-0.5)",
+"0"
+],
+[
+"round(1234.5, -2)",
+"1200.0"
+],
+[
+"round(1234, -2)",
+"1200"
+],
+[
+"int(-3.7)",
+"-3"
+],
+[
+"int('12')",
+"12"
+],
+[
+"int('x')",
+"ValueError: invalid literal for int() with base 10: 'x'"
+],
+[
+"float('1e3')",
+"1000.0"
+],
+[
+"float('x')",
+"ValueError: could not convert string to float: 'x'"
+],
+[
+"abs(-3.5)",
+"3.5"
+],
+[
+"abs('x')",
+"TypeError: bad operand type for abs(): 'str'"
+],
+[
+"len('héé')",
+"3"
+],
+[
+"len(3)",
+"TypeError: object of type 'int' has no len()"
+],
+[
+"(1, 2, 3)[-1]",
+"3"
+],
+[
+"[1, 2, 3][1:]",
+"[2, 3]"
+],
+[
+"[1, 2, 3][::-1]",
+"[3, 2, 1]"
+],
+[
+"'hello'[1:3]",
+"'el'"
+],
+[
+"[1, 2][5]",
+"IndexError: list index out of range"
+],
+[
+"(1, 2)[5]",
+"IndexError: tuple index out of range"
+],
+[
+"{'a': 1}['b']",
+"KeyError: 'b'"
+],
+[
+"{'a': 1}['a']",
+"1"
+],
+[
+"{'a': 1}.get('b', 3)",
+"3"
+],
+[
+"1, 2",
+"(1, 2)"
+],
+[
+"(1,)",
+"(1,)"
+],
+[
+"()",
+"()"
+],
+[
+"[]",
+"[]"
+],
+[
+"[1, 2] + [3]",
+"[1, 2, 3]"
+],
+[
+"[1] + (2,)",
+"TypeError: can only concatenate list (not \"tuple\") to list"
+],
+[
+"'a' + 1",
+"TypeError: can only concatenate str (not \"int\") to str"
+],
+[
+"'ab' * 3",
+"'ababab'"
+],
+[
+"1 + 'a'",
+"TypeError: unsupported operand type(s) for +: 'int' and 'str'"
+],
+[
+"[1] * 2.5",
+"TypeError: can't multiply sequence by non-int of type 'float'"
+],
+[
+"1 / 0",
+"ZeroDivisionError: division by zero"
+],
+[
+"1 // 0",
+"ZeroDivisionError: integer division or modulo by zero"
+],
+[
+"1 % 0",
+"ZeroDivisionError: integer modulo by zero"
+],
+[
+"1.0 / 0",
+"ZeroDivisionError: float division by zero"
+],
+[
+"1.0 // 0",
+"ZeroDivisionError: float floor division by zero"
+],
+[
+"1.0 % 0",
+"ZeroDivisionError: float modulo"
+],
+[
+"0 ** -1",
+"ZeroDivisionError: 0.0 cannot be raised to a negative power"
+],
+[
+"x",
+"NameError: name 'x' is not defined"
+],
+[
+"math.foo",
+"AttributeError: module 'math' has no attribute 'foo'"
+],
+[
+"math.sqrt(-1)",
+"ValueError: math domain error"
+],
+[
+"math.sqrt(2)",
+"1.4142135623730951"
+],
+[
+"math.log(0)",
+"ValueError: math domain error"
+],
+[
+"math.log(8, 2)",
+"3.0"
+],
+[
+"math.exp(1000)",
+"OverflowError: math range error"
+],
+[
+"math.hypot(3, 4)",
+"5.0"
+],
+[
+"math.atan2(1, 2)",
+"0.4636476090008061"
+],
+[
+"math.degrees(1)",
+"57.29577951308232"
+],
+[
+"math.radians(33)",
+"0.5759586531581288"
+],
+[
+"math.floor(-1.5)",
+"-2"
+],
+[
+"math.ceil(1.2)",
+"2"
+],
+[
+"math.pi * 2",
+"6.283185307179586"
+],
+[
+"math.sin(1.1) + math.cos(0.3)",
+"1.8465438491870414"
+],
+[
+"math.isclose(0.1 + 0.2, 0.3)",
+"True"
+],
+[
+"math.fmod(-7, 3)",
+"-1.0"
+],
+[
+"Vector((1, 2, 3))",
+"Vector((1.0, 2.0, 3.0))"
+],
+[
+"Vector((1, 2))",
+"Vector((1.0, 2.0))"
+],
+[
+"Vector((1,))",
+"ValueError: mathutils.Vector(): sequence size is 1, expected >= 2"
+],
+[
+"Vector(3)",
+"TypeError: mathutils.Vector(): expected a sequence of numbers"
+],
+[
+"Vector()",
+"Vector((0.0, 0.0, 0.0))"
+],
+[
+"Vector((1, 2, 'a'))",
+"TypeError: mathutils.Vector(): expected a sequence of numbers"
+],
+[
+"Vector((1, 2, 3)) + Vector((1, 2))",
+"AttributeError: Vector addition: vectors must have the same dimensions for this operation"
+],
+[
+"Vector((1, 2, 3)) + 1",
+"AttributeError: Vector addition: (Vector + int) invalid type for this operation"
+],
+[
+"1 + Vector((1, 2, 3))",
+"AttributeError: Vector addition: (int + Vector) invalid type for this operation"
+],
+[
+"Vector((1, 2, 3)) - (1, 2, 3)",
+"AttributeError: Vector subtraction: (Vector - tuple) invalid type for this operation"
+],
+[
+"Vector((0.1, 0.2, 0.3)) * 0.3",
+"Vector((0.030000001192092896, 0.06000000238418579, 0.09000000357627869))"
+],
+[
+"0.3 * Vector((0.1, 0.2, 0.3))",
+"Vector((0.030000001192092896, 0.06000000238418579, 0.09000000357627869))"
+],
+[
+"Vector((0.1, 0.2, 0.3)) / 3",
+"Vector((0.03333333507180214, 0.06666667014360428, 0.10000000894069672))"
+],
+[
+"Vector((0.1, 0.2, 0.3)) / 0",
+"ZeroDivisionError: Vector division: divide by zero error"
+],
+[
+"Vector((0.1, 0.2, 0.3)) / 'a'",
+"TypeError: Vector division: Vector must be divided by a float"
+],
+[
+"Vector((0.1, 0.2, 0.3)) * 'a'",
+"TypeError: Element-wise multiplication: not supported between 'Vector' and 'str' types"
+],
+[
+"Vector((0.1, 0.2, 0.3)) @ Vector((1, 2, 3))",
+"1.4000000432133675"
+],
+[
+"Vector((0.1, 0.2, 0.3)) * Vector((1, 2, 3))",
+"Vector((0.10000000149011612, 0.4000000059604645, 0.9000000357627869))"
+],
+[
+"-Vector((0.1, 0.2, 0.3))",
+"Vector((-0.10000000149011612, -0.20000000298023224, -0.30000001192092896))"
+],
+[
+"+Vector((0.1, 0.2, 0.3))",
+"Vector((0.10000000149011612, 0.20000000298023224, 0.30000001192092896))"
+],
+[
+"Vector((0.1, 0.2, 0.3)) ** 2",
+"TypeError: unsupported operand type(s) for ** or pow(): 'Vector' and 'int'"
+],
+[
+"Vector((1, 2, 3)).xy",
+"Vector((1.0, 2.0))"
+],
+[
+"Vector((1, 2, 3)).zyx",
+"Vector((3.0, 2.0, 1.0))"
+],
+[
+"Vector((1, 2, 3)).w",
+"AttributeError: Vector.w: unavailable on 3d vector"
+],
+[
+"Vector((1, 2, 3)).foo",
+"AttributeError: 'Vector' object has no attribute 'foo'"
+],
+[
+"Vector((1, 2, 3))[5]",
+"IndexError: Vector[index]: out of range"
+],
+[
+"Vector((1, 2, 3))[-1]",
+"3.0"
+],
+[
+"Vector((1, 2, 3))[:2]",
+"(1.0, 2.0)"
+],
+[
+"Vector((1, 2, 3))[::2]",
+"IndexError: Vector[begin:end]: only step 1 slices are supported"
+],
+[
+"Vector((1, 2, 3)).length",
+"3.7416573867739413"
+],
+[
+"Vector((1, 2, 3)).normalized()",
+"Vector((0.26726123690605164, 0.5345224738121033, 0.8017836809158325))"
+],
+[
+"Vector((1, 2, 3)).cross(Vector((3, 2, 1)))",
+"Vector((-4.0, 8.0, -4.0))"
+],
+[
+"Vector((1, 2, 3)).dot((3, 2, 1))",
+"10.0"
+],
+[
+"Vector((1, 2, 3)).dot((3, 2))",
+"ValueError: Vector.dot(other), invalid 'other' arg: sequence size is 2, expected 3"
+],
+[
+"Vector((1, 2, 3)).angle((3, 2, 1))",
+"0.7751933336257935"
+],
+[
+"Vector((0, 0, 0)).angle((3, 2, 1))",
+"ValueError: Vector.angle(other): zero length vectors have no valid angle"
+],
+[
+"Vector((0, 0, 0)).angle((3, 2, 1), 0.0)",
+"0.0"
+],
+[
+"Vector((1, 2, 3)).lerp((3, 2, 1), 0.3)",
+"Vector((1.600000023841858, 2.0, 2.3999998569488525))"
+],
+[
+"Vector((1, 2, 3)).project((3, 2, 1))",
+"Vector((2.142857074737549, 1.4285714626312256, 0.7142857313156128))"
+],
+[
+"Vector((1, 2, 3)).to_2d()",
+"Vector((1.0, 2.0))"
+],
+[
+"Vector((1, 2, 3)).to_4d()",
+"Vector((1.0, 2.0, 3.0, 1.0))"
+],
+[
+"Vector((1.23456, 2, 3)).to_tuple(2)",
+"(1.23, 2.0, 3.0)"
+],
+[
+"Vector((1, 2, 3)) == Vector((1, 2, 3))",
+"True"
+],
+[
+"Vector((1, 2, 3)) < Vector((1, 2, 4))",
+"True"
+],
+[
+"Vector((1, 2, 3)) < 3",
+"TypeError: '<' not supported between instances of 'Vector' and 'int'"
+],
+[
+"list(Vector((1, 2, 3)))",
+"[1.0, 2.0, 3.0]"
+],
+[
+"dist((0, 0, 0), (1, 1, 1))",
+"1.7320508075688772"
+],
+[
+"dist(1, 2)",
+"TypeError: mathutils.Vector(): expected a sequence of numbers"
+],
+[
+"angle((0, 0, 0), (0, 0, 1))",
+"ValueError: Vector.angle(other): zero length vectors have no valid angle"
+],
+[
+"f\"bite{3}\"",
+"'bite3'"
+],
+[
+"(lambda a, b: a + b)(1, 2)",
+"3"
+],
+[
+"list(map(min, *[(1, 2), (3, 0)]))",
+"[1, 0]"
+],
+[
+"list(map(lambda x: x + 1, [1, 2]))",
+"[2, 3]"
+],
+[
+"'a' in 'abc'",
+"True"
+],
+[
+"3 not in [1, 2]",
+"True"
+],
+[
+"None is None",
+"True"
+],
+[
+"None is not None",
+"False"
+],
+[
+"[a for a, b in [(1, 2, 3)]]",
+"ValueError: too many values to unpack (expected 2)"
+],
+[
+"[a for a, b in [(1,)]]",
+"ValueError: not enough values to unpack (expected 2, got 1)"
+],
+[
+"'abc'.startswith('a')",
+"True"
+],
+[
+"'abc'.upper()",
+"'ABC'"
+],
+[
+"'a,b'.split(',')",
+"['a', 'b']"
+],
+[
+"'-'.join(['a', 'b'])",
+"'a-b'"
+],
+[
+"any(x > 2 for x in [1, 2, 3])",
+"True"
+],
+[
+"all([])",
+"True"
+],
+[
+"[*range(3), 9]",
+"[0, 1, 2, 9]"
+],
+[
+"0x1F + 0b11 + 1_000",
+"1034"
+],
+[
+"1e-7",
+"1e-07"
+],
+[
+"1.5e300 * 1e10",
+"inf"
+],
+[
+"5 & 3 | 8 ^ 1",
+"9"
+],
+[
+"1 << 4 >> 2",
+"4"
+],
+[
+"~5",
+"-6"
+],
+[
+"divmod(-7, 2)",
+"(-4, 1)"
+],
+[
+"pow(2, 5)",
+"32"
+],
+[
+"str(1.0)",
+"'1.0'"
+],
+[
+"str(Vector((1, 2, 3)))",
+"'<Vector (1.0000, 2.0000, 3.0000)>'"
+],
+[
+"list(enumerate('ab'))",
+"[(0, 'a'), (1, 'b')]"
+],
+[
+"list(zip([1, 2], 'ab'))",
+"[(1, 'a'), (2, 'b')]"
+],
+[
+"list(reversed([1, 2]))",
+"[2, 1]"
+],
+[
+"range(1, 2, 0)",
+"ValueError: range() arg 3 must not be zero"
+],
+[
+"True + 1",
+"2"
+],
+[
+"-True",
+"-1"
+],
+[
+"1 +",
+"SyntaxError: invalid syntax (<expr>, line 1)"
+],
+[
+"(1, 2",
+"SyntaxError: '(' was never closed (<expr>, line 1)"
+],
+[
+"[1, 2)",
+"SyntaxError: closing parenthesis ')' does not match opening parenthesis '[' (<expr>, line 1)"
+],
+[
+"(1 2)",
+"SyntaxError: invalid syntax. Perhaps you forgot a comma? (<expr>, line 1)"
+],
+[
+"1 = 2",
+"SyntaxError: invalid syntax (<expr>, line 1)"
+],
+[
+"a b",
+"SyntaxError: invalid syntax (<expr>, line 1)"
+],
+[
+"foo(a b)",
+"SyntaxError: invalid syntax. Perhaps you forgot a comma? (<expr>, line 1)"
+],
+[
+"1 if 2",
+"SyntaxError: expected 'else' after 'if' expression (<expr>, line 1)"
+],
+[
+"'a",
+"SyntaxError: unterminated string literal (detected at line 1) (<expr>, line 1)"
+],
+[
+"01",
+"SyntaxError: leading zeros in decimal integer literals are not permitted; use an 0o prefix for octal integers (<expr>, line 1)"
+],
+[
+"1a",
+"SyntaxError: invalid decimal literal (<expr>, line 1)"
+],
+[
+"lambda",
+"SyntaxError: invalid syntax (<expr>, line 1)"
+],
+[
+"for x in y",
+"SyntaxError: invalid syntax (<expr>, line 1)"
+],
+[
+"$",
+"SyntaxError: invalid syntax (<expr>, line 1)"
+],
+[
+"?",
+"SyntaxError: invalid syntax (<expr>, line 1)"
+],
+[
+"1.5.foo",
+"AttributeError: 'float' object has no attribute 'foo'"
+],
+[
+"{1, 2, 2}",
+"{1, 2}"
+],
+[
+"f(x=1, 2)",
+"SyntaxError: positional argument follows keyword argument (<expr>, line 1)"
+]
+]

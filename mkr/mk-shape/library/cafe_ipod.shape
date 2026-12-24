@@ -1,0 +1,363 @@
+"""Table-top props of the rainy cafe: an iPod classic, a ceramic bud vase with a silver-dollar eucalyptus sprig, and a
+pair of white wired earbuds whose cord runs from the table's near edge into the iPod's headphone socket.
+
+    cafe_ipod      the iPod lying screen up. Origin = centre of the bottom face (the contact point on the table top),
+                   +X right, +Y the top edge (headphone socket side), +Z out of the screen. ONE mesh with 5 materials
+                   (acrylic, chrome, screen, click wheel, recessed slots) and the vertex colour layer `ipcol` that the
+                   screen and wheel materials read (the now-playing screen and the wheel marks are painted decals).
+    cafe_vase      the ceramic bud vase. Origin = centre of the foot on the table top, +Z up. Its child `sprig` is the
+                   eucalyptus (one mesh, 2 materials, vertex colour layer `ipleaf`), origin = centre of the vase mouth.
+    cafe_earbuds   the earbuds, built in the WORLD-ALIGNED cafe frame: place the root at the origin with yaw 0.
+
+Colours are blends of the palette slots (Kit.blend), fitted on Rose Pine Dawn; meshes, UV layers, vertex colours and the
+procedural materials reproduce the reference props."""
+import math
+
+import numpy as np
+
+
+# ============================================================================================================== maths
+def _rrect(cx, cy, w, h, r, n):
+    """Counter-clockwise rounded-rectangle outline: arcs BR, TR, TL, BL with n+1 points each (so consecutive arcs are
+    joined by the straight runs j = n, 2n+1, 3n+2, 4n+3 -> right, top, left, bottom)."""
+    r = max(min(r, 0.5 * w - 1e-7, 0.5 * h - 1e-7), 1e-7)
+    out = []
+    for ax, ay, a0 in ((cx + 0.5 * w - r, cy - 0.5 * h + r, -90.0), (cx + 0.5 * w - r, cy + 0.5 * h - r, 0.0),
+                       (cx - 0.5 * w + r, cy + 0.5 * h - r, 90.0), (cx - 0.5 * w + r, cy - 0.5 * h + r, 180.0)):
+        for k in range(n + 1):
+            a = math.radians(a0 + 90.0 * k / n)
+            out.append((ax + r * math.cos(a), ay + r * math.sin(a)))
+    return out
+
+
+def _circle(cx, cy, r, n):
+    return [(cx + r * math.cos(2 * math.pi * i / n), cy + r * math.sin(2 * math.pi * i / n)) for i in range(n)]
+
+
+# =============================================================================================================== iPod
+IPOD_L, IPOD_W, IPOD_T = 0.1035, 0.0618, 0.0105          # length (local Y), width (local X), thickness (local Z)
+IPOD_JACK_X, IPOD_HOLD_X = -0.0165, 0.0125               # local x of the headphone socket / hold switch (top edge)
+_ZC = -0.00015                                           # z (about the body centre) of the chrome wall's middle
+IPOD_PLUG = (IPOD_JACK_X, IPOD_L / 2, IPOD_T / 2 + _ZC)  # centre of the headphone socket opening, prop frame
+IPOD_PLUG_DIR = (0.0, 1.0, 0.0)                          # pointing out of the socket
+# the mesh is modelled about the body centre and moved up by half the thickness at the end (origin on the bottom face)
+_R = 0.0085                      # plan corner radius of the body
+_NA = 8                          # arc segments per corner of the body outline
+_WIN_W, _WIN_H, _WIN_R = 0.0510, 0.0390, 0.0040          # screen window (glass recess)
+_WIN_CY = 0.02685
+_WHL_CY, _WHL_R = -0.0210, 0.0195                        # click wheel centre / hole radius
+_ZT, _ZB = IPOD_T / 2, -IPOD_T / 2
+_ZR = _ZT - 0.00035              # click-wheel ring surface (just below the plate)
+_ZG = _ZR - 0.0004               # groove floor
+_ZBTN = _ZR + 0.0002             # centre button top rim
+_ZF = _ZT - 0.0004               # screen recess floor
+_PX = 0.126875                   # mm per UI pixel (40.6 mm active width / 320 px)
+_SCREEN = (320 * _PX * 1e-3, 240 * _PX * 1e-3)           # the active picture (m)
+
+
+def _ipod_colors(K):
+    b, s = K.blend, K.slot
+    return record(
+        acrylic=s("base"), chrome=b(hl_high=1.0, k=1.4), slot=s("muted"),
+        bezel=b(muted=1.0, k=1.25),
+        paper0=s("surface"), paper1=s("overlay"),
+        head0=s("base"), head1=b(surface=0.7, iris=0.3), rule=b(surface=0.5, iris=0.5),
+        play=s("rose"), title=s("subtle"), batt=s("subtle"), batt_in=b(base=0.85, iris=0.15), batt_fill=s("foam"),
+        art_frame=s("hl_med"), sky0=s("iris"), sky1=b(rose=0.7, hl_med=0.3, chroma=0.8, k=1.3),
+        sun=b(gold=0.8, surface=0.2, hue=10, chroma=1.1, k=1.1), hill=s("foam"), hill2=s("pine"),
+        artist=s("muted"), album=b(subtle=0.6, hl_high=0.4, k=1.25),
+        track=s("hl_med"), fill0=s("rose"), fill1=b(love=0.65, rose=0.35), knob=s("love"), knob_in=s("surface"),
+        time=s("muted"), icon=b(surface=0.5, iris=0.5), icon2=b(subtle=0.6, hl_high=0.4, k=1.25),
+        ring=s("hl_high"), ink=b(text=0.8, surface=0.2), groove=b(subtle=0.6, hl_high=0.4, k=1.3),
+        button=s("hl_med"))
+
+
+def _paint(bm, colour, col):
+    """Gives `colour` (one a face corner, in their order) `col` for every corner made since it was last brought up to date."""
+    colour += [col] * (sum(len(f) for f in bm.faces) - len(colour))
+
+
+WHITE = (1.0, 1.0, 1.0, 1.0)
+
+
+def _col_at(spec, x, y):
+    """Colour spec: linear rgba tuple, or ('g', (x0, y0), (x1, y1), rgba0, rgba1) linear gradient."""
+    if spec[0] != "g":
+        return spec
+    _, (x0, y0), (x1, y1), c0, c1 = spec
+    dx, dy = x1 - x0, y1 - y0
+    t = ((x - x0) * dx + (y - y0) * dy) / (dx * dx + dy * dy)
+    t = min(max(t, 0.0), 1.0)
+    return tuple(a * (1 - t) + b * t for a, b in zip(c0, c1))
+
+
+def _decal(bm, colour, shapes, org, z, mat):
+    """Flat painter's-algorithm decal.  shapes = [(polygon_mm [(x, y)], colour_spec, drop)] in paint order (later = on
+    top); the shapes are resolved into triangles that do not overlap, so the result is coplanar (no z-fighting).  Triangles
+    whose topmost shape has drop=True are discarded.  org = (x, y) in metres of mm-origin."""
+    _paint(bm, colour, WHITE)
+    V, T, over = geo.arrange([poly for poly, _c, _d in shapes], 1e-5)
+    made = {}
+    for tri, its in zip(T.tolist(), over):
+        _p, col, drop = shapes[max(its)]
+        if drop:
+            continue
+        for i in tri:
+            if i not in made:
+                made[i] = bm.vert((org[0] + V[i, 0] * 1e-3, org[1] + V[i, 1] * 1e-3, z))
+            colour.append(_col_at(col, V[i, 0], V[i, 1]))
+        bm.face([made[i] for i in tri], mat)
+
+
+def _pocket(bm, org, ex, ey, nrm, outline, depth, cham, mat, smooth=False):
+    """Cut-in pocket (walls + floor, faces looking into the void).  `outline(inset)` -> [(u, v)] CCW opening outline in
+    the wall plane through `org` (u along ex, v along ey, nrm = outward wall normal).  Returns the opening ring's vertices
+    (shared with the surrounding wall polygon) and points.  smooth=True (round sockets) shades the walls smooth with crisp
+    rims."""
+    def ring(inset, dep):
+        pts = [org + ex * u + ey * v - nrm * dep for (u, v) in outline(inset)]
+        return [bm.vert(p) for p in pts], pts
+    rings = [ring(0.0, 0.0), ring(cham, cham * 0.9), ring(cham, depth)]
+    pts = outline(0.0)
+    ax = org + ex * (sum(p[0] for p in pts) / len(pts)) + ey * (sum(p[1] for p in pts) / len(pts))
+    M = len(pts)
+    for (a, A), (b, B), up in ((rings[0], rings[1], 0.7), (rings[1], rings[2], 0.0)):
+        for j in range(M):
+            k = (j + 1) % M
+            d = ax - (A[j] + A[k] + B[k] + B[j]) / 4
+            d -= nrm * d.dot(nrm)
+            bm.face((a[j], a[k], b[k], b[j]), mat, smooth, facing=d + nrm * up)
+    bm.face(rings[2][0], mat, facing=nrm)
+    if smooth:                               # keep the countersink / bore / floor rims crisp
+        for r, _p in rings:
+            bm.sharp([(r[j], r[(j + 1) % M]) for j in range(M)])
+    return rings[0]
+
+
+def _boss(bm, org, ex, ey, nrm, outline, base_dep, top_dep, mat):
+    """Raised pad (hold-switch slider): walls facing away from its axis + top face."""
+    def ring(dep):
+        pts = [org + ex * u + ey * v - nrm * dep for (u, v) in outline(0.0)]
+        return [bm.vert(p) for p in pts], pts
+    (rb, B), (rt, T) = ring(base_dep), ring(top_dep)
+    pts = outline(0.0)
+    ax = org + ex * (sum(p[0] for p in pts) / len(pts)) + ey * (sum(p[1] for p in pts) / len(pts))
+    M = len(rb)
+    for j in range(M):
+        k = (j + 1) % M
+        d = (B[j] + B[k] + T[k] + T[j]) / 4 - ax
+        d -= nrm * d.dot(nrm)
+        bm.face((rb[j], rb[k], rt[k], rt[j]), mat, True, facing=d)
+    bm.face(rt, mat, facing=nrm)
+    bm.face(rb, mat, facing=-nrm)
+
+
+def _ui_shapes(c):
+    """Abstract now-playing screen (mm, origin = window centre, y up).  Painter's order."""
+    P = _PX
+
+    def X(px):
+        return (px - 160.0) * P
+
+    def Y(py):
+        return (120.0 - py) * P
+
+    def rr(x0, y0, x1, y1, r, n=4):
+        return [(X(px), Y(py)) for px, py in _rrect(0.5 * (x0 + x1), 0.5 * (y0 + y1), x1 - x0, y1 - y0, r, n)]
+
+    def cap(x0, y0, x1, y1, n=5):
+        return rr(x0, y0, x1, y1, 0.5 * (y1 - y0), n)
+
+    def circ(cx, cy, r, n=28):
+        return [(X(px), Y(py)) for px, py in _circle(cx, cy, r, n)]
+
+    def poly(*pp):
+        return [(X(px), Y(py)) for px, py in pp]
+
+    def grad(x0, y0, x1, y1, ca, cb):
+        return ("g", (X(x0), Y(y0)), (X(x1), Y(y1)), ca, cb)
+
+    wi, hi = _WIN_W * 1e3 - 0.6, _WIN_H * 1e3 - 0.6
+    return [
+        (_rrect(0, 0, wi, hi, _WIN_R * 1e3 - 0.3, 6), c.bezel, False),                              # bezel
+        (rr(0, 0, 320, 240, 4, 3), grad(0, 0, 0, 240, c.paper0, c.paper1), False),                  # paper-white bg
+        (rr(0, 0, 320, 28, 0.1, 1), grad(0, 0, 0, 28, c.head0, c.head1), False),                    # header
+        (rr(0, 28, 320, 30, 0.1, 1), c.rule, False),                                                # header rule
+        (poly((13, 8), (13, 21), (24, 14.5)), c.play, False),                                       # play glyph
+        (cap(116, 10, 204, 18.5), c.title, False),                                                  # title bar
+        (rr(268, 8, 298, 20, 3, 3), c.batt, False),                                                 # battery
+        (rr(270, 10, 296, 18, 1.6, 3), c.batt_in, False),
+        (rr(271.8, 11.8, 291.0, 16.2, 1.0, 2), c.batt_fill, False),
+        (rr(298, 11.5, 301.5, 16.5, 1.2, 2), c.batt, False),
+        (rr(14, 42, 108, 136, 2.5, 3), c.art_frame, False),                                         # album art frame
+        (rr(16, 44, 106, 134, 1.5, 3), grad(0, 44, 0, 100, c.sky0, c.sky1), False),                 # sky
+        (circ(61, 90, 21), c.sun, False),                                                           # sun
+        (poly((16, 134), (16, 108), (36, 99), (58, 108), (82, 97), (106, 105), (106, 134)), c.hill, False),
+        (poly((16, 134), (16, 121), (40, 114), (70, 123), (106, 116), (106, 134)), c.hill2, False),
+        (cap(126, 50, 268, 62), c.title, False),                                                    # title line
+        (cap(126, 72, 236, 81), c.artist, False),                                                   # artist line
+        (cap(126, 91, 252, 100), c.album, False),                                                   # album line
+        (cap(24, 164, 296, 173), c.track, False),                                                   # progress track
+        (cap(24, 164, 122, 173), grad(24, 0, 122, 0, c.fill0, c.fill1), False),                     # progress fill
+        (circ(122, 168.5, 7.0), c.knob, False),                                                     # knob
+        (circ(122, 168.5, 2.8), c.knob_in, False),
+        (cap(24, 183, 60, 189), c.time, False),                                                     # elapsed, remaining
+        (cap(260, 183, 296, 189), c.time, False),
+        (rr(132, 203, 146, 217, 3, 3), c.icon, False),                                              # footer icons
+        (rr(153, 203, 167, 217, 3, 3), c.icon2, False),
+        (rr(174, 203, 188, 217, 3, 3), c.icon, False),
+    ]
+
+
+def _wheel_shapes(c):
+    """Click-wheel ring face + printed marks (mm, origin = wheel centre).  The inner disc is dropped (button/groove)."""
+    ra0, ra1 = (_WHL_R - 0.00012) * 1e3, 9.8
+    ink = c.ink
+    S = [(_circle(0, 0, ra0, 72), c.ring, False), (_circle(0, 0, ra1, 72), c.ring, True)]
+
+    def bar(x0, y0, x1, y1):
+        return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+
+    def mir(pp):
+        return [(-x, y) for x, y in pp][::-1]
+    # MENU (4 glyph-like bars) - top
+    xs = (-2.0, -0.85, 0.2, 1.35)
+    for x, w in zip(xs, (0.55, 0.4, 0.5, 0.45)):
+        S.append((bar(x, 14.1, x + w, 15.5), ink, False))
+    # previous (bar + two left-pointing triangles) - left
+    S.append((bar(-16.5, -0.8, -16.1, 0.8), ink, False))
+    S.append(([(-15.9, 0.0), (-14.6, -0.85), (-14.6, 0.85)], ink, False))
+    S.append(([(-14.5, 0.0), (-13.2, -0.85), (-13.2, 0.85)], ink, False))
+    # next (mirrored) - right
+    S.append((mir(bar(-16.5, -0.8, -16.1, 0.8)), ink, False))
+    S.append((mir([(-15.9, 0.0), (-14.6, -0.85), (-14.6, 0.85)]), ink, False))
+    S.append((mir([(-14.5, 0.0), (-13.2, -0.85), (-13.2, 0.85)]), ink, False))
+    # play / pause - bottom
+    S.append(([(-2.0, -15.55), (-2.0, -14.05), (-0.6, -14.8)], ink, False))
+    S.append((bar(0.35, -15.5, 0.8, -14.1), ink, False))
+    S.append((bar(1.3, -15.5, 1.75, -14.1), ink, False))
+    return S
+
+
+def _ipod_mesh(c):
+    """Whole iPod in one mesh: materials 0 acrylic, 1 chrome, 2 screen, 3 click wheel, 4 recessed slots."""
+    bm = geo.Poly()
+    colour = []                                                           # `ipcol`: of every face corner
+    W, H, R, n = IPOD_W, IPOD_L, _R, _NA
+    Zt, Zb = _ZT, _ZB
+    M = 4 * (n + 1)
+    run = {n, 2 * n + 1, 3 * n + 2, 4 * n + 3}
+    j_top, j_bot = 2 * n + 1, 4 * n + 3
+    # ---- side profile: (inset, z); rings 0..13
+    rr_ = 0.00075
+    prof = [(rr_, Zt)]
+    for k in range(1, 5):
+        th = math.radians(90.0 * k / 4)
+        prof.append((rr_ * (1 - math.sin(th)), Zt - rr_ + rr_ * math.cos(th)))
+    zw = 0.0031
+    prof += [(0.0, zw), (0.00035, zw - 0.0002), (0.0, zw - 0.0004)]       # white wall end, parting groove (rings 5-7)
+    z_lo = -0.0030
+    prof.append((0.0, z_lo))                                             # ring 8: bottom of the straight chrome wall
+    rb = z_lo - Zb
+    for k in range(1, 6):
+        th = math.radians(90.0 * k / 5)
+        prof.append((rb * (1 - math.cos(th)), z_lo - rb * math.sin(th)))  # rings 9-13: back round-over
+    rings, outline = [], [_rrect(0, 0, W - 2 * d, H - 2 * d, R - d, n) for d, z in prof]
+    for (d, z), pts in zip(prof, outline):
+        rings.append([bm.vert((x, y, z)) for x, y in pts])
+    steps = [(0, False)] * 4 + [(0, True), (0, True), (1, True), (1, True)] + [(1, False)] * 5
+    WALL = 7                                                              # chrome wall step (pockets cut here)
+    for k, (mat, flat) in enumerate(steps):
+        for j in range(M):
+            if k == WALL and j in (j_top, j_bot):
+                continue
+            j1 = (j + 1) % M
+            bm.face((rings[k][j], rings[k + 1][j], rings[k + 1][j1], rings[k][j1]), mat, not (flat and j in run))
+    # ---- back (chrome)
+    bm.face(rings[-1], 1, facing=(0, 0, -1))
+    # ---- front plate with the screen window and the wheel hole
+    win_pts = _rrect(0, _WIN_CY, _WIN_W, _WIN_H, _WIN_R, 6)
+    whl_pts = _circle(0, _WHL_CY, _WHL_R, 72)
+    win_v = [bm.vert((x, y, Zt)) for x, y in win_pts]
+    whl_v = [bm.vert((x, y, Zt)) for x, y in whl_pts]
+    allv = list(rings[0]) + win_v + whl_v
+    for t in geo.tessellate([outline[0], win_pts, whl_pts]).tolist():
+        bm.face([allv[i] for i in t], 0, facing=(0, 0, 1))
+    # ---- screen recess (walls) + UI decal on its floor
+    fi = 0.0003
+    flo_pts = _rrect(0, _WIN_CY, _WIN_W - 2 * fi, _WIN_H - 2 * fi, _WIN_R - fi, 6)
+    flo_v = [bm.vert((x, y, _ZF)) for x, y in flo_pts]
+    Mw = len(win_v)
+    wrun = {6, 13, 20, 27}
+    for j in range(Mw):
+        k = (j + 1) % Mw
+        x, y = (sum(p[i] for p in (win_pts[j], win_pts[k], flo_pts[k], flo_pts[j])) / 4 for i in (0, 1))
+        bm.face((win_v[j], win_v[k], flo_v[k], flo_v[j]), 0, j not in wrun, facing=(-x, _WIN_CY - y, 0.7))
+    _decal(bm, colour, _ui_shapes(c), (0.0, _WIN_CY), _ZF, 2)
+    # ---- click wheel: recess wall, ring (+ printed marks), groove, button
+    ra0 = _WHL_R - 0.00012
+    geo.bm_lathe(bm, [(_WHL_R, Zt), (ra0, _ZR)], segs=72, mat=0, smooth=False, center=(0, _WHL_CY, 0), uv=False)
+    _decal(bm, colour, _wheel_shapes(c), (0.0, _WHL_CY), _ZR, 3)
+    groove = [(0.0098, _ZR), (0.0097, _ZG), (0.0090, _ZG), (0.0090, _ZBTN - 0.0003)]
+    geo.bm_lathe(bm, groove, segs=72, mat=3, smooth=False, center=(0, _WHL_CY, 0), uv=False)
+    _paint(bm, colour, c.groove)
+    btn = [(0.0090, _ZBTN - 0.0003)]
+    for k in range(1, 4):
+        a = math.radians(30.0 * k)
+        btn.append((0.0087 + 0.0003 * math.cos(a), _ZBTN - 0.0003 + 0.0003 * math.sin(a)))
+    for r in (0.0060, 0.0030, 0.0):
+        btn.append((r, _ZBTN + 0.0001 * (1 - (r / 0.0087) ** 2)))
+    geo.bm_lathe(bm, btn, segs=72, mat=3, smooth=True, center=(0, _WHL_CY, 0), uv=False)
+    _paint(bm, colour, c.button)
+    # ---- top edge: headphone socket + hold switch;  bottom edge: dock connector slot
+    zc = _ZC
+    ex, ey = geo.vec((1, 0, 0)), geo.vec((0, 0, 1))
+    top_n, bot_n = geo.vec((0, 1, 0)), geo.vec((0, -1, 0))
+
+    def jack(inset):
+        return _circle(IPOD_JACK_X, zc, 0.0022 - inset, 40)
+
+    def hold(inset):
+        return _rrect(IPOD_HOLD_X, zc, 0.0105 - 2 * inset, 0.0030 - 2 * inset, 0.0015 - inset, 4)
+
+    def dock(inset):
+        return _rrect(0.0, zc, 0.0215 - 2 * inset, 0.0030 - 2 * inset, 0.0010 - inset, 3)
+    top_org, bot_org = geo.vec((0, H / 2, 0)), geo.vec((0, -H / 2, 0))
+    holes_top = [_pocket(bm, top_org, ex, ey, top_n, jack, 0.0022, 0.0004, 4, smooth=True),
+                 _pocket(bm, top_org, ex, ey, top_n, hold, 0.0009, 0.00015, 4)]
+    holes_bot = [_pocket(bm, bot_org, ex, ey, bot_n, dock, 0.0018, 0.0002, 4)]
+    _boss(bm, top_org, ex, ey, top_n,
+          lambda i: _rrect(IPOD_HOLD_X - 0.0027, zc, 0.0042, 0.0019, 0.0009, 3), 0.0009, -0.0003, 1)
+    for j, holes, nrm in ((j_top, holes_top, top_n), (j_bot, holes_bot, bot_n)):
+        j1 = (j + 1) % M
+        outer = [(rings[k][i], (*outline[k][i], prof[k][1])) for k, i in ((WALL, j), (WALL + 1, j), (WALL + 1, j1), (WALL, j1))]
+        allv = [v for v, _p in outer] + [v for h, _p in holes for v in h]
+        for t in geo.tessellate([[(p[0], p[2]) for p in pts] for pts in [[p for _v, p in outer]] + [p for _h, p in holes]]).tolist():
+            bm.face([allv[i] for i in t], 1, facing=nrm)
+    _paint(bm, colour, WHITE)
+    bm.layer("ipcol", colour, "corner")
+    bm.V = bm.V + (0.0, 0.0, IPOD_T / 2)                                  # origin = centre of the bottom face
+    return bm
+
+
+name = kit.name
+root = kit.root
+K = kit.Kit(name, root, slots)
+c = _ipod_colors(K)
+body = K.to_obj("body", _ipod_mesh(c), kit.materials.cafe_ipod.ipod_materials(K, c))
+plug = K.empty("plug", loc=IPOD_PLUG, rot=(-math.pi / 2, 0.0, 0.0), kind="ARROWS", size=0.01, parent=body)
+bm = geo.Poly()
+geo.bm_box(bm, (IPOD_W, IPOD_L, IPOD_T), loc=(0.0, 0.0, IPOD_T / 2))
+col = K.collider(K.to_obj("col", bm))
+screen_c = [0.0, _WIN_CY, round(IPOD_T - 0.0004, 5)]
+use = {
+    "anchor": [{"name": "plug", "point": list(IPOD_PLUG), "dir": list(IPOD_PLUG_DIR), "object": plug.name}],
+    "look": [{"name": "plug", "point": list(IPOD_PLUG), "dir": list(IPOD_PLUG_DIR)},
+             {"name": "screen", "point": screen_c}],
+    "surface": [{"name": "screen", "center": screen_c, "normal": [0.0, 0.0, 1.0], "up": [0.0, 1.0, 0.0],
+                 "size": [round(_SCREEN[0], 5), round(_SCREEN[1], 5)]}],
+    "rest": [{"name": "top", "type": "plane", "center": [0.0, 0.0, IPOD_T], "normal": [0.0, 0.0, 1.0],
+              "size": [IPOD_W, IPOD_L]}],
+}
+kit.card(K.card(use=use, colliders=[{"type": "box", "object": col.name, "rnd": 0.002, "tag": name}],
+              origin="table_top", front="-Y"))

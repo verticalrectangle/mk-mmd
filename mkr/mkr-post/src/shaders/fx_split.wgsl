@@ -1,5 +1,5 @@
-// mkmmd.framefx.split: a broken digital signal. Each row's red, green and blue planes are rolled sideways by its own
-// whole-pixel shifts (np.roll along the row: the pixel at x shows the one at (x - shift) mod w); mkmmd.gpufx.split
+// framefx.split: a broken digital signal. Each row's red, green and blue planes are rolled sideways by its own
+// whole-pixel shifts (np.roll along the row: the pixel at x shows the one at (x - shift) mod w); split
 // hands over each row's three shifts, worked out by the CPU path's own code.
 
 struct Params {

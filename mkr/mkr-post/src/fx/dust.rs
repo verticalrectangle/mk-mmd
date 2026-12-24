@@ -1,4 +1,4 @@
-//! dust: a floor under a skin of dust that strokes are written in (mkmmd.core.dust; mkmmd.gpufx.dust works out each
+//! dust: a floor under a skin of dust that strokes are written in (dust; dust works out each
 //! frame's numbers; shaders/fx_dust.wgsl). Every pixel is taken back to the floor through `inv` (frame pixels to floor
 //! metres about the floor's middle); inside the floor's rectangle the page is drawn in two inks: the boards' seams, dim
 //! and broken under a fine uneven speckle of dust; the strokes laid by now as bands of bare board with the dust banked

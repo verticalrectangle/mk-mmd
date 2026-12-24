@@ -1,8 +1,10 @@
 //! What `mkr-post serve` reads: the output's setup (once, a JSON file) and one job per frame (a JSON line on stdin).
-//! Python (mkmmd/postgpu.py) writes both from the same objects mk post grades with, so every number here is what numpy
+//! Python (postgpu) writes both from the same objects mk post grades with, so every number here is what numpy
 //! uses: float32 constants as numpy rounds them, tables (the 1/255 table, the vignette, the grain) as numpy made them.
 
 use serde::Deserialize;
+
+pub use crate::fx::halation::Halation;
 
 pub use crate::fx::Op;
 
@@ -13,12 +15,15 @@ pub struct Setup {
     pub size: [u32; 2],
     /// "graded": the screen type is laid on before the grade; "over": over the graded picture.
     pub screen: String,
-    /// 256 floats: v / 255 as numpy makes it (mkmmd.post.read).
+    /// 256 floats: v / 255 as numpy makes it (post.read).
     pub lut: Vec<f32>,
-    /// w * h float32 (little endian): mkmmd.post.Grade.vig.
+    /// w * h float32 (little endian): post.Grade.vig.
     pub vignette: String,
     pub grain: Grain,
     pub grade: Grade,
+    /// The grades some of its frames have instead, or fade to (Job::span).
+    #[serde(default)]
+    pub spans: Vec<Look>,
     /// No screen type and no grade: the picture the ops leave, quantised (kernel parity tests).
     #[serde(default)]
     pub plain: bool,
@@ -32,7 +37,25 @@ pub struct Setup {
     pub yuv: bool,
 }
 
-/// mkmmd.post.Grade.grain: `count` frames of w * h float32 in one file, frame k uses k % count.
+/// A grade with its own vignette and grain (post.Spans).
+#[derive(Debug, Clone, Deserialize)]
+pub struct Look {
+    pub grade: Grade,
+    pub vignette: String,
+    pub grain: Grain,
+}
+
+/// A frame in a span: which of `Setup::spans`, how far it is there (1: all of it), and that grade as this frame has it when
+/// a breathing palette mixes its colours.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Span {
+    pub look: usize,
+    pub weight: f32,
+    #[serde(default)]
+    pub grade: Option<Grade>,
+}
+
+/// post.Grade.grain: `count` frames of w * h float32 in one file, frame k uses k % count.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Grain {
     pub file: String,
@@ -49,6 +72,8 @@ pub struct Grade {
     pub contrast: f32,
     pub split: Option<Split>,
     pub floor: Option<Floor>,
+    #[serde(default)]
+    pub halation: Option<Halation>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -84,8 +109,11 @@ pub struct Job {
     pub raw: Option<String>,
     #[serde(default)]
     pub layer: Option<String>,
+    /// Craft type over the effects: laid on the screen layer, and treated as it is.
+    #[serde(default)]
+    pub craft: Vec<crate::fx::craft::Laid>,
     /// The negative type's layer (`negative = true` screen type: only its alpha, the coverage, is read), when the frame
-    /// has any: it inverts the picture under it, after the screen layer is laid (mkmmd.core.screentype.composite).
+    /// has any: it inverts the picture under it, after the screen layer is laid (screentype.composite).
     #[serde(default)]
     pub negative: Option<String>,
     /// The keep mask, when it applies to this frame.
@@ -93,8 +121,17 @@ pub struct Job {
     pub keep: Option<String>,
     #[serde(default)]
     pub ops: Vec<Op>,
+    /// This frame as finished before its grade (its type on it, what goes over the grade beside it) is kept under this name,
+    /// for a `turn` later in the run.
+    #[serde(default)]
+    pub kept: Option<String>,
+    /// This frame as finished before its grade turned as a page (the loop's wrap) over the one its plate names (`held`).
+    #[serde(default)]
+    pub turn: Option<crate::fx::page::Page>,
     #[serde(default)]
     pub grade: Option<Grade>,
+    #[serde(default)]
+    pub span: Option<Span>,
     #[serde(default)]
     pub finished: Option<Finished>,
 }

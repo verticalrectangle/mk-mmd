@@ -88,6 +88,7 @@ impl Gpu {
     /// hands its frames over on the device it drew them with. The caller holds the GPU lock; what the kernels may use
     /// is read from the device's features.
     pub fn from_device(device: wgpu::Device, queue: wgpu::Queue, adapter: wgpu::AdapterInfo) -> Gpu {
+        crate::fx::forget_staged();
         let f = device.features();
         let stamps = wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
         Gpu {

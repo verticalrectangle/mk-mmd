@@ -1,0 +1,3156 @@
+"""convertible_80s: a 1980s American convertible, built procedurally (no downloaded model, no textures), made for
+night-highway scenes. Generic and unbadged, modelled in proportion on a 1984-86 Dodge 600 convertible (see
+docs/modelling.md for how: the body is ONE lofted, subdivided shell, every other piece a profile, sweep or lathe): long flat
+hood and deck, a shoulder crease along the whole side, flush rectangular headlamps beside a barred grille, a full-width
+ribbed tail-lamp band, swept rubber bumpers with end caps, a two-tone body split at the rub strip, 15 inch turbine alloys, a
+folded soft top under a padded boot, pleated bucket seats, a digital cluster, a cassette deck and a 2-spoke wheel.
+
+    [[prop]]
+    name = "car"
+    card = "library:convertible_80s"
+    slots = {body = "iris"}          # optional recolour by role (below)
+
+Frame: Z up, ground z = 0, origin = the car's centre on the ground, FORWARD -Y, the driver on +X (left-hand drive).
+Metres. Length 4.59, width 1.73 (mirrors 1.99), wheelbase 2.62, track 1.46, tyre radius 0.31, shoulder crease 0.83, door
+top 0.915, hood 0.80 at the nose to 0.99 at its rear edge, the glass from 0.925 at y -0.65 up to a header at 1.32 (44 degrees).
+`card = "library:car_mockup"` can be swapped for this card: every name the pipeline reads is the same.
+
+Card keys (all in the prop's local frame)
+  size, origin ("floor_center"), front ("-Y"), slots (the colour roles, below)
+  use.sit      driver (+X) and passenger (-X): hip, facing, seat_z, floor_z, pelvis_deg, back_deg (the backrest
+               recline: the sitter leans back by it). `hip` is where the pose stage puts the hips before it tips the
+               pelvis (which moves the joints ~3.5 cm toward the nose), so it is 3.5 cm behind the final joint: the
+               joint ends 15 cm above the cushion top, centred on the seat.
+  use.feet     driver / passenger: L, R ankle positions (x, y), floor_z
+  use.grip     wheel: a ring (center, axis toward the driver, radius, tube) riding the object `<name>_wheel`
+  use.rest     sill_L, sill_R: the door-top edges (x +-0.805) a hand rests on
+  use.look     road, mirror (rear-view mirror glass), dash (the cluster), cassette (the slot), headlamp_L / _R, tail
+  use.surface  flat faces for kinetic type: speed (the digital speed readout), bars (the bar graph area), cluster (the
+               whole display), radio (the radio's window), cassette_label (rides the cassette object), plate_front,
+               plate_rear. Each: center, normal (faces the viewer), up (the text's up), size [w, h]. `speed` also has
+               `grid`: the digit cells of its unlit ghost segments, columns 3 side by side at `pitch` 0.0417 m (cell k
+               centred (k - 1) * pitch from the surface centre, u to the viewer's right), digits `digit_width` 0.034 by
+               `digit_height` 0.052 m, `stroke` 0.0062, two decimal dots; a right-aligned numeral ends at the right
+               edge of the last digit, (pitch - digit_width) / 2 = 0.0038 m inside the cell.
+               The unlit cells (role vfd_ghost) are a faint hint, ~9 % of a lit cell's displayed brightness.
+               The cluster glass lies on the dash at the brow, facing the driver and UP (cluster/speed/bars normal (0, 0.34, 0.94),
+               their `up` (0, -0.94, 0.34) runs forward up the glass): a text on `car:speed` reads from the driver's seat and
+               from over his shoulder, and the hood over it is a low dark hump (crest 6.6 cm over the dash lip).
+  use.anchor   slot (the cassette slot: point, dir of insertion), mirror (rear-view mirror), and the cabin's handles
+               and pulls (shifter, handbrake, console_lid, armrest_L/R, door_pull_L/R, lock_pin_L/R)
+  colliders    boxes on hidden objects `<name>_col_cushion_<side>`, `_col_back_<side>`, `_col_headrest_<side>`
+               (side = driver | passenger), `_col_door_L`, `_col_door_R`, `_col_dash`, `_col_console`,
+               `_col_floor`, `_col_tunnel`, `_col_windshield`, `_col_rear_cushion`, `_col_rear_back`, plus a `ring`
+               on the wheel
+  wheels       the four road wheels: {object, radius, axis} (the vehicles stage spins them about the local axis, +X: the
+               car's left; a positive turn rolls the tyre forward)
+  steering     {object: "<name>_wheel", axis (local), ratio}: the vehicles stage turns the object; hands that
+               `ride = "<name>_wheel"` turn with it
+  lights       the real light objects: headlamps (spots at the flush lamps), tail lamps, dash glow
+  params       the animatable properties and their defaults
+
+Animatable state: custom properties on the prop root, driving the parts (key them with `[[key]] target = "car"
+prop = "lamps" keys = [[t, v], ...]`):
+  lamps   0..1  the fixed headlamps: 0 off; at 1 the lenses glow and the two spot lights are on. They come up with a short
+                warm-up flicker (a filament finding its feet) between about 0.15 and 0.9, so a ramp from 0 to 1 over 0.4 s
+                reads as a switch being thrown
+  brake   0..1  brake lamps (the tail band and the tail lights)
+  tails   0..1  the running level of the tail band and the side markers (0.35)
+  dash_on 0..1  the digital displays, the indicator lights, the dash glow light
+  tape    0..1  the cassette: 0 held out in front of the slot, 1 pushed in
+  bars    0..1  the bar graph level of the cluster
+  visors  0..1  the sun visors (the object `<name>_visors`: both pads, their pivot rods and clips) turn about their rods:
+                0 flipped up, level with the header and pointing back (the default: under a folded top a real visor is
+                stowed, and a camera over the hood sees the faces), 1 down against the glass. The object can also be
+                hidden by a project key: `[[key]] target = "car_visors" prop = "hide_render" keys = [[0, 1]]`
+
+The windshield is clear glass (a slight cool tint, a soft reflection only at grazing angles: no white patch from an area light).
+The dash pad, its hood and the door-top rolls are a dark charcoal vinyl (`vinyl_dark`); the seats' and doors' inserts are the
+tan `interior`.
+
+Colour roles (`slots` of the prop; a palette slot name, a hex, or a blend "gold:5,rose:3,overlay:2"): body (love),
+lower (muted: the two-tone below the rub strip at z 0.43, and the bumpers), stripe (gold: the pinstripes and cassette stripe), trim (text: bright
+metal), rubber (base: the darkest slot, never pure black), interior (a warm tan), display (foam), headlamp (text),
+taillamp (love), glass (foam), wheel (subtle), boot (overlay:3,base:2).
+"""
+import math
+
+import numpy as np
+
+# ------------------------------------------------------------------------------------------------------ overall
+LENGTH = 4.59                       # bumper tip to bumper tip
+WIDTH = 1.73                        # body, without mirrors
+HALF_W = WIDTH / 2
+Y_FRONT, Y_REAR = -LENGTH / 2, LENGTH / 2         # bumper tips
+Y_NOSE, Y_TAIL = -2.21, 2.21                      # body panels: the face of the nose, the face of the tail panel
+WHEELBASE = 2.62
+AXLE_F, AXLE_R = -WHEELBASE / 2, WHEELBASE / 2    # y of the axles (overhangs 0.98 front and rear)
+TRACK = 1.46                                      # centre to centre of the tyres
+TYRE_R, TYRE_W = 0.31, 0.205                      # 195/60R15
+RIM_R = 0.1905                                    # 15 inch rim: the tyre's inner radius
+WHEEL_Z = TYRE_R                                  # wheel centre height: the tyre stands on z = 0
+WHEEL_X = TRACK / 2
+ARCH_R = TYRE_R + 0.05                            # wheel opening radius: 5 cm round the tyre, then the flared lip
+Z_RUB = 0.44                                      # the rub strip crease: the paint splits here (two-tone), the rubber strip sits on it
+Z_SHOULDER = 0.83                                 # the shoulder crease: one horizontal line along the whole side
+Z_BELT = 0.915                                    # door top (the sill the passenger's arm rests on)
+Z_COWL = 0.99                                     # the hood's rear edge, the highest point of the body
+Z_GLASS = 0.925                                   # the foot of the windshield glass and the dash pad's top at the glass
+Z_HOOD_NOSE = 0.80                                # hood height at the nose (it rises to Z_COWL at the cowl)
+Z_DECK = 0.876                                    # deck lid top on the centre line
+Y_COWL = -0.65                                    # foot of the windshield glass: where the cockpit opening starts
+Y_HOOD_REAR = -0.74                               # the hood's rear edge; the cowl (wiper well) drops from it to the glass
+Y_DOOR_FRONT = -0.68                              # the door's front shut line
+Y_BOOT = 1.15                                     # where the rear clip (deck, boot compartment) starts
+Y_DOOR_REAR = 0.62                                # the door's rear shut line (the body wall continues to Y_BOOT)
+X_BELT_OUT = 0.835                                # outer edge of the door top (the sides lean in above the crease)
+WALL_T = 0.06                                     # thickness of the door / quarter wall at the belt
+X_WALL_IN = X_BELT_OUT - WALL_T                   # inner face of the wall: 0.775
+FLOOR_Z = 0.23                                    # carpet height
+# windshield: a plane from the cowl up to the header
+WS_BASE = (Y_COWL, Z_GLASS)                       # (y, z) at the foot of the glass
+WS_TOP = (-0.24, 1.32)                            # (y, z) of the header rail (the A-pillar measured on a side-on photo: 44 deg)
+WS_HALF_W_BASE, WS_HALF_W_TOP = 0.76, 0.70        # half width at the cowl / at the header (outer edge of the frame)
+WS_FRAME = 0.05                                   # frame member width: the A-pillars and the header, body colour
+WS_RAKE_DEG = math.degrees(math.atan2(WS_TOP[1] - WS_BASE[1], WS_TOP[0] - WS_BASE[0]))   # from horizontal (~44)
+VISOR_FLIP_DEG = 180.0 - WS_RAKE_DEG              # a sun visor turns this far about its rod from hanging on the glass to level, pointing back (~136)
+# hood profile (y, z) on the centre line: the long flat hood, rolling over at the nose
+HOOD_PROFILE = ((Y_NOSE, Z_HOOD_NOSE), (-2.11, 0.84), (-1.71, 0.92), (-1.31, 0.956), (-0.9, 0.978), (Y_HOOD_REAR, Z_COWL),
+                (-0.695, 0.962), (Y_COWL, Z_GLASS + 0.005))
+
+
+def hood_z(y):
+    """Height of the hood and cowl surface on the centre line at y (piecewise linear through HOOD_PROFILE)."""
+    pts = HOOD_PROFILE
+    if y <= pts[0][0]:
+        return pts[0][1]
+    for (y0, z0), (y1, z1) in zip(pts[:-1], pts[1:]):
+        if y <= y1:
+            return z0 + (z1 - z0) * (y - y0) / (y1 - y0)
+    return pts[-1][1]
+
+
+# ------------------------------------------------------------------------------------------------------ the cabin
+SEAT_X = 0.42                                     # driver +X, passenger -X (a passenger's shoulder is ~0.29 m from the door top)
+CUSHION_TOP = 0.49                                # seat surface at the hip (contoured cushion, lowest point)
+convertible_HIP_Y = 0.15
+HIP_Z = CUSHION_TOP + 0.15                        # hip joint 15 cm above the cushion
+CUSHION_Y = (-0.12, 0.41)                         # front edge, back edge of the front cushion
+CUSHION_W = 0.50
+BACK_BASE_Y = 0.21                                # y of the backrest's FRONT surface where it meets the cushion top (z = CUSHION_TOP);
+                                                  # at hip height it is ~10 cm behind the hip joint (the sitter's back lies on it)
+BACK_RECLINE_DEG = 16.0                           # backrest tilt from vertical (top toward +Y)
+convertible_BACK_H = 0.60                                     # height of the backrest pad above the cushion
+HEADREST_Z = (1.08, 1.25)
+REAR_SEAT_Y = (0.58, 1.02)                        # rear bench cushion: front edge, back edge
+REAR_SEAT_TOP = 0.46
+REAR_SEAT_W = 1.22
+REAR_BACK_RECLINE_DEG = 22.0
+# steering wheel: ring about C with normal A pointing at the driver and up
+convertible_WHEEL_C = (SEAT_X, -0.155, 0.99)                  # rim centre (shoulder to rim ~0.41 m: the elbows stay bent)
+WHEEL_COL_DEG = 22.0                              # column rake: the wheel plane is 22 deg off vertical
+convertible_WHEEL_AXIS = (0.0, math.cos(math.radians(WHEEL_COL_DEG)), math.sin(math.radians(WHEEL_COL_DEG)))
+WHEEL_R, WHEEL_TUBE = 0.19, 0.017                 # rim radius (to the tube's centre), tube radius
+STEER_RATIO = 14.0
+# dash (instrument panel): profile in (y, z) pulled across the cabin width
+DASH_X = X_WALL_IN                                # fills the cabin between the door panels
+DASH_TOP_Y = (Y_COWL, -0.36)                      # the pad: from the cowl back to the lip
+DASH_TOP_Z = (Z_GLASS, Z_GLASS + 0.025)
+BINNACLE_C = (SEAT_X, -0.416, 0.975)              # centre of the cluster glass: lying on the pad at the brow, its near edge 6 mm above the rolled lip
+BINNACLE_TILT_DEG = 70.0                          # the glass faces the driver and UP (its normal is 70 degrees above horizontal, the glass 20 above it),
+                                                  # so the hood over it stays a low hump (the pad's lip is at 0.95, the hood's crest at ~1.01): it reads
+                                                  # as a dash-top binnacle from the hood and front cameras and leaves the driver's chest and face clear
+CLUSTER_SIZE = (0.34, 0.11)                       # glass panel (w, h)
+DASH_GLOW_AT = (SEAT_X, -0.165, 1.045)            # the point light that stands for the cluster's glow on the driver (above the pad, in front of the wheel hub)
+DECK_FACE_Y = -0.30                               # y of the deck's face plate
+DECK_Z = 0.80                                     # slot height
+SLOT_C = (0.0, DECK_FACE_Y, DECK_Z)               # cassette slot centre; a cassette goes in along -Y
+CASSETTE = (0.100, 0.064, 0.012)                  # standard compact cassette (x, y, z)
+TAPE_OUT_Y = DECK_FACE_Y + 0.032 + 0.045          # centre y of the cassette held out in front of the slot (tape = 0)
+TAPE_IN_Y = DECK_FACE_Y + 0.032 - 0.058           # fully inserted (tape = 1): 6 mm of it shows
+# console between the seats
+CONSOLE_X = 0.14                                  # half width
+CONSOLE_Y = (-0.30, 0.66)
+CONSOLE_Z = 0.58                                  # top of the front part (the armrest lid is higher)
+# rest edges (door top) and look points
+SILL_X = X_BELT_OUT - WALL_T / 2                  # centre of the door top (0.805)
+SILL_Y = (-0.55, 0.38)
+LOOK_ROAD = (0.0, -30.0, 1.2)
+MIRROR_C = (0.0, -0.26, 1.205)                    # rear-view mirror glass centre (its housing clears the glass by ~1 cm)
+# fixed flush headlamps: a bezel with two clear lenses on the fascia either side of the grille; the spot lights sit at the lens
+HEADLAMP_X = 0.515                                # centre of each lamp (+X driver side, -X passenger side)
+HEADLAMP_Z = 0.672
+# plates (US size) as surfaces
+PLATE_SIZE = (0.305, 0.152)
+PLATE_FRONT = (0.0, Y_FRONT - 0.004, 0.40)        # centre; faces -Y (on the bumper face)
+PLATE_REAR = (0.0, Y_REAR + 0.004, 0.40)          # centre; faces +Y
+# ------------------------------------------------------------------------------------------------------ materials
+# One index per material role; every part's mesh carries these as its per-face material index. The builder
+# (convertible.py) turns each role into a Blender material coloured from the palette.
+MATS = (
+    "paint",          # body paint: clear coat, two-tone below a pinstripe (shader, object-space z)
+    "underbody",      # dark matte: wheel-arch roofs, underside, anything nobody should see lit
+    "chrome",         # bright trim: bumper caps, window frame, mirrors, handles, grille bars, tail pipe
+    "rubber",         # black rubber (the darkest slot, never pure black): bumper strips, rub strip, seals, wipers
+    "tyre",           # tyre
+    "alloy",          # wheel alloy
+    "glass",          # windshield (transparent, reflective)
+    "lens_head",      # headlamp lens: clear, lights up with `lamps`
+    "lamp_tail",      # tail-lamp band: red, glows, brighter with `brake`
+    "lamp_amber",     # side marker / turn signal lenses
+    "plate",          # blank licence plates
+    "vinyl",          # upholstery: seats, door panel tops (warm tan)
+    "vinyl_dark",     # dash pad, door-top rolls, darker upholstery
+    "carpet",         # floor, lower door panels
+    "trim_dark",      # dark plastic: vents, knob bezels, pedals, console body
+    "wood",           # simulated woodgrain accents
+    "steering",       # steering wheel rim and pad
+    "deck_face",      # cassette deck face plate
+    "vfd_ghost",      # unlit display segments (dim, driven by dash_on)
+    "vfd_lit",        # lit display elements and bar graph cells (driven by dash_on and the bar level)
+    "display_glass",  # dark glass behind the displays
+    "ind_a",          # warning light: gold
+    "ind_b",          # warning light: pine
+    "ind_c",          # warning light: love
+    "cassette",       # cassette shell
+    "label",          # cassette label paper
+    "stripe_a",       # label stripes
+    "stripe_b",
+    "stripe_c",
+    "boot",           # padded top boot (folded soft top cover)
+    "mirror_glass",   # mirror glass
+    "seam",           # panel gap lines
+    "bumper",         # the bumper's body: the lower paint colour, a little duller than the body
+)
+convertible_M = {name: convertible_i for convertible_i, name in enumerate(MATS)}
+
+
+# ------------------------------------------------------------------------------------------------------ helpers
+def unit(v):
+    n = math.sqrt(sum(c * c for c in v))
+    return tuple(c / n for c in v)
+
+
+def cross(a, b):
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+def plane_frame(normal, up_hint=(0.0, 0.0, 1.0)):
+    """(normal, up, right) of a surface facing `normal` with its top edge toward `up_hint`: right = up x normal, the
+    direction a viewer in front of the surface sees to the right (the card's use.surface convention)."""
+    n = unit(normal)
+    d = sum(a * b for a, b in zip(up_hint, n))
+    up = unit(tuple(a - d * b for a, b in zip(up_hint, n)))
+    return n, up, unit(cross(up, n))
+
+
+def tilt_normal(tilt_deg, toward=(0.0, 1.0, 0.0)):
+    """Unit normal facing `toward` (default +Y, the driver) and tipped up by tilt_deg."""
+    t = math.radians(tilt_deg)
+    return unit((toward[0] * math.cos(t), toward[1] * math.cos(t), math.sin(t)))
+
+
+CLUSTER_FRAME = plane_frame(tilt_normal(BINNACLE_TILT_DEG))     # normal, up, right of the cluster face
+
+
+# An animated or separately posed piece: its mesh in its own frame, the frame's origin in the car frame, and the
+# base rotation of the frame (Blender XYZ euler, degrees).
+def Part(mesh, origin, rot):
+    return record(mesh=mesh, origin=origin, rot=rot)
+
+
+def grid(origin, u, v, nu=1, nv=1, uv=True, mat=0):
+    """Flat patch from `origin` spanned by vectors u and v (normal = u x v), nu x nv cells. uv in 0..1."""
+    origin, u, v = (np.asarray(a, float) for a in (origin, u, v))
+    s = np.linspace(0, 1, nu + 1)
+    t = np.linspace(0, 1, nv + 1)
+    S, Tt = np.meshgrid(s, t, indexing="ij")
+    V = origin + S[..., None] * u + Tt[..., None] * v
+    idx = np.arange((nu + 1) * (nv + 1)).reshape(nu + 1, nv + 1)
+    Q = np.stack([idx[:-1, :-1], idx[1:, :-1], idx[1:, 1:], idx[:-1, 1:]], -1).reshape(-1, 4)
+    UV = np.stack([S, Tt], -1).reshape(-1, 2) if uv else None
+    return geo.Mesh(V.reshape(-1, 3), Q, UV=UV, mat=mat)
+
+
+def quad_in_plane(center, normal, up, size, mat=0, uv=True):
+    """One flat rectangle (w, h) centred at `center` facing `normal`, its top edge toward `up`; uv 0..1 with (0, 0) at
+    the bottom left as seen from the front."""
+    n = np.asarray(normal, float)
+    n = n / np.linalg.norm(n)
+    up = np.asarray(up, float)
+    up = up - n * (up @ n)
+    up /= np.linalg.norm(up)
+    right = np.cross(up, n)                                      # a viewer in front sees this to the right
+    w, h = size
+    o = np.asarray(center, float) - right * w / 2 - up * h / 2
+    return grid(o, right * w, up * h, 1, 1, uv=uv, mat=mat)
+
+
+Mesh = geo.Mesh
+EX, EY, EZ = np.eye(3)
+# ======================================================================================================== the numbers
+CC = np.array(BINNACLE_C, float)                                  # centre of the cluster glass
+CN, CU, CR = (np.array(convertible_dash_v, float) for convertible_dash_v in CLUSTER_FRAME)          # its normal, up and right (= -X)
+CW, CH = CLUSTER_SIZE
+convertible_dash_LIFT = 0.0006                                                       # display elements above the glass
+TEXT_LIFT = 0.0012                                                  # the card's text surfaces above the glass
+WHEEL_C = np.array(convertible_WHEEL_C, float)
+WHEEL_AXIS = np.array(convertible_WHEEL_AXIS, float)
+R_WHEEL = geo.rotation_between((0.0, 0.0, 1.0), WHEEL_AXIS)           # wheel frame (local +Z = column axis) -> car
+DY = DECK_FACE_Y                                                  # the deck's face plane
+SLOT_Z = DECK_Z - 0.0066                                          # the slot is centred on the inserted cassette body
+WIN_Z = 0.8535                                                      # radio window centre
+DECK_LIFT = 0.0006
+YC, ZC = Y_COWL, Z_GLASS                                         # the pad at the foot of the windshield glass
+YL, ZK = DASH_TOP_Y[1], DASH_TOP_Z[1]                           # the brow's front and the pad's highest point
+YW = YC - 0.020                                                     # the dash's back wall: it meets the body's cowl lip, 2 cm behind the glass foot
+YB = YL - 0.035                                                     # the band face under the brow
+PAD_SLOPE = (ZK - ZC) / (YL - YC)                                   # the pad plane rises toward the driver
+HOOD_BACK = 0.004                                                   # the pod's face is this far behind the glass
+# the dash face, as heights under the pad's top (ZK): the brow's underside, the band (its foot is a crease), the shelf, the
+# three control points of the lower (glove box) panel, which lie on one plane
+Z_BROW = ZK - 0.040
+Z_BAND = (ZK - 0.130, ZK - 0.085)
+Z_SHELF = ZK - 0.160
+Z_LOW = (ZK - 0.340, ZK - 0.270, ZK - 0.200)
+Z_BAND_C = 0.5 * (Z_BAND[0] + Z_BROW)                               # the middle of the band: the wood panel, the end vents
+# the windshield plane (y, z): along the glass and into the cabin
+_G0, _G1 = np.array(WS_BASE, float), np.array(WS_TOP, float)
+GLASS_LEN = float(np.hypot(*(_G1 - _G0)))
+_GD = (_G1 - _G0) / GLASS_LEN
+_GN = np.array([_GD[1], -_GD[0]])
+
+
+def _euler_xyz(R):
+    """Blender XYZ euler (degrees) of a rotation matrix: R = Rz Ry Rx."""
+    b = -math.asin(max(-1.0, min(1.0, R[2, 0])))
+    if abs(math.cos(b)) > 1e-6:
+        a, c = math.atan2(R[2, 1], R[2, 2]), math.atan2(R[1, 0], R[0, 0])
+    else:
+        a, c = math.atan2(-R[1, 2], R[1, 1]), 0.0
+    return tuple(round(math.degrees(t), 9) + 0.0 for t in (a, b, c))
+
+
+WHEEL_ROT = _euler_xyz(R_WHEEL)                                     # (-68, 0, 0)
+
+
+def convertible_dash_lst(v):
+    return [float(x) for x in v]
+
+
+# ===================================================================================================== small builders
+def _unit(v):
+    v = np.asarray(v, float)
+    return v / np.linalg.norm(v)
+
+
+def _frame(normal, up):
+    """(right, up, normal) unit vectors, right x up = normal; `up` is made perpendicular to `normal`."""
+    n = _unit(normal)
+    u = np.asarray(up, float)
+    u = _unit(u - n * (u @ n))
+    return np.cross(u, n), u, n
+
+
+def _place(mesh, origin, fr, z0=0.0):
+    """A mesh built in a local frame (x right, y up, z out of the face) put on a surface: its local origin goes to
+    `origin + n * z0` (a negative z0 sinks the back of a panel into the surface)."""
+    r, u, n = fr
+    return mesh.apply(np.stack([r, u, n], 1), np.asarray(origin, float) + n * z0)
+
+
+def _to3(pts, origin, fr, w=0.0):
+    """2D points (m, 2) in a frame's (right, up) plane, `w` along its normal, as 3D points."""
+    r, u, n = fr
+    pts = np.asarray(pts, float)
+    return np.asarray(origin, float) + pts[:, :1] * r + pts[:, 1:2] * u + w * n
+
+
+def _pillow(outline, height, r, n=3, dome=(0.0, 0.0), rings=2, mat=0):
+    """A closed slab over the 2D `outline`: z from 0 to `height`, both edges rolled over with radius r, the back (z = 0)
+    and the face (z = height) flat or domed by `dome` = (back, face)."""
+    r = min(r, height / 2 - 1e-6)
+    a = np.linspace(0.0, 0.5 * math.pi, n + 1)
+    prof = [(r * (1 - math.sin(t)), r * (1 - math.cos(t))) for t in a]
+    prof += [(r * (1 - math.cos(t)), height - r + r * math.sin(t)) for t in a]
+    R = geo.offset_rings(outline, prof)
+    return geo.cage(R, closed=True, caps=("fan", "fan"), cap_axes=((0, 0, -1), (0, 0, 1)), cap_bulge=dome, cap_rings=rings,
+                  mat=mat)
+
+
+def _rects(C, w, h, r, u, mat):
+    """Flat rectangles (centres C (k, 3), widths w, heights h) in the plane spanned by r and u, facing r x u."""
+    C = np.atleast_2d(np.asarray(C, float))
+    k = len(C)
+    w = np.broadcast_to(np.asarray(w, float), (k,))[:, None]
+    h = np.broadcast_to(np.asarray(h, float), (k,))[:, None]
+    dr, du = np.asarray(r, float) * 0.5, np.asarray(u, float) * 0.5
+    V = np.stack([C - dr * w - du * h, C + dr * w - du * h, C + dr * w + du * h, C - dr * w + du * h], 1)
+    return Mesh(V.reshape(-1, 3), np.arange(4 * k).reshape(k, 4), mat=mat)
+
+
+def _poly(P, n, mat):
+    """One flat convex polygon (m, 3) wound to face `n`."""
+    P = np.asarray(P, float)
+    m = len(P)
+    area = sum(np.cross(P[i], P[(i + 1) % m]) for i in range(m))
+    if area @ np.asarray(n, float) < 0:
+        P = P[::-1]
+    if m == 4:
+        return Mesh(P, [[0, 1, 2, 3]], mat=mat)
+    return Mesh(P, None, np.stack([np.zeros(m - 2, int), np.arange(1, m - 1), np.arange(2, m)], 1), mat=mat)
+
+
+def _discs(C, radius, r, u, mat, sides=10):
+    """Flat discs (triangle fans) at the centres C (k, 3), facing r x u."""
+    C = np.atleast_2d(np.asarray(C, float))
+    k = len(C)
+    t = 2 * math.pi * np.arange(sides) / sides
+    ring = C[:, None, :] + radius * (np.cos(t)[None, :, None] * np.asarray(r) + np.sin(t)[None, :, None] * np.asarray(u))
+    V = np.concatenate([C, ring.reshape(-1, 3)])
+    i = np.arange(k)[:, None]
+    j = np.arange(sides)[None, :]
+    T = np.stack([np.broadcast_to(i, (k, sides)), k + i * sides + j, k + i * sides + (j + 1) % sides], -1).reshape(-1, 3)
+    return Mesh(V, None, T, mat=mat)
+
+
+def _hexsegs(A, B, thick, d, n, mat):
+    """Pointed ("hexagonal") display segments between the nodes A and B (k, 3), each pulled back by d at both ends,
+    `thick` wide, in a plane facing n: one quad and two triangles per segment."""
+    A, B = np.atleast_2d(A), np.atleast_2d(B)
+    k = len(A)
+    e = B - A
+    e = e / np.linalg.norm(e, axis=1, keepdims=True)
+    nn = np.cross(n, e)                                              # e x nn = n
+    h = thick / 2
+    t1, t2 = A + e * d, B - e * d
+    s1, s2 = t1 + e * h, t2 - e * h
+    V = np.concatenate([t1, s1 - nn * h, s2 - nn * h, t2, s2 + nn * h, s1 + nn * h])
+    i = np.arange(k)
+    Q = np.stack([k + i, 2 * k + i, 4 * k + i, 5 * k + i], 1)
+    T = np.concatenate([np.stack([i, k + i, 5 * k + i], 1), np.stack([3 * k + i, 4 * k + i, 2 * k + i], 1)])
+    return Mesh(V, Q, T, mat=mat)
+
+
+def _digit_nodes(cx, cy, W, H, t):
+    """The seven segments a b c d e f g of a digit cell centred at (cx, cy), as node pairs ((7, 2), (7, 2))."""
+    x0, x1 = cx - (W - t) / 2, cx + (W - t) / 2
+    yt, yb = cy + (H - t) / 2, cy - (H - t) / 2
+    A = [(x0, yt), (x1, cy), (x1, yb), (x0, yb), (x0, yb), (x0, cy), (x0, cy)]
+    B = [(x1, yt), (x1, yt), (x1, cy), (x1, yb), (x0, cy), (x0, yt), (x1, cy)]
+    return np.array(A), np.array(B)
+
+
+def _lathe_at(profile, origin, axis, seg=24, mat=0):
+    """A surface of revolution about `axis` through `origin` (the profile is (radius, distance along the axis))."""
+    return geo.lathe(profile, seg=seg, mat=mat).apply(geo.rotation_between((0.0, 0.0, 1.0), axis), origin)
+
+
+def _round_profile(pts, radii, n=4):
+    """A lathe profile (radius, height): the polyline `pts` with the corners rounded by `radii`."""
+    return geo.fillet(np.asarray(pts, float), radii, n=n)
+
+
+def _vent(w, h, nslat, tilt_deg, frame_mat, slat_mat, depth=0.011, f=0.0065):
+    """A louvered vent in a local frame (x right, y up, z out of the face): a rolled frame with a pocket, and `nslat`
+    slats (a tilted ellipse swept across the opening, ends buried in the frame's wall)."""
+    ro = min(0.012, 0.28 * h)
+    outer = geo.rrect(w, h, ro, 4)
+    inner = geo.rrect(w - 2 * f, h - 2 * f, max(ro - f, 0.003), 4)
+    frame = geo.rounded_frame(outer, inner, depth, r_out=0.55 * f, r_in=0.33 * f, floor=depth - 0.003, mat=frame_mat)
+    iw, ih = w - 2 * f, h - 2 * f
+    pitch = ih / nslat
+    t = math.radians(tilt_deg)
+    ell = geo.ellipse(0.0011, 0.0050, 14)
+    sec = np.stack([ell[:, 0] * math.cos(t) - ell[:, 1] * math.sin(t), ell[:, 0] * math.sin(t) + ell[:, 1] * math.cos(t)], 1)
+    slat = geo.sweep(np.array([(-iw / 2 - 0.0015, 0.0, 0.0), (iw / 2 + 0.0015, 0.0, 0.0)]), sec, up=(0.0, 0.0, 1.0),
+                   mat=slat_mat)
+    parts = [frame] + [slat.moved((0.0, -ih / 2 + pitch * (j + 0.5), depth - 0.0045)) for j in range(nslat)]
+    return geo.merge(parts)
+
+
+# ================================================================================================= the dash body: cages
+def _zp(y):
+    """Height of the pad plane at y (from the cowl up to the brow)."""
+    return ZC + PAD_SLOPE * (y - YC)
+
+
+DASH_NAMES = ("wall_b", "ch1", "ch2", "under1", "under2", "ledge", "low0", "low1", "low2", "shelf", "band0", "band1", "brow",
+              "lip0", "lip1", "lip2", "lip3", "crest") + tuple(f"pad{k}" for k in range(6)) + ("cowl1", "cowl2", "wall_m")
+DASH_IDX = {n: i for i, n in enumerate(DASH_NAMES)}
+
+
+def dash_polygon():
+    """The dash body's section: ((m, 2) control polygon (y, z) counter-clockwise from the back wall's foot up the underside,
+    the knee ledge, the lower panel, the shelf, the band, the rolled brow, the pad, down the back wall; (m,) crease weights
+    of the edges that run along x). The back wall stands on the cockpit's front line (Y_COWL, the base of the glass); the
+    hidden corners there are chamfered (turns of 55 degrees and less), so the flat back wall has no hard rim."""
+    zu = Z_BROW
+    pts = [(YW, 0.425, 0.0), (YW + 0.006, 0.406, 0.0), (YW + 0.020, 0.395, 0.0),                    # the foot of the wall
+           (YL - 0.158, 0.490, 0.0), (YL - 0.125, 0.540, 0.0), (YL - 0.102, 0.585, 0.5),           # underside, knee ledge
+           (YL - 0.040, Z_LOW[0], 0.0), (YL - 0.028, Z_LOW[1], 0.0), (YL - 0.016, Z_LOW[2], 0.0),  # the lower (glove) panel
+           (YL - 0.023, Z_SHELF, 0.0), (YB, Z_BAND[0], 0.8), (YB, Z_BAND[1], 0.0),                 # the shelf, the band
+           (YB, zu, 0.9),                                                                           # under the brow
+           (YL - 0.020, zu + 0.002, 0.0), (YL + 0.002, zu + 0.003, 0.0), (YL + 0.005, 0.5 * (zu + _zp(YL)), 0.0),   # the rolled brow
+           (YL + 0.004, _zp(YL + 0.004), 0.0), (YL - 0.026, _zp(YL - 0.026), 0.0)]
+    pts += [(y, _zp(y), 0.0) for y in np.linspace(YL - 0.026, YC + 0.040, 7)[1:]]                    # the flat pad (6 points)
+    pts += [(YW + 0.009, _zp(YW + 0.009), 0.7), (YW, _zp(YW) - 0.009, 0.7), (YW, 0.740, 0.0)]       # the chamfered cowl, the wall
+    assert len(pts) == len(DASH_NAMES)
+    a = np.array(pts)
+    return a[:, :2], a[:, 2]
+
+
+HOOD_LIP = 0.0150                                                   # the hood's lip stands this far over the face plane (the bezel's top: 7.5 mm)
+HOOD_END_Y = YC + 0.065                                             # where the hood's back ramp meets the pad (clear of the defrost vents)
+
+
+def hood_polygon():
+    """The binnacle's section: a low hump on the pad, ((m, 2) control polygon (y, z) counter-clockwise, (m,) crease weights).
+    The glass lies on the pad at the brow (it faces the driver and up, see BINNACLE_TILT_DEG); the hump is the face plane a few
+    millimetres behind it (the three HOOD_FACE points are flat on it), a chin that rests on the brow's crest, a low lip
+    over the glass's far edge (a hood against the windshield's glare) and a ramp that runs down to the pad. Its bottom is
+    buried in the dash."""
+    cu, cn = CU[1:], CN[1:]
+    B0 = CC[1:] - HOOD_BACK * cn                                     # on the face plane, under the glass centre
+    at = lambda v, w=0.0: B0 + v * cu + w * cn
+    ramp0 = at(0.098, 0.012)                                         # the lip's back: the ramp starts here
+    pad_end = np.array([HOOD_END_Y, _zp(HOOD_END_Y) - 0.004])
+    mid = 0.5 * (ramp0 + pad_end) + np.array([-0.004, -0.006])       # the ramp bows a little, then eases onto the pad
+    pts = [at(-0.064, -0.020), at(-0.064, 0.0),                      # the chin's foot (in the brow), the chin
+           at(-0.040), at(0.020), at(0.066),                         # the face
+           at(0.068, 0.0095), at(0.073, HOOD_LIP), at(0.088, HOOD_LIP + 0.0008), ramp0,    # the lip
+           mid, pad_end,                                             # the ramp
+           np.array([HOOD_END_Y + 0.010, _zp(HOOD_END_Y) - 0.026]),  # buried
+           np.array([YB + 0.025, Z_BROW + 0.014])]                   # the bottom, inside the brow
+    cw = np.zeros(len(pts))
+    cw[5], cw[6] = 0.7, 0.3                                          # the lip's inside corner stays crisp, its nose is soft
+    return np.array(pts), cw
+
+
+def _extruded_rings(P, x0, x1, mids, r):
+    """Rings (n, m, 3) of the closed (y, z) polygon P pulled along x from x0 to x1: the ends roll over with radius r (four
+    rings each: the profile shrinks inward by r (1 - cos a) while x closes in as r (1 - sin a)), `mids` are plain rings.
+    The inward offsets are mitred, but never longer than 1.8 r (a hidden wedge corner does not fly off)."""
+    P = np.asarray(P, float)
+    ccw = geo.polygon_area(P) > 0
+    Mi = geo.mitre_offsets(P if ccw else P[::-1])
+    if not ccw:
+        Mi = Mi[::-1]
+    ln = np.linalg.norm(Mi, axis=1)
+    Mi = Mi * np.minimum(1.0, 1.8 / np.maximum(ln, 1e-9))[:, None]
+    t = np.radians([90.0, 60.0, 30.0, 0.0])
+    dx, d = r * (1 - np.sin(t)), r * (1 - np.cos(t))
+    st = [(x0 + a, b) for a, b in zip(dx, d)] + [(x, 0.0) for x in mids] + [(x1 - a, b) for a, b in zip(dx[::-1], d[::-1])]
+    return np.stack([np.column_stack([np.full(len(P), x), P + b * Mi]) for x, b in st])
+
+
+def _kernel_centre(R):
+    """A point well inside the kernel of the simple polygon R (m, 2): the grid point farthest from the line of every edge
+    that still has all of them on its inner side (a fan from it covers the polygon); the vertex mean when there is none."""
+    R = np.asarray(R, float)
+    R = R if geo.polygon_area(R) > 0 else R[::-1]
+    lo, hi = R.min(0), R.max(0)
+    g = np.stack(np.meshgrid(np.linspace(lo[0], hi[0], 120), np.linspace(lo[1], hi[1], 120)), -1).reshape(-1, 2)
+    e = np.roll(R, -1, axis=0) - R
+    ln = np.linalg.norm(e, axis=1)
+    d = (e[None, :, 0] * (g[:, None, 1] - R[None, :, 1]) - e[None, :, 1] * (g[:, None, 0] - R[None, :, 0])) / ln[None, :]
+    worst = d.min(1)
+    k = int(np.argmax(worst))
+    return g[k] if worst[k] > 0 else R.mean(0)
+
+
+def _flat_cap(V, ring_ids, centre, axis, layers=2):
+    """Faces closing a ring that looks along `axis` with a flat disc: `layers` rings shrunk toward `centre`, then a fan to it.
+    Returns (new vertices, triangles, quads); indices count from len(V)."""
+    ring = V[ring_ids]
+    n0, C = len(V), len(ring_ids)
+    new, Q = [], []
+    prev = np.asarray(ring_ids)
+    for k in range(1, layers + 1):
+        t = 1.0 - k / (layers + 1.0)
+        ids = n0 + len(new) + np.arange(C)
+        new.extend(centre + (ring - centre) * t)
+        Q.append(np.stack([prev, np.roll(prev, -1), np.roll(ids, -1), ids], 1))
+        prev = ids
+    ai = n0 + len(new)
+    new.append(centre)
+    T = np.stack([prev, np.roll(prev, -1), np.full(C, ai)], 1)
+    Qa = np.concatenate(Q)
+    Vall = np.concatenate([V, np.array(new)])
+    look = 0.0
+    for F in (T, Qa):
+        P = Vall[F]
+        look += np.cross(P[:, 1] - P[:, 0], P[:, -1] - P[:, 0]).sum(0) @ axis
+    if look < 0:
+        T, Qa = T[:, ::-1], Qa[:, ::-1]
+    return np.array(new), T, Qa
+
+
+def _capped_tube(rings, crease_cols, mat):
+    """A cage of the rings (n, m, 3) round a closed section, both ends closed by flat caps fanned from a kernel point of the
+    end outline (the sections here are not star-shaped about their vertex mean: a brow overhangs, a visor juts)."""
+    m = geo.cage(rings, closed=True, caps=(None, None), crease_cols=crease_cols, mat=mat)
+    ns, mp = rings.shape[:2]
+    V, T, Q = m.V, [m.T], [m.Q]
+    for which, ax in ((0, np.array([-1.0, 0.0, 0.0])), (ns - 1, np.array([1.0, 0.0, 0.0]))):
+        ids = which * mp + np.arange(mp)
+        c = np.array([rings[which][0, 0], *_kernel_centre(rings[which][:, 1:])])
+        nv, t, q = _flat_cap(V, ids, c, ax)
+        V = np.concatenate([V, nv])
+        T.append(t)
+        Q.append(q)
+    out = Mesh(V, np.concatenate(Q), np.concatenate(T), mat=mat)
+    out.crease(m.Ce, m.Cw)
+    return out
+
+
+def dash_cage():
+    P, cw = dash_polygon()
+    rings = _extruded_rings(P, -DASH_X, DASH_X, (-0.45, -0.15, 0.15, 0.45), 0.012)
+    m = _capped_tube(rings, cw, convertible_M["vinyl_dark"])
+    nseg, last = len(P), DASH_IDX["ledge"]                              # tube quads run ring by ring: face f is segment f % m
+    f = np.arange((len(rings) - 1) * nseg)
+    m.Qm[f[(f % nseg) < last]] = convertible_M["trim_dark"]                         # the underside, up to the knee ledge
+    return m
+
+
+def hood_cage():
+    P, cw = hood_polygon()
+    rings = _extruded_rings(P, CC[0] - 0.225, CC[0] + 0.225, (CC[0] - 0.10, CC[0] + 0.10), 0.007)
+    return _capped_tube(rings, cw, convertible_M["vinyl_dark"])
+
+
+STACK_RINGS = ((-0.322, 0.236, 0.258, 0.800, 0.030), (-0.334, 0.246, 0.268, 0.798, 0.034),     # y, width, height, centre z, corner
+               (-0.356, 0.268, 0.290, 0.7925, 0.042), (-0.384, 0.295, 0.312, 0.784, 0.052),     # radius: the top climbs to the brow
+               (-0.425, 0.325, 0.325, 0.7675, 0.060))                                           # and stays under the pad, the bottom sinks
+
+
+def stack_cage():
+    """The centre stack's surround: a loft along y of rounded rectangles that widens from the faceplate back into the dash."""
+    rings = []
+    for y, w, h, zc, r in STACK_RINGS:
+        o = geo.rrect(w, h, r, 4)
+        rings.append(np.column_stack([o[:, 0], np.full(len(o), y), o[:, 1] + zc]))
+    return geo.cage(np.stack(rings), closed=True, caps=("fan", "fan"), cap_rings=2, mat=convertible_M["trim_dark"])
+
+
+# ======================================================================================== surfaces panels stand on
+def _pad_frame():
+    n = _unit((0.0, -PAD_SLOPE, 1.0))
+    return _frame(n, (0.0, -1.0, -PAD_SLOPE))
+
+
+def _pad_at(x, y):
+    return np.array([x, y, _zp(y)])
+
+
+_P, _ = dash_polygon()
+_LOW0, _LOW1 = _P[DASH_IDX["low0"]], _P[DASH_IDX["low2"]]               # the lower panel's bottom and top control points
+_lw = (_LOW1 - _LOW0) / np.linalg.norm(_LOW1 - _LOW0)
+
+
+def _lower_frame():
+    return _frame((0.0, _lw[1], -_lw[0]), (0.0, _lw[0], _lw[1]))
+
+
+def _lower_at(x, z):
+    """A point on the lower panel's plane at height z."""
+    return np.array([x, _LOW0[0] + (z - _LOW0[1]) * _lw[0] / _lw[1], z])
+
+
+def _band_frame():
+    return _frame(EY, EZ)
+
+
+def _band_at(x, z):
+    return np.array([x, YB, z])
+
+
+def _Bag():
+    """The two lists a module builds: `forms` (the object `interior`) and `decals` (graphic layers: the object `decals`,
+    which the form check skips)."""
+    self = record()
+
+    self.forms, self.decals = [], []
+    return self
+
+
+# ========================================================================================================= dash details
+def _pad_details(b):
+    fr = _pad_frame()
+    # defrost vents: two long louvered frames at the windshield base
+    vent = _vent(0.46, 0.040, 3, 28.0, convertible_M["trim_dark"], convertible_M["trim_dark"], depth=0.009, f=0.0100)
+    for x in (0.40, -0.40):
+        b.forms.append(_place(vent, _pad_at(x, YC + 0.034), fr, -0.0035))
+    # speaker: a soft panel with a grid of perforations
+    cy = YC + 0.095
+    panel = geo.rounded_panel(geo.rrect(0.176, 0.082, 0.016, 4), 0.006, r_edge=0.003, n=2, mat=convertible_M["trim_dark"])
+    b.forms.append(_place(panel, _pad_at(0.0, cy), fr, -0.003))
+    xs = (np.arange(17) - 8) * 0.0098
+    ys = (np.arange(5) - 2) * 0.0098
+    pts = np.array([(x, y) for y in ys for x in xs])
+    b.decals.append(_discs(_to3(pts, _pad_at(0.0, cy), fr, 0.0033), 0.0016, fr[0], fr[1], convertible_M["underbody"]))
+
+
+def _panel_rim(b, fr, origin, w, h, z_top, inset=0.003, r=0.007):
+    """A thin chrome pinstripe round a rectangle on a panel face."""
+    path = _to3(geo.rrect(w - 2 * inset, h - 2 * inset, r, 3), origin, fr, z_top + 0.0004)
+    b.decals.append(geo.ribbon(path, 0.0012, fr[2], mat=convertible_M["chrome"], closed=True))
+
+
+def _wood(b):
+    """Burl panels (5 mm, rolled rim) with a chrome pinstripe: a band across the passenger side of the dash (between the
+    stack and the end vent) and a panel under the cluster on the driver's side (the column's boot stands in front of it)."""
+    fr = _band_frame()
+    for x0, x1, zc, h in ((-0.625, -0.215, Z_BAND_C, 0.050), ):
+        o, w = _band_at(0.5 * (x0 + x1), zc), x1 - x0
+        b.forms.append(_place(geo.rounded_panel(geo.rrect(abs(w), h, 0.008, 3), 0.006, r_edge=0.003, n=2, mat=convertible_M["wood"]), o, fr,
+                              -0.003))
+        _panel_rim(b, fr, o, abs(w), h, 0.003, 0.0035, 0.005)
+    fr = _lower_frame()
+    for x0, x1, zc, h in ((0.205, 0.700, Z_LOW[2] - 0.042, 0.050), ):
+        o, w = _lower_at(0.5 * (x0 + x1), zc), x1 - x0
+        b.forms.append(_place(geo.rounded_panel(geo.rrect(w, h, 0.008, 3), 0.006, r_edge=0.003, n=2, mat=convertible_M["wood"]), o, fr, -0.003))
+        _panel_rim(b, fr, o, w, h, 0.003, 0.0035, 0.005)
+
+
+def _glove(b):
+    """The glove box lid on the lower panel (rolled rim, a hair of crown), its gap, and a chrome dome latch."""
+    fr = _lower_frame()
+    cx, zc = -0.46, 0.5 * (Z_LOW[0] + Z_LOW[2]) - 0.002
+    o = _lower_at(cx, zc)
+    lid_h = 0.105
+    lid = geo.rounded_panel(geo.rrect(0.480, lid_h, 0.020, 4), 0.012, r_edge=0.0048, n=3, dome=0.0012, mat=convertible_M["vinyl_dark"])
+    b.forms.append(_place(lid, o, fr, -0.004))
+    b.decals.append(geo.ribbon(_to3(geo.rrect(0.492, lid_h + 0.012, 0.026, 4), o, fr, 0.0006), 0.0016, fr[2], mat=convertible_M["seam"], closed=True))
+    base = _to3(np.array([(-0.185, -0.024)]), o, fr, 0.0)[0]
+    prof = [(0.0165, -0.002), (0.0165, 0.0020), (0.0140, 0.0054), (0.0090, 0.0072), (0.0, 0.0078)]
+    b.forms.append(_lathe_at(prof, base, fr[2], seg=24, mat=convertible_M["chrome"]))
+    slot = _rects([base + fr[2] * 0.0082], 0.021, 0.0017, fr[0], fr[1], convertible_M["seam"])
+    b.decals.append(slot)
+
+
+def _end_vents(b):
+    fr = _band_frame()
+    vent = _vent(0.070, 0.046, 4, 24.0, convertible_M["trim_dark"], convertible_M["chrome"], depth=0.010, f=0.0058)
+    for x in (0.700, -0.700):
+        b.forms.append(_place(vent, _band_at(x, Z_BAND_C), fr, -0.003))
+
+
+# ============================================================================================== binnacle and cluster
+def _bezel(b):
+    fr = (CR, CU, CN)
+    frame = geo.rounded_frame(geo.rrect(CW + 0.026, CH + 0.026, 0.016, 5), geo.rrect(CW, CH, 0.008, 5), 0.0095, r_out=0.0070,
+                            r_in=0.0045, mat=convertible_M["trim_dark"])
+    b.forms.append(_place(frame, CC, fr, -0.006))
+
+
+# panel layout (u right, v up from the panel centre)
+SPEED_UV, SPEED_SIZE = (-0.045, 0.008), (0.125, 0.052)
+BARS_UV, BARS_SIZE = (0.0, -0.040), (0.230, 0.014)
+BAR_CELLS, BAR_GAP = 24, 0.0015
+DIGIT_W, DIGIT_H, DIGIT_T = 0.034, 0.052, 0.0062                     # a seven-segment cell: width, height, stroke
+
+
+def _cluster_display(b):
+    P = lambda uv, w=convertible_dash_LIFT: CC + uv[0] * CR + uv[1] * CU + w * CN
+    d = b.decals
+    d.append(quad_in_plane(CC, CN, CU, (CW, CH), mat=convertible_M["display_glass"]))
+    ghost, lit = convertible_M["vfd_ghost"], convertible_M["vfd_lit"]
+
+    # speed readout: three seven-segment digits in three equal columns of the speed surface, two decimal dots
+    dw, dh, t = DIGIT_W, DIGIT_H, DIGIT_T
+    pitch = SPEED_SIZE[0] / 3
+    cx = [SPEED_UV[0] + (k - 1) * pitch for k in range(3)]
+    A, B = [], []
+    for c in cx:
+        a, bb = _digit_nodes(c, SPEED_UV[1], dw, dh, t)
+        A.append(a)
+        B.append(bb)
+    A, B = np.concatenate(A), np.concatenate(B)
+    fr = (CR, CU, CN)
+    d.append(_hexsegs(_to3(A, CC, fr, convertible_dash_LIFT), _to3(B, CC, fr, convertible_dash_LIFT), t, 0.0016, CN, ghost))
+    dots = [(c + pitch / 2, SPEED_UV[1] - dh / 2 + 0.003) for c in cx[:2]]
+    d.append(_rects([P(q) for q in dots], 0.0055, 0.0055, CR, CU, ghost))
+
+    # horizontal bar graph: 24 contiguous cells ordered left to right
+    cw = (BARS_SIZE[0] - (BAR_CELLS - 1) * BAR_GAP) / BAR_CELLS
+    u = BARS_UV[0] - BARS_SIZE[0] / 2 + cw / 2 + np.arange(BAR_CELLS) * (cw + BAR_GAP)
+    d.append(_rects(CC + u[:, None] * CR + BARS_UV[1] * CU + convertible_dash_LIFT * CN, cw, BARS_SIZE[1], CR, CU, lit))
+
+    # fuel (left) and temperature (right): five stacked cells each
+    v = (np.arange(5) - 2) * 0.0085
+    for u0 in (-0.145, 0.145):
+        d.append(_rects(CC + u0 * CR + v[:, None] * CU + convertible_dash_LIFT * CN, 0.012, 0.007, CR, CU, ghost))
+
+    # six indicators along the top edge: two turn arrows (pine), love, gold, a ghost, gold
+    vt = 0.043
+    for u0, mat in ((-0.09, convertible_M["ind_c"]), (-0.03, convertible_M["ind_a"]), (0.03, convertible_M["vfd_ghost"]), (0.09, convertible_M["ind_a"])):
+        d.append(_rects([P((u0, vt))], 0.0065, 0.0065, CR, CU, mat))
+    for u0, s in ((-0.15, -1.0), (0.15, 1.0)):                        # arrows point outward: s = side of the tip
+        tip, b0, b1 = P((u0 + s * 0.0045, vt)), P((u0 - s * 0.0035, vt + 0.0045)), P((u0 - s * 0.0035, vt - 0.0045))
+        d.append(_poly(np.array([tip, b0, b1]), CN, convertible_M["ind_b"]))
+        d.append(_rects([P((u0 - s * 0.0045, vt))], 0.003, 0.0045, CR, CU, convertible_M["ind_b"]))
+
+
+# ============================================================================================== the centre stack
+def _knob(origin, R):
+    """A radio knob pointing along +Y: a dark body with a rolled shoulder, a chrome cap."""
+    s = R / 0.019
+    body = _round_profile([(0.0192 * s, 0.0), (0.0192 * s, 0.0150 * s), (0.0, 0.0150 * s)], [0, 0.0042 * s, 0], 4)
+    cap = _round_profile([(0.0120 * s, 0.0138 * s), (0.0120 * s, 0.0172 * s), (0.0, 0.0172 * s)], [0, 0.0030 * s, 0], 4)
+    return [_lathe_at(body, origin, EY, seg=32, mat=convertible_M["trim_dark"]), _lathe_at(cap, origin, EY, seg=28, mat=convertible_M["chrome"])]
+
+
+def _stack_face(b):
+    nrm, up, rt = EY, EZ, -EX                                         # the deck faces +Y; a viewer sees -X on the right
+    fr = (rt, up, nrm)
+    deck = lambda x, z, w=0.0: np.array([x, DY + w, z])
+
+    # faceplate: a panel 12 mm thick, its face on y = DECK_FACE_Y, with a rolled rim
+    plate = geo.rounded_panel(geo.rrect(0.250, 0.270, 0.026, 5), 0.012, r_edge=0.0045, n=3, mat=convertible_M["deck_face"])
+    b.forms.append(_place(plate, deck(0.0, 0.800), fr, -0.012))
+
+    # air vent bar above
+    b.forms.append(_place(_vent(0.196, 0.034, 4, 26.0, convertible_M["trim_dark"], convertible_M["trim_dark"], depth=0.008, f=0.0060),
+                          deck(0.0, 0.9075), fr, -0.0035))
+
+    # cassette slot: a dark opening (decal) in a thin bright rim (outer 0.121 x 0.029, inner 0.108 x 0.016)
+    b.decals.append(_rects([deck(0.0, SLOT_Z, DECK_LIFT)], 0.108, 0.016, rt, up, convertible_M["underbody"]))
+    rim = geo.rounded_frame(geo.rrect(0.121, 0.029, 0.011, 4), geo.rrect(0.108, 0.016, 0.0065, 4), 0.0075, r_out=0.0036,
+                          r_in=0.0021, mat=convertible_M["chrome"])
+    b.forms.append(_place(rim, deck(0.0, SLOT_Z), fr, -0.0045))
+
+    # radio window: bezel, glass, ghost frequency digits (4 digits and a dot)
+    wc = deck(0.0, WIN_Z)
+    bez = geo.rounded_frame(geo.rrect(0.128, 0.046, 0.012, 4), geo.rrect(0.110, 0.028, 0.006, 4), 0.0070, r_out=0.0050,
+                          r_in=0.0030, mat=convertible_M["trim_dark"])
+    b.forms.append(_place(bez, wc, fr, -0.0045))
+    b.decals.append(quad_in_plane(wc + nrm * DECK_LIFT, nrm, up, (0.110, 0.028), mat=convertible_M["display_glass"]))
+    dw, dh, t = 0.0105, 0.019, 0.0026
+    A, B = [], []
+    for c in (-0.0305, -0.012, 0.0065, 0.0295):
+        a, bb = _digit_nodes(c, 0.0, dw, dh, t)
+        A.append(a)
+        B.append(bb)
+    A, B = np.concatenate(A), np.concatenate(B)
+    o = wc + nrm * (2 * DECK_LIFT)
+    b.decals.append(_hexsegs(_to3(A, o, fr), _to3(B, o, fr), t, 0.0008, nrm, convertible_M["vfd_ghost"]))
+    b.decals.append(_rects([o + rt * 0.018 + up * (-dh / 2 + 0.0022)], 0.0030, 0.0030, rt, up, convertible_M["vfd_ghost"]))
+
+    # two knobs flanking the slot
+    for x in (0.088, -0.088):
+        b.forms += _knob(deck(x, SLOT_Z, -0.0006), 0.019)
+
+    # six preset buttons
+    btn = geo.rounded_panel(geo.rrect(0.028, 0.0135, 0.0052, 3), 0.0075, r_edge=0.0030, n=3, dome=0.0006, mat=convertible_M["chrome"])
+    for j in range(6):
+        b.forms.append(_place(btn, deck(-0.085 + 0.034 * j, 0.745), fr, -0.0012))
+
+    # climate: two dials and two sliders
+    dial = _round_profile([(0.0135, 0.0), (0.0135, 0.0105), (0.0, 0.0105)], [0, 0.0030, 0], 4)
+    cap = _round_profile([(0.0082, 0.0098), (0.0082, 0.0128), (0.0, 0.0128)], [0, 0.0022, 0], 4)
+    for x in (0.093, -0.093):
+        b.forms.append(_lathe_at(dial, deck(x, 0.696, -0.0006), nrm, seg=28, mat=convertible_M["trim_dark"]))
+        b.forms.append(_lathe_at(cap, deck(x, 0.696, -0.0006), nrm, seg=24, mat=convertible_M["chrome"]))
+    tab = geo.rounded_panel(geo.rrect(0.011, 0.0125, 0.0045, 3), 0.0075, r_edge=0.0030, n=2, mat=convertible_M["chrome"])
+    for z, x in ((0.704, 0.012), (0.686, -0.020)):
+        b.decals.append(_rects([deck(0.0, z, DECK_LIFT)], 0.084, 0.0035, rt, up, convertible_M["underbody"]))
+        b.forms.append(_place(tab, deck(x, z), fr, -0.0012))
+
+
+# ======================================================================================== the cassette and the wheel
+def _cassette_mesh():
+    """Compact cassette in its own frame: origin at the centre of the label (on the label face), +X along the long side,
+    +Y the way it is pushed in (the leading edge at y = -0.032), +Z the label side."""
+    top = -0.0006                                                   # the shell's label face, just under the label paper
+    X, Y = CASSETTE[0] / 2, CASSETTE[1] / 2
+    pts = np.array([(-X, -Y), (-0.021, -Y), (-0.018, -Y + 0.0065), (0.018, -Y + 0.0065), (0.021, -Y), (X, -Y), (X, Y), (-X, Y)])
+    outline = geo.fillet(pts, [0.004, 0.0015, 0.0015, 0.0015, 0.0015, 0.004, 0.004, 0.004], n=3, closed=True)
+    shell = _pillow(outline, CASSETTE[2], 0.0026, n=3, dome=(0.0, 0.0), mat=convertible_M["cassette"])
+    parts = [shell.moved((0.0, 0.0, top - CASSETTE[2]))]
+    r, u = -EX, -EY                                                  # the label's right and up (up = toward the leading edge)
+    parts.append(quad_in_plane((0.0, 0.0, 0.0), EZ, u, (0.062, 0.034), mat=convertible_M["label"]))
+    for y, mat in ((0.005, "stripe_a"), (0.0095, "stripe_b"), (0.014, "stripe_c")):
+        parts.append(_rects([(0.0, y, 0.0003)], 0.062, 0.004, r, u, convertible_M[mat]))
+    # the hub window on the leading half, with two hubs
+    win = np.array([(x, -0.0245 + yy, top + 0.0003) for x, yy in geo.rrect(0.060, 0.0085, 0.003, 2)])
+    parts.append(_poly(win, EZ, convertible_M["trim_dark"]))
+    hub = _round_profile([(0.0039, top + 0.0004), (0.0039, top + 0.0011), (0.0, top + 0.0011)], [0, 0.0006, 0], 2)
+    for x in (-0.0155, 0.0155):
+        parts.append(geo.lathe(hub, seg=14, mat=convertible_M["label"]).moved((x, -0.0245, 0.0)))
+    # the pressure pad in the leading notch
+    pad = _pillow(geo.rrect(0.036, 0.0060, 0.0022, 3), 0.0060, 0.0016, n=2, mat=convertible_M["chrome"])
+    parts.append(pad.rot(rx=90.0).moved((0.0, -Y + 0.0065 + 0.0006, top - 0.0060)))
+    return geo.merge(parts)
+
+
+def _wheel_mesh():
+    """The 2-spoke wheel in its own frame: origin at the rim centre, the ring in XY, +Z toward the driver, spokes along
+    X drooping 12 degrees (local +Y is down), the hub dished 26 mm away from the driver."""
+    R, T = WHEEL_R, WHEEL_TUBE
+    steer, chrome = convertible_M["steering"], convertible_M["chrome"]
+    parts = [geo.tube(geo.torus_path(R, n=96), T, sides=24, closed=True, mat=steer).weld(1e-9)]
+    droop = math.radians(12.0)
+    n = 12
+    t = np.linspace(0.0, 1.0, n)
+    sm = t * t * (3 - 2 * t)
+    sec = geo.rrect(1.0, 1.0, 0.30, 3)
+    width = 0.040 + 0.034 * np.clip((t - 0.62) / 0.38, 0.0, 1.0) ** 2           # flares into the rim
+    thick = 0.024 - 0.008 * sm
+    sc = np.stack([width, thick], 1)
+    for sgn in (1.0, -1.0):
+        rr = 0.030 + (R - 0.004 - 0.030) * t
+        path = np.stack([sgn * rr * math.cos(droop), rr * math.sin(droop), -0.030 * (1 - sm)], 1)
+        parts.append(geo.sweep(path, sec, scale=sc, up=(0.0, 0.0, 1.0), mat=steer))
+    # the horn pad: a squared pad with a rolled rim and a soft crown, a collar behind it
+    thick_pad, dome = 0.040, 0.005
+    pad = geo.rounded_panel(geo.superellipse(0.118, 0.088, 3.6, 56), thick_pad, r_edge=0.010, n=4, dome=dome, rings=3, mat=steer)
+    z_face = 0.010
+    parts.append(pad.moved((0.0, 0.0, z_face - thick_pad)))
+    collar = _round_profile([(0.046, -0.050), (0.046, -0.012), (0.034, -0.002), (0.0, -0.002)], [0, 0.010, 0.0, 0], 4)
+    parts.append(geo.lathe(collar, seg=40, mat=steer))
+    # a thin chrome bezel round the pad and two accent lines across its crown
+    ring = geo.rounded_frame(geo.superellipse(0.111, 0.081, 3.6, 56), geo.superellipse(0.095, 0.065, 3.6, 56), 0.0035,
+                           r_out=0.0014, r_in=0.0012, mat=chrome)
+    parts.append(ring.moved((0.0, 0.0, z_face + 0.0006 - 0.0035)))
+    a, bb, p = 0.049, 0.034, 3.6
+    for y in (-0.0115, 0.0115):
+        x = np.linspace(-0.040, 0.040, 21)
+        rho = (np.abs(x / a) ** p + abs(y / bb) ** p) ** (1.0 / p)
+        z = z_face + dome * np.clip(1 - rho ** 2, 0.0, 1.0) + 0.0005
+        parts.append(geo.ribbon(np.stack([x, np.full(21, y), z], 1), 0.0025, EZ, mat=chrome))
+    return geo.merge(parts)
+
+
+# ======================================================================================== column, pedals, mirror
+def _column_s_face():
+    """Distance s back along the column axis from the wheel centre at which the axis enters the band face."""
+    s = (WHEEL_C[1] - YB) / WHEEL_AXIS[1]
+    return float(s)
+
+
+def _column(b):
+    """Column shroud (a tapered lathe from behind the hub into the dash, with a round boot where it enters the band), the
+    turn-signal stalk and the ignition ring. Built about the column axis (local -Z of the wheel) and moved into the car."""
+    dark, chrome = convertible_M["trim_dark"], convertible_M["chrome"]
+    sf = _column_s_face()
+    prof = _round_profile([(0.034, 0.030), (0.037, 0.080), (0.046, sf - 0.050), (0.052, sf - 0.030), (0.088, sf + 0.004),
+                           (0.088, sf + 0.060)], [0, 0, 0, 0.012, 0.004, 0], 4)
+    parts = [geo.lathe(prof, seg=40, mat=dark).apply(geo.rotation_between((0, 0, 1), -WHEEL_AXIS), WHEEL_C)]
+    # the turn-signal stalk to the car's left: a tapered lever with a chrome sleeve and a rounded end
+    R = R_WHEEL
+    d = _unit(R @ np.array([1.0, 0.42, 0.10]))
+    base = WHEEL_C + R @ np.array([0.034, 0.003, -0.095])
+    shaft = _round_profile([(0.0078, -0.010), (0.0068, 0.055), (0.0068, 0.062)], [0, 0, 0], 2)
+    sleeve = _round_profile([(0.0080, 0.062), (0.0080, 0.098), (0.0, 0.098)], [0, 0.0045, 0], 4)
+    parts.append(_lathe_at(shaft, base, d, seg=14, mat=dark))
+    parts.append(_lathe_at(sleeve, base, d, seg=16, mat=chrome))
+    # the ignition lock on the column's right (-X): a chrome ring round a dark barrel
+    ax = WHEEL_C - WHEEL_AXIS * 0.125
+    out = -EX
+    ring = _round_profile([(0.0190, -0.004), (0.0190, 0.0030), (0.0155, 0.0052), (0.0100, 0.0052), (0.0100, 0.0)],
+                          [0, 0.0016, 0.0016, 0, 0], 3)
+    parts.append(_lathe_at(ring, ax + out * 0.037, out, seg=24, mat=chrome))
+    parts.append(_lathe_at([(0.0100, 0.0016), (0.0100, 0.0036), (0.0, 0.0036)], ax + out * 0.037, out, seg=20, mat=convertible_M["underbody"]))
+    b.forms += parts
+
+
+def _pedals(b):
+    """Brake (under the driver's right foot, in front of the seat), accelerator to its right (-X), both hanging on thin arms
+    from the dash's underside, and the footrest on the driver's left."""
+    dark, rub, chrome = convertible_M["trim_dark"], convertible_M["rubber"], convertible_M["chrome"]
+    sx = SEAT_X
+
+    def pedal(x, w, h, normal, centre, pivot, ribs):
+        fr = _frame(normal, (0.0, -normal[2], normal[1]))
+        c = np.array([x, *centre])
+        outline = geo.rrect(w, h, 0.012, 3)
+        b.forms.append(_place(_pillow(outline, 0.016, 0.0055, n=2, mat=rub), c, fr, -0.016))
+        for v in np.linspace(-h / 2 + 0.011, h / 2 - 0.011, ribs):
+            rib = geo.rounded_panel(geo.stadium(w - 0.016, 0.0044, 4), 0.0030, r_edge=0.0013, n=2, mat=chrome)
+            b.forms.append(_place(rib, c + fr[1] * v, fr, -0.0004))
+        top = np.array([x, *pivot])
+        b.forms.append(geo.tube(np.array([top, c - fr[2] * 0.014]), np.array([0.0085, 0.0070]), sides=12, mat=dark))
+
+    pedal(sx, 0.100, 0.062, (0.0, 0.80, 0.60), (YC + 0.075, 0.402), (YC + 0.040, 0.560), 5)
+    pedal(sx - 0.12, 0.045, 0.110, (0.0, 0.85, 0.527), (YC + 0.085, 0.412), (YC + 0.040, 0.570), 6)
+    # footrest: a ribbed pad on the cockpit's front wall (which leans ~10 degrees to the driver near the floor); a deep flange
+    # holds it wherever the wall stands to within a centimetre
+    fr = _frame((0.0, 0.986, 0.168), (0.0, -0.168, 0.986))
+    c = np.array([sx + 0.20, YC + 0.016, 0.360])
+    b.forms.append(_place(_pillow(geo.rrect(0.150, 0.110, 0.030, 4), 0.030, 0.0030, n=2, mat=dark), c, fr, -0.026))
+    b.forms.append(_place(_pillow(geo.rrect(0.126, 0.086, 0.020, 4), 0.012, 0.0045, n=2, mat=dark), c, fr, -0.004))
+    for v in np.linspace(-0.030, 0.030, 5):
+        rib = geo.rounded_panel(geo.stadium(0.108, 0.0046, 4), 0.0030, r_edge=0.0013, n=2, mat=rub)
+        b.forms.append(_place(rib, c + fr[1] * v, fr, 0.0075))
+
+
+def _mirror(b):
+    dark = convertible_M["trim_dark"]
+    # rear-view mirror: a pillow housing on a stalk, the glass a flat stadium on its face; yawed toward the driver, tipped down
+    c = np.array(MIRROR_C, float)
+    rot = lambda m: m.rot(-3.0, 0.0, -14.0, about=c)
+    depth = 0.032
+    house = _pillow(geo.stadium(0.245, 0.070, 8), depth, 0.012, n=3, dome=(0.014, 0.0), mat=dark)    # face (glass side) flat
+    b.forms.append(rot(_place(house, c, (-EX, EZ, EY), -depth)))
+    b.decals.append(rot(quad_in_plane(c + EY * 0.0006, EY, EZ, (0.212, 0.040), mat=convertible_M["mirror_glass"])))
+    # the stalk: a ball joint in the housing's back, a short tapered arm up to a button on the header
+    gn3 = np.array([0.0, _GN[0], _GN[1]])
+    mount = np.array([0.0, *(_G0 + (GLASS_LEN - WS_FRAME) * _GD + 0.004 * _GN)])      # on the header, under its frame
+    root = rot(Mesh(np.array([[0.0, -0.030, 0.026]]) + c)).V[0]
+    b.forms.append(geo.tube(np.array([root, (root + mount) / 2 + np.array([0.0, 0.004, 0.0]), mount]),
+                          np.array([0.0062, 0.0055, 0.0050]), sides=14, mat=dark))
+    ball = geo.lathe(_round_profile([(0.0, -0.011), (0.0105, -0.005), (0.0105, 0.005), (0.0, 0.011)],
+                                  [0, 0.004, 0.004, 0], 3), seg=18, mat=dark)
+    b.forms.append(ball.moved(root))
+    btn = geo.lathe(_round_profile([(0.0150, 0.0), (0.0150, 0.0040), (0.0, 0.0040)], [0, 0.003, 0], 3), seg=20, mat=dark)
+    b.forms.append(btn.apply(geo.rotation_between(EZ, gn3), mount - gn3 * 0.003))
+
+
+# ============================================================================================================ sun visors
+# Two padded pads parallel to the glass, a centimetre inside it, hanging under the header, each from a chrome pivot rod along
+# its top edge; the two rods lie on ONE line (VISOR_PIVOT, along X). They are a part of their own: the object `<car>_visors`,
+# whose origin is on that line and whose rest pose (rotation 0) is the visors down against the glass. The builder turns it
+# about its local X by VISOR_FLIP_DEG * (1 - visors): 0 = flipped up, level and pointing back from the header (a real visor
+# under a folded top), 1 = down on the glass.
+V_TOP = GLASS_LEN - WS_FRAME - 0.008                              # the pads' top edge, along the glass from its foot
+V_CENTRE = V_TOP - 0.080                                            # the pads' centre
+V_ROD = V_CENTRE + 0.082                                            # the rods: 2 mm above the pads' top edge
+V_STANDOFF, V_THICK = 0.010, 0.022                                  # a centimetre inside the glass, 22 mm thick
+VISOR_PIVOT = tuple(float(convertible_dash_v) for convertible_dash_v in _G0 + V_ROD * _GD + (V_STANDOFF + 0.5 * V_THICK) * _GN)    # (y, z) of the rods' axis
+VISOR_ORIGIN = (0.0, *VISOR_PIVOT)                                   # the visors part's origin, on that axis
+
+
+def _visors_mesh():
+    """Both visors (pads, stitching, pivot rods, clips) in the part's own frame: the car's frame with the origin on the rods'
+    axis, so the part turns about its local X."""
+    fr = _frame(np.array([0.0, _GN[0], _GN[1]]), np.array([0.0, _GD[0], _GD[1]]))
+    parts = []
+    for x in (0.36, -0.36):
+        centre = np.array([x, *(_G0 + V_CENTRE * _GD)])
+        outline = geo.rrect(0.380, 0.160, 0.040, 5)
+        parts.append(_place(_pillow(outline, V_THICK, 0.0095, n=3, dome=(0.0, 0.003), mat=convertible_M["vinyl"]), centre, fr, V_STANDOFF))
+        parts.append(geo.ribbon(_to3(geo.rrect(0.340, 0.120, 0.030, 4), centre, fr, 0.0330), 0.0014, fr[2], mat=convertible_M["seam"],
+                              closed=True))
+        # the pivot rod along the top edge, and a clip at the inner end
+        top = centre + fr[1] * 0.082 + fr[2] * (V_STANDOFF + 0.5 * V_THICK)
+        parts.append(geo.tube(np.array([top - fr[0] * 0.20, top + fr[0] * 0.20]), 0.0036, sides=10, mat=convertible_M["chrome"]))
+        inner = 1.0 if x > 0 else -1.0                                # toward the centre line: +right (-X) for the +X visor
+        clip = _pillow(geo.rrect(0.030, 0.022, 0.008, 3), 0.014, 0.0045, n=2, mat=convertible_M["trim_dark"])
+        parts.append(_place(clip, centre + fr[0] * inner * 0.185 + fr[1] * 0.076, fr, 0.012))
+    return geo.merge(parts).moved(-np.array(VISOR_ORIGIN))
+
+
+# ========================================================================================================= the module
+def convertible_dash_static_shells():
+    return {"dash": geo.smooth(dash_cage(), levels=2), "binnacle": geo.smooth(hood_cage(), levels=2),
+            "stack": geo.smooth(stack_cage(), levels=2)}
+
+
+def convertible_dash_static_parts():
+    b = _Bag()
+    _pad_details(b)
+    _wood(b)
+    _glove(b)
+    _end_vents(b)
+    _bezel(b)
+    _cluster_display(b)
+    _stack_face(b)
+    _column(b)
+    _pedals(b)
+    _mirror(b)
+    return {"interior": geo.merge(b.forms), "decals": geo.merge(b.decals)}
+
+
+def convertible_dash_dynamic_parts():
+    return {"steering_wheel": Part(_wheel_mesh(), tuple(float(x) for x in WHEEL_C), WHEEL_ROT),
+            "cassette": Part(_cassette_mesh(), (0.0, float(TAPE_IN_Y), float(DECK_Z)), (0.0, 0.0, 0.0)),
+            "visors": Part(_visors_mesh(), VISOR_ORIGIN, (0.0, 0.0, 0.0))}
+
+
+# ===================================================================================================== card exports
+def _surface(center, normal, up, size):
+    return {"center": convertible_dash_lst(center), "normal": convertible_dash_lst(normal), "up": convertible_dash_lst(up), "size": [float(size[0]), float(size[1])]}
+
+
+def _cluster_surface(uv, size):
+    return _surface(CC + uv[0] * CR + uv[1] * CU + TEXT_LIFT * CN, CN, CU, size)
+
+
+SURFACES = {
+    "cluster": _cluster_surface((0.0, 0.0), (CW, CH)),
+    "speed": _cluster_surface(SPEED_UV, SPEED_SIZE),
+    "bars": _cluster_surface(BARS_UV, (0.236, 0.030)),
+    "radio": _surface((0.0, DY + 3 * DECK_LIFT, WIN_Z), (0, 1, 0), (0, 0, 1), (0.110, 0.028)),
+    "cassette_label": _surface((0.0, TAPE_IN_Y, DECK_Z + 0.0008), (0, 0, 1), (0, -1, 0), (0.062, 0.034)),
+}
+# the speed readout's digit grid, in the `speed` surface's own frame (u to the viewer's right from its centre, v up): three
+# seven-segment cells side by side, cell k centred at u = (k - 1) * pitch; each digit is DIGIT_W wide, so its right edge is
+# (pitch - DIGIT_W) / 2 inside the cell's right edge (a right-aligned numeral ends there). The ghost decimal dots sit at
+# the lower right of cells 0 and 1.
+SPEED_GRID = {"columns": 3, "pitch": round(SPEED_SIZE[0] / 3, 5), "digit_width": DIGIT_W, "digit_height": DIGIT_H,
+              "stroke": DIGIT_T, "dots": 2}
+GRIDS = {"speed": SPEED_GRID}                                        # surfaces that document an extra layout (the card)
+convertible_dash_ANCHORS = {
+    "slot": {"point": convertible_dash_lst(SLOT_C), "dir": [0.0, -1.0, 0.0]},
+    "mirror": {"point": convertible_dash_lst(MIRROR_C)},
+}
+convertible_dash_LOOKS = {"dash": convertible_dash_lst(BINNACLE_C), "cassette": convertible_dash_lst(SLOT_C)}
+_bar_u = BARS_UV[0] - BARS_SIZE[0] / 2 + (BARS_SIZE[0] - (BAR_CELLS - 1) * BAR_GAP) / BAR_CELLS / 2
+BAR_GRAPH = {                                    # cell 0 is the leftmost as the driver sees it (car x largest)
+    "cells": BAR_CELLS,
+    "first": convertible_dash_lst(CC + _bar_u * CR + BARS_UV[1] * CU + convertible_dash_LIFT * CN),
+    "last": convertible_dash_lst(CC - _bar_u * CR + BARS_UV[1] * CU + convertible_dash_LIFT * CN),
+    "axis": convertible_dash_lst(CR),
+}
+MOON = kit.PALETTES["rose-pine-moon"]
+
+
+def Pal(slots=None, roles=None):
+    """Role colours from the palette slots (and per-prop overrides), as linear RGB. `roles` is the prop's own
+    {role: default spec} table (default: the convertible's ROLES)."""
+    self = record()
+
+    def slot_hex(name):
+        if name.startswith("#"):
+            return name
+        if name not in self.palette:
+            raise KeyError(f"colour {name!r} is neither a hex value nor a palette slot ({sorted(self.palette)})")
+        return self.palette[name]
+
+    def slot_lin(name):
+        return kit.linear(self.slot_hex(name))
+
+    def lin(spec):
+        """Linear RGB of a role name, a slot, a hex or a 'slot:weight,slot:weight' blend (weights are normalised), whose
+        parts may be 'a:b:t' mixes."""
+        if spec in self.specs:
+            spec = self.specs[spec]
+        rgb, tot = [0.0, 0.0, 0.0], 0.0
+        for part in spec.split(","):
+            bits = part.strip().split(":")
+            if len(bits) == 3:
+                c, w = kit.linear(kit.mix(self.slot_hex(bits[0]), self.slot_hex(bits[1]), float(bits[2]))), 1.0
+            else:
+                name, w = kit.parse(part)
+                c = self.slot_lin(name)
+            for i in range(3):
+                rgb[i] += c[i] * w
+            tot += w
+        return tuple(v / tot for v in rgb)
+
+    def mix(*pairs, k=1.0):
+        """Linear blend of colours (spec strings or linear tuples), each bare or as a (colour, weight) pair, times k."""
+        rgb, tot = [0.0, 0.0, 0.0], 0.0
+        for item in pairs:
+            c, w = (item, 1.0) if isinstance(item, str) or len(item) == 3 else item      # a colour, or (colour, weight)
+            c = self.lin(c) if isinstance(c, str) else c
+            for i in range(3):
+                rgb[i] += c[i] * w
+            tot += w
+        return tuple(min(max(v / tot * k, 0.0), 1.0) for v in rgb)
+
+    def my_roles():
+        """{role: colour spec} as the card's `slots` (what a project can override)."""
+        return dict(self.specs)
+
+    self.slot_hex = slot_hex
+    self.slot_lin = slot_lin
+    self.lin = lin
+    self.mix = mix
+    self.roles = my_roles
+    slots = dict(slots or {})
+    self.palette = {k: slots.get(k, v) for k, v in MOON.items()}
+    self.specs = {r: str(slots.get(r, d)) for r, d in (roles or {}).items()}
+    return self
+
+
+convertible_body_M = convertible_M
+C45 = math.cos(math.radians(45.0))
+convertible_body_HW = HALF_W                         # half width at the shoulder crease
+Z_SILL = 0.26                           # bottom of the rocker, the lowest edge you see from the side
+Z_PAN = 0.19                            # the floor pan under the cockpit, between the sills
+Z_FLOOR = FLOOR_Z - 0.008           # the body's floor surface (the carpet lies on it)
+ARCH_X0 = 0.58                          # the wheel opening's cut starts 5 cm inside the tyre's inner face
+FLANK_Z = 0.62                          # the widest line of the body side: the side leans in above and below it (a barrel)
+CREASE_IN = 0.018                       # how far the shoulder crease stands inside the widest line
+DOOR_GAPS = (Y_DOOR_FRONT, Y_DOOR_REAR)    # the door's front and rear shut lines
+
+
+# =============================================================================================== sections
+def closed_section(hw, zb, zt, zc, r_e=0.05, tumble=0.014, crown=0.012, dy=0.0, zk=None):
+    """Half section of a closed-top body: the underside, the lower side, the shoulder crease at zc, the upper side
+    leaning in by `tumble`, the top edge rolled over with radius r_e, the crowned top surface to the centre line.
+    hw: half width at the crease; zb: bottom of the sides; zk: centre-line underside; zt: top height on the centre line;
+    dy rakes the face (points move +y with height: a nose that leans back)."""
+    zk = zb if zk is None else zk
+    ze = zt - crown                                # top surface at the edge of the roll
+    r = min(r_e, 0.45 * (ze - zb))
+    zs = ze - r                                    # where the roll leaves the side
+    zce = min(zc, zs - 0.004)                      # the crease never rides above the roll
+    xs = hw - tumble
+    xc = hw - CREASE_IN
+    xr = xs - r                                    # x where the roll meets the top
+    top = lambda x: zt - crown * (x / xr) ** 2 if xr > 1e-6 else zt
+    ramp = lambda z: dy * (z - zb) / max(zt - zb, 1e-6)
+    P = [("keel", 0.0, zk), ("under", 0.55 * hw, zk + 0.004), ("rk0", hw - 0.040, zb), ("rk1", hw - 0.010, zb + 0.032),
+         ("fa", hw - 0.014, Z_RUB - 0.03, 0.9), ("fb", hw - 0.004, Z_RUB + 0.012, 0.7), ("fc", hw, FLANK_Z),
+         ("crease", xc, zce, 1.0), ("u1", 0.5 * (xc + xs), 0.5 * (zce + zs)), ("u2", xs, zs),
+         ("e1", xr + r * C45, zs + r * C45), ("e2", xr, ze),
+         ("e3", 0.80 * xr, top(0.80 * xr)), ("t1", 0.62 * xr, top(0.62 * xr)), ("t2", 0.45 * xr, top(0.45 * xr)),
+         ("t2b", 0.33 * xr, top(0.33 * xr)), ("t3", 0.21 * xr, top(0.21 * xr)), ("t4", 0.10 * xr, top(0.10 * xr)), ("tc", 0.0, zt)]
+    return [geo.pt(n, x, z, ramp(z), *(c or (0.0,))) for n, x, z, *c in P]
+
+
+def open_section(hw, zb, belt, zc, r_cap=0.022, xin=X_WALL_IN, xout=X_BELT_OUT, floor=Z_FLOOR, zk=Z_PAN):
+    """Half section of the cockpit: the same lower side and crease, the upper side leaning in to the belt, the door-top
+    cap (rounded: outer edge, crown, inner edge), the inner wall down to the floor and across it to the centre line."""
+    zce = min(zc, belt - 0.06)
+    xc = hw - CREASE_IN
+    cap_w = xout - xin
+    # the pan hangs lower than the sills (the floor above it is at the carpet height): the underside climbs steeply from the pan
+    # to the rocker's bottom edge, outside the floor corner, so the section never crosses itself
+    P = [("keel", 0.0, zk), ("under", 0.55 * hw, zk + 0.004), ("rk0", 0.75, zk + 0.010), ("rk1", hw - 0.010, zb + 0.032),
+         ("fa", hw - 0.014, Z_RUB - 0.03, 0.9), ("fb", hw - 0.004, Z_RUB + 0.012, 0.7), ("fc", hw, FLANK_Z),
+         ("crease", xc, zce, 1.0), ("u1", 0.5 * (xc + xout), 0.5 * (zce + belt - r_cap)), ("u2", xout, belt - r_cap),
+         ("e1", xout - r_cap * (1 - C45), belt - r_cap * (1 - C45)), ("e2", xout - 0.5 * cap_w, belt + 0.002),
+         ("e3", xin + r_cap * (1 - C45), belt - r_cap * (1 - C45)),
+         ("t1", xin, belt - r_cap), ("t2", xin, 0.36), ("t2b", xin - 0.004, 0.28), ("t3", xin - 0.04, floor + 0.0065),
+         ("t4", 0.55, floor + 0.0015), ("tc", 0.0, floor)]
+    return [geo.pt(n, x, z, 0.0, *(c or (0.0,))) for n, x, z, *c in P]
+
+
+# =============================================================================================== stations
+# (y, half width at the crease, shoulder crease height) of the nose, the hood height comes from the layout
+NOSE = ((-2.210, 0.770, 0.730), (-2.200, 0.825, 0.755), (-2.180, 0.852, 0.780), (-2.150, 0.862, 0.800),
+        (-2.100, 0.865, 0.815), (-1.900, 0.865, Z_SHOULDER), (-1.600, 0.865, Z_SHOULDER),
+        (-1.310, 0.865, Z_SHOULDER), (-1.000, 0.865, Z_SHOULDER), (-0.740, 0.865, Z_SHOULDER),
+        (-0.695, 0.865, Z_SHOULDER), (Y_COWL - 0.015, 0.865, Z_SHOULDER))
+# the cockpit: door tops flat to the rear quarters, sloping down behind the rear seat
+COCKPIT = ((Y_COWL, Z_BELT), (0.0, Z_BELT), (0.62, Z_BELT), (1.10, 0.895))
+# (y, half width, deck height on the centre line)
+DECK = ((1.14, 0.870, 0.876), (1.50, 0.866, 0.877), (1.90, 0.862, 0.873), (2.15, 0.860, 0.868), (2.18, 0.850, 0.863),
+        (2.20, 0.825, 0.859), (2.21, 0.770, 0.856))
+
+
+def _zside(y):
+    """Bottom of the sides: the valance steps up a little toward the bumper ends."""
+    d = min(abs(y - Y_NOSE), abs(Y_TAIL - y))
+    return 0.30 - 0.04 * min(1.0, d / 0.3)
+
+
+def stations():
+    st = []
+    for i, (y, hw, z_c) in enumerate(NOSE):
+        dy = 0.045 if i == 0 else (0.022 if i == 1 else 0.0)
+        crown = 0.013
+        st.append(geo.station(y, closed_section(hw, _zside(y), hood_z(y), z_c, r_e=0.028, tumble=0.012, dy=dy, crown=crown, zk=_zside(y)),
+                            hard=(i == len(NOSE) - 1)))
+    for i, (y, belt) in enumerate(COCKPIT):
+        st.append(geo.station(y, open_section(convertible_body_HW, Z_SILL, belt, Z_SHOULDER), hard=(i == 0 or i == len(COCKPIT) - 1)))
+    for i, (y, hw, zt) in enumerate(DECK):
+        dy = {len(DECK) - 1: -0.05, len(DECK) - 2: -0.03, len(DECK) - 3: -0.012}.get(i, 0.0)        # the tail panel leans forward
+        st.append(geo.station(y, closed_section(hw, _zside(y), zt, Z_SHOULDER, r_e=0.025, tumble=0.012, crown=0.010, dy=dy, zk=_zside(y)),
+                            hard=(i == 0)))
+    return st
+
+
+def gaps():
+    """Thin dark grooves: the hood's front edge, the door shut lines (sides, belt to rocker), the deck lid's edges."""
+    g = [geo.gap(-2.10, 0.006, 0.003, ("e1", "tc"), convertible_body_M["seam"]),
+         geo.gap(Y_HOOD_REAR, 0.006, 0.003, ("e1", "tc"), convertible_body_M["seam"]),
+         geo.gap(1.72, 0.006, 0.003, ("e1", "tc"), convertible_body_M["seam"]),
+         geo.gap(2.145, 0.006, 0.003, ("e1", "tc"), convertible_body_M["seam"])]
+    g += [geo.gap(y, 0.006, 0.004, ("rk1", "u2"), convertible_body_M["seam"]) for y in DOOR_GAPS]
+    return g
+
+
+def body_loft():
+    lf = geo.loft(stations(), spacing=0.12, cap_rings=2, gaps=gaps())
+    lf.assign(convertible_body_M["underbody"], cols=("keel", "rk0"))
+    lf.assign(convertible_body_M["underbody"], y=(-0.60, 1.145), cols=("t1", "tc"))
+    return lf
+
+
+def arch_cutters():
+    """The four wheel openings: cylinders about the axle a hand wider than the tyre, flaring into a rounded lip."""
+    out = []
+    for ay in (AXLE_F, AXLE_R):
+        for sx in (1.0, -1.0):
+            out.append(geo.arch_cutter((ay, WHEEL_Z), ARCH_R, sx * ARCH_X0, sx * 0.895, flare=0.028, lip=0.055, mat=convertible_body_M["underbody"]))
+    return out
+
+
+# =============================================================================================== windshield
+def ws_frame():
+    """(origin, normal, up) of the windshield plane at the middle of its base, and its length up the glass."""
+    (y0, z0), (y1, z1) = WS_BASE, WS_TOP
+    up = np.array([0.0, y1 - y0, z1 - z0])
+    L = float(np.linalg.norm(up))
+    up = up / L
+    normal = np.array([0.0, -up[2], up[1]])                  # out of the glass, forward and up
+    return np.array([0.0, y0, z0]), normal, up, L
+
+
+def _trapezoid(w0, w1, y0, y1, r0, r1):
+    """Closed CCW outline of the glass: base width w0 at y0, top width w1 at y1, rounded corners."""
+    P = np.array([[-w0 / 2, y0], [w0 / 2, y0], [w1 / 2, y1], [-w1 / 2, y1]])
+    return geo.fillet(P, [r0, r0, r1, r1], n=4, closed=True)
+
+
+def windshield():
+    """(glass, frame) in car coordinates, both on the plane from the cowl to the header: a thin pane (rolled edge, 4 mm) in a
+    body-colour frame that is a closed sweep of a rounded section (the A-pillars and the header are tubes, not slabs)."""
+    o, n, up, L = ws_frame()
+    bw0, bw1 = 2 * WS_HALF_W_BASE, 2 * WS_HALF_W_TOP
+    fw = WS_FRAME
+    mid = _trapezoid(bw0 - fw, bw1 - fw, 0.5 * fw, L - 0.5 * fw, 0.020, 0.034)           # the centre line of the frame
+    path = np.column_stack([geo.resample_loop(mid, 180), np.zeros(180)])
+    sec = geo.superellipse(fw, 0.042, 2.8, 20)                                                 # across the frame, out of the glass
+    frame = geo.sweep(path, sec, up=(0.0, 0.0, 1.0), closed=True, mat=convertible_body_M["paint"]).weld(1e-9)
+    frame = frame if frame.volume() > 0 else frame.flip()
+    glass = geo.rounded_panel(_trapezoid(bw0 - 2 * fw + 0.014, bw1 - 2 * fw + 0.014, 0.030, L - 0.054, 0.010, 0.020), 0.006,
+                            r_edge=0.0035, r_back=0.0025, n=3, mat=convertible_body_M["glass"])
+    frame = geo.place(frame, o - n * 0.010, n, up)
+    glass = geo.place(glass, o + n * 0.003, n, up)
+    return glass, frame
+
+
+# =============================================================================================== folded top and boot
+BOOT = dict(y0=1.13, y1=1.68, hw=0.725, rise=0.092, r=0.045)
+
+
+def boot_cage():
+    """The padded boot over the folded soft top: a low pillow, flat underneath (buried in the deck), its front edge against
+    the rear seat, the ends and sides rolled over, the top crowned. A cage: the builder subdivides it."""
+    b = BOOT
+    ys = np.array([b["y0"], b["y0"] + 0.02, b["y0"] + 0.07, 0.5 * (b["y0"] + b["y1"]), b["y1"] - 0.07, b["y1"] - 0.02, b["y1"]])
+    sz = np.array([0.58, 0.90, 0.99, 1.0, 0.99, 0.90, 0.60])                     # width factor along the boot
+    lift = np.array([0.0, 0.60, 0.93, 1.0, 0.93, 0.60, 0.0])                     # height factor
+    z0 = Z_DECK - 0.012                                                      # the deck, a little buried
+    rings = []
+    for y, w, h in zip(ys, sz, lift):
+        hw, hh = b["hw"] * w, 0.5 * max(b["rise"] * h, 0.012)                    # half width, half height of the ring
+        P = geo.superellipse(2 * hw, 2 * hh, 3.2, 32)                              # (x, z) around, CCW seen from +y
+        rings.append(np.array([[p[0], y, z0 + hh + p[1]] for p in P]))
+    R = np.stack(rings)
+    return geo.cage(R, closed=True, caps=("fan", "fan"), cap_bulge=(0.0, 0.0), cap_rings=1, crease_rings=[0.8, 0, 0, 0, 0, 0, 0.8],
+                  mat=convertible_body_M["boot"])
+
+
+# =============================================================================================== exports
+def convertible_body_static_shells():
+    lf = body_loft()
+    return {"body": geo.smooth(lf.mesh, levels=2, bevel=(0.003, 2), cutters=arch_cutters(), cutter_role=convertible_body_M["underbody"], solver="FAST"),
+            "boot": geo.smooth(boot_cage(), levels=2, bevel=None)}
+
+
+def convertible_body_static_parts():
+    glass, frame = windshield()
+    return {"glass": glass, "trim": frame}
+
+
+convertible_wheels_M = convertible_M
+# ===================================================================================================================
+# wheel (local frame: origin on the axle, spin axis X, outer face toward +X)
+# ===================================================================================================================
+SEG_TYRE, SEG_RIM, SEG_S = 60, 72, 36   # segments around the tyre, the rim barrel and the smaller round parts
+R_SEAT = RIM_R                     # bead seat = the tyre's inner radius
+R_FLANGE = R_SEAT + 0.017            # top of the rim lip
+R_DISH = R_SEAT - 0.0045             # inside of the barrel: the wall of the dish the blades stand in
+X_LIP, X_FLANGE = 0.088, 0.079       # outer face of the lip, back face of the flange the tyre bead rests on
+N_BLADES = 12
+R_ROOT, R_TIP = 0.072, R_SEAT - 0.0020          # blade ends: buried in the hub ring / in the barrel wall
+X_BLADE = (0.054, 0.058)                        # axial centre of the blade sections: root, tip
+BLADE_T = 0.0036                                # plate thickness
+SWIRL_DEG = 52.0                                # how far the tip lags behind the root (the spiral)
+PITCH_DEG = (50.0, 34.0)                        # chord angle from the wheel plane: root, tip (the twist)
+COVER = (0.64, 0.58)                            # tangential cover of the blades at root / tip (the rest is gap)
+X_PLATE = 0.058                      # hub plate face: the cap and the lug nuts sit on it
+X_RING, X_HUB0 = 0.076, 0.046        # top of the hub ring, back of the hub
+R_RING = (0.062, 0.080)              # hub ring inner / outer radius
+R_BOLT = 0.0475                      # lug nut circle
+
+
+def _revolve(profile, seg, mat, closed_ends=False):
+    """Surface of revolution about the wheel's X axis: `profile` = (radius, x) points, outside on the right."""
+    return geo.lathe(profile, seg, mat=mat, closed_ends=closed_ends).rot(ry=90.0)
+
+
+def _revolve_loop(loop, seg, mat):
+    """Closed (radius, x) outline (counter-clockwise, outside on the right) revolved into a closed solid. The first
+    point is repeated at the end and that last ring is folded onto ring 0, so doubled points inside the outline
+    (creases) stay doubled."""
+    P = np.asarray(loop, float)
+    assert P[:, 0].min() > 1e-6, "no point on the axis: every ring must have `seg` vertices"
+    m = geo.lathe(np.vstack([P, P[:1]]), seg, mat=mat)
+    n = len(P) * seg
+    return geo.Mesh(m.V[:n], np.where(m.Q >= n, m.Q - n, m.Q), np.where(m.T >= n, m.T - n, m.T), m.Qm, m.Tm).rot(ry=90.0)
+
+
+def _tyre():
+    """Tyre solid: sidewall knots (radius above the rim, half width) from the tread edge to the bead, mirrored."""
+    kr = (TYRE_R - RIM_R) / 0.1195
+    kx = TYRE_W / 2 / 0.1025
+    K = np.array([(0.1195, 0.0720), (0.1165, 0.0840), (0.1080, 0.0935), (0.0945, 0.0990), (0.0775, 0.1018),
+                  (0.0615, 0.1025), (0.0455, 0.1002), (0.0325, 0.0955), (0.0225, 0.0900), (0.0170, 0.0830),
+                  (0.0145, 0.0800), (0.0000, 0.0775)])
+    K = np.stack([RIM_R + K[:, 0] * kr, K[:, 1] * kx], 1)
+    R = TYRE_R
+    xt = K[0, 1]
+    tread = [(R, -xt)]
+    for g in np.array([-0.047, 0.0, 0.047]) * kx:                       # three shallow circumferential grooves
+        a, b = (R, g - 0.0045 * kx), (R, g + 0.0045 * kx)               # doubled edge points: crisp groove edges
+        tread += [a, a, (R - 0.004, g), b, b]
+    tread.append((R, xt))
+    neg = [(r, -x) for r, x in K[:0:-1]]                                # bead heel (-x side) ... shoulder
+    pos = [(r, x) for r, x in K[1:]]                                    # shoulder ... bead heel (+x side)
+    return _revolve_loop(neg + tread + pos, SEG_TYRE, convertible_wheels_M["tyre"])
+
+
+def _rim():
+    """Barrel with both lips: a thin closed shell, the visible part is the lip face and the inside of the barrel."""
+    xl, xs = X_LIP, X_FLANGE
+    P = [(R_FLANGE, xs), (R_FLANGE, xl), (R_DISH, xl), (R_DISH, -xl), (R_FLANGE, -xl), (R_FLANGE, -xs),
+         (R_SEAT, -xs), (R_SEAT, xs)]
+    loop = geo.fillet(P, [0.0, 0.004, 0.006, 0.0, 0.0, 0.0, 0.0, 0.0], n=2, closed=True)   # only the outer lip is seen
+    return _revolve_loop(loop, SEG_RIM, convertible_wheels_M["alloy"])
+
+
+def _blade():
+    """One turbine blade: a thin plate whose sections lie on cylinders about the axle (so both ends sit flush inside the
+    hub ring and the barrel wall), pitched against the wheel plane (more at the root: the twist) and spiralling backward
+    toward the rim."""
+    n = 11
+    s = np.linspace(0.0, 1.0, n)
+    r = R_ROOT + (R_TIP - R_ROOT) * s
+    th = -np.radians(SWIRL_DEG) * s ** 1.3
+    phi = np.radians(PITCH_DEG[0] + (PITCH_DEG[1] - PITCH_DEG[0]) * s)
+    width = (COVER[0] + (COVER[1] - COVER[0]) * s) * 2 * math.pi * r / N_BLADES          # tangential extent
+    chord = (width - BLADE_T * np.sin(phi)) / np.cos(phi)
+    x_c = X_BLADE[0] + (X_BLADE[1] - X_BLADE[0]) * s
+    secs = []
+    for i in range(n):
+        sec = geo.rrect(chord[i], BLADE_T, 0.0010, n=1)                    # (8, 2): along the chord, across it
+        a = sec[:, 0] * math.cos(phi[i]) - sec[:, 1] * math.sin(phi[i])  # tangential arc length
+        b = sec[:, 0] * math.sin(phi[i]) + sec[:, 1] * math.cos(phi[i])  # axial
+        ang = th[i] + a / r[i]
+        secs.append(np.stack([x_c[i] + b, r[i] * np.cos(ang), r[i] * np.sin(ang)], 1))
+    return geo.skin(np.array(secs), caps=(True, True), closed=True, mat=convertible_wheels_M["alloy"])
+
+
+def _blades():
+    b = _blade()
+    return geo.merge([b.rot(rx=360.0 * k / N_BLADES) for k in range(N_BLADES)])
+
+
+def _hub():
+    """Hub plate with the ring the blades grow from (alloy)."""
+    P = np.array([(0.0, X_HUB0), (R_RING[1], X_HUB0), (R_RING[1], X_RING), (R_RING[0], X_RING),
+                  (R_RING[0], X_PLATE), (0.0, X_PLATE)])
+    prof = geo.fillet(P, [0.0, 0.002, 0.004, 0.003, 0.003, 0.0], n=2, closed=False)
+    return _revolve(prof, SEG_S, convertible_wheels_M["alloy"])
+
+
+def _cap():
+    """Chrome hub cap (a low dome) and the five lug nuts around it."""
+    x = X_PLATE - 0.0005
+    cap = _revolve([(0.0, x), (0.0305, x), (0.0305, X_PLATE + 0.0045), (0.0270, X_PLATE + 0.0120),
+                    (0.0205, X_PLATE + 0.0170), (0.0120, X_PLATE + 0.0198), (0.0, X_PLATE + 0.0208)], 24, convertible_wheels_M["chrome"])
+    nut = _revolve([(0.0105, 0.0), (0.0105, 0.012), (0.0085, 0.0165), (0.0, 0.0175)], 6, convertible_wheels_M["chrome"], closed_ends=True)
+    nuts = []
+    for k in range(5):
+        a = 2 * math.pi * k / 5 + math.pi / 2
+        nuts.append(nut.moved((x, R_BOLT * math.cos(a), R_BOLT * math.sin(a))))
+    return geo.merge([cap] + nuts)
+
+
+def _rotor():
+    """Dark backing plate, brake rotor and hat: what shows between the blades (underbody)."""
+    P = [(0.0, 0.012), (R_DISH + 0.0015, 0.012), (R_DISH + 0.0015, 0.024), (0.150, 0.024), (0.150, 0.030),
+         (0.090, 0.030), (0.090, X_HUB0 + 0.002), (0.0, X_HUB0 + 0.002)]
+    return _revolve(P, SEG_S, convertible_wheels_M["underbody"])
+
+
+def wheel_mesh():
+    """One wheel on the +X side of the car (outer face toward +X), in its own frame."""
+    return geo.merge([_tyre(), _rim(), _blades(), _hub(), _cap(), _rotor()])
+
+
+def dynamic_parts():
+    left = wheel_mesh()
+    right = left.mirrored_x()
+    z = WHEEL_Z
+    return {
+        "wheel_FL": Part(left, (WHEEL_X, AXLE_F, z), (0.0, 0.0, 0.0)),
+        "wheel_FR": Part(right, (-WHEEL_X, AXLE_F, z), (0.0, 0.0, 0.0)),
+        "wheel_RL": Part(left.copy(), (WHEEL_X, AXLE_R, z), (0.0, 0.0, 0.0)),
+        "wheel_RR": Part(right.copy(), (-WHEEL_X, AXLE_R, z), (0.0, 0.0, 0.0)),
+    }
+
+
+convertible_exterior_M = convertible_M
+convertible_exterior_UP = (0.0, 0.0, 1.0)
+GRILLE = dict(x=0.0, z=0.665, w=0.64, h=0.19, vbars=21)
+HEADLAMP = dict(x=0.515, z=0.672, w=0.40, h=0.112, lens_w=0.180, lens_h=0.080, gap=0.012)
+CORNER = dict(x=0.80, z=0.672, w=0.085, h=0.078)
+BUMPER = dict(h=0.20, d=0.14, r=0.032, zc=0.40, x_end=0.80, y_face=0.07)       # section height/depth, centre height
+convertible_exterior_EMBED = 0.004                    # how far a part's back sinks into the body surface it sits on
+BEZEL_H, POCKET = 0.018, 0.010   # a bezel stands 14 mm proud of the body; its pocket floor is 10 mm below the rim
+TAIL = dict(z=0.735, h=0.120, x0=0.145, x1=0.790, ribs=14, gap=0.004)
+
+
+def convertible_exterior_body_probe(probes):
+    if probes is not None and "body" in probes:
+        return probes["body"]
+    return kit.probe(body_loft().mesh)
+
+
+def _on(probe, x, z, side=-1):
+    """The body surface point and outward normal at (x, z) seen from the nose (side -1) or the tail (+1)."""
+    h = probe.ray((x, side * 3.0, z), (0.0, -side, 0.0))
+    if h is None:
+        raise ValueError(f"no body surface at x={x}, z={z} seen from y={side * 3.0}")
+    return h[1], h[2]
+
+
+# ===================================================================================== bumpers
+def _smoothstep(t):
+    t = np.clip(t, 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def _bumper_path(front, z, off=0.0, n=120):
+    """The plan outline of a car end as a path at height z (straight across, rounded at the corners, along the sides),
+    `off` further out than the bumper's centre line. Returns (path (n, 3), arc length of each point, total length)."""
+    b = BUMPER
+    yc = 0.5 * LENGTH - b["y_face"] + off
+    sgn = -1.0 if front else 1.0
+    xe = b["x_end"] + off
+    pts = np.array([[-xe, sgn * (yc - 0.34)], [-xe, sgn * yc], [xe, sgn * yc], [xe, sgn * (yc - 0.34)]])
+    if not front:
+        pts = pts[::-1]
+    plan = geo.fillet(pts, [0.0, 0.32, 0.32, 0.0], n=10)
+    seg = np.linalg.norm(np.diff(plan, axis=0), axis=1)
+    s = np.concatenate([[0.0], np.cumsum(seg)])
+    t = np.linspace(0.0, s[-1], n)
+    P = np.stack([np.interp(t, s, plan[:, 0]), np.interp(t, s, plan[:, 1])], 1)
+    return np.column_stack([P, np.full(n, z)]), t, s[-1]
+
+
+def bumper(front=True):
+    """The bumper: a rounded rubber section swept along the plan outline of the car end, tapering into the body at both
+    ends (the integrated end caps), with a bright bar along its top edge."""
+    b = BUMPER
+    path, t, total = _bumper_path(front, b["zc"])
+    k = _smoothstep(np.minimum(t, total - t) / 0.16)                 # the end-cap taper
+    scale = np.stack([0.30 + 0.70 * k, 0.72 + 0.28 * k], 1)
+    m = convertible_exterior_pos(geo.sweep(path, geo.rrect(b["d"], b["h"], b["r"], 4), scale=scale, up=convertible_exterior_UP, caps=(True, True), mat=convertible_exterior_M["bumper"]))
+    # a rubber rub strip round the face of the bumper, at its middle
+    spath, st, stotal = _bumper_path(front, b["zc"] + 0.012, off=0.0705)
+    sk = _smoothstep((np.minimum(st, stotal - st) - 0.02) / 0.14)
+    strip = convertible_exterior_pos(geo.sweep(spath, geo.rrect(0.012, 0.034, 0.005, 3), scale=np.stack([0.3 + 0.7 * sk, 0.6 + 0.4 * sk], 1), up=convertible_exterior_UP,
+                         caps=(True, True), mat=convertible_exterior_M["rubber"]))
+    m = geo.merge([m, strip])
+    bpath, bt, btotal = _bumper_path(front, b["zc"] + 0.5 * b["h"] - 0.020, off=0.0145)
+    bk = _smoothstep((np.minimum(bt, btotal - bt) - 0.03) / 0.10)
+    bar = convertible_exterior_pos(geo.sweep(bpath, geo.rrect(0.018, 0.024, 0.008, 3), scale=np.stack([0.4 + 0.6 * bk, 0.4 + 0.6 * bk], 1), up=convertible_exterior_UP,
+                       caps=(True, True), mat=convertible_exterior_M["chrome"]))
+    # rubber guards: two upright pads on the face of the bumper
+    guards = []
+    face = 0.5 * LENGTH - 0.0                                       # the bumper face (the car's tip)
+    for sx in (1.0, -1.0):
+        g = geo.rounded_panel(geo.stadium(0.050, 0.120, 6), 0.040, r_edge=0.012, n=4, dome=0.006, mat=convertible_exterior_M["rubber"])
+        guards.append(geo.place(g, (sx * (0.60 if front else 0.62), (-1.0 if front else 1.0) * (face - 0.045), b["zc"] - 0.02),
+                              (0.0, -1.0 if front else 1.0, 0.0), convertible_exterior_UP))
+    return geo.merge([m, bar] + guards)
+
+
+def convertible_exterior_pos(m):
+    return m if m.volume() > 0 else m.flip()
+
+
+def plate(front=True):
+    """Blank licence plate in a chrome frame on the bumper face (centre and size from the layout's plate surfaces)."""
+    c = np.array(PLATE_FRONT if front else PLATE_REAR, float)
+    nrm = np.array([0.0, -1.0 if front else 1.0, 0.0])
+    w, h = PLATE_SIZE
+    pl = geo.rounded_panel(geo.rrect(w, h, 0.010, 3), 0.003, r_edge=0.001, n=2, mat=convertible_exterior_M["plate"])
+    fr = geo.rounded_frame(geo.rrect(w + 0.020, h + 0.020, 0.016, 3), geo.rrect(w - 0.008, h - 0.008, 0.008, 3), 0.007, r_out=0.002,
+                         r_in=0.0015, n=2, mat=convertible_exterior_M["chrome"])
+    # the plate's face is the card surface plane: panel back 3 mm behind it, the frame one mm proud of it
+    pl = geo.place(pl, c - nrm * 0.003, nrm, convertible_exterior_UP)
+    fr = geo.place(fr, c - nrm * 0.006, nrm, convertible_exterior_UP)
+    return geo.merge([pl, fr])
+
+
+# ===================================================================================== nose
+def grille(probe):
+    """A chrome frame round a dark pocket with a row of fine chrome vertical slats and two horizontal dividers."""
+    g = GRILLE
+    p, n = _on(probe, g["x"], g["z"])
+    w, h = g["w"], g["h"]
+    frame = geo.rounded_frame(geo.rrect(w, h, 0.022, 4), geo.rrect(w - 0.040, h - 0.040, 0.012, 4), 0.022, r_out=0.006, r_in=0.003,
+                            n=3, floor=0.016, mat=convertible_exterior_M["chrome"], draft=0.005)
+    frame.assign(convertible_exterior_M["rubber"], lambda c, nn: (nn[:, 2] > 0.9) & (c[:, 2] < 0.0075))              # the pocket's floor is dark
+    parts = [frame]
+    iw, ih = w - 0.040, h - 0.040
+    zf = 0.0085
+    for k in range(g["vbars"]):                                                                # vertical slats
+        x = -iw / 2 + (k + 0.5) * iw / g["vbars"]
+        path = np.array([[x, -ih / 2 + 0.004, zf], [x, ih / 2 - 0.004, zf]])
+        parts.append(geo.tube(path, 0.0030, sides=8, caps=(True, True), up=convertible_exterior_UP, aspect=2.0, mat=convertible_exterior_M["chrome"]))
+    for y in (-ih / 6, ih / 6):                                                                # two dividers across
+        path = np.array([[-iw / 2 + 0.004, y, zf + 0.0012], [iw / 2 - 0.004, y, zf + 0.0012]])
+        parts.append(geo.tube(path, 0.0034, sides=8, caps=(True, True), up=(0.0, 1.0, 0.0), aspect=1.3, mat=convertible_exterior_M["chrome"]))
+    return geo.place(geo.merge(parts), p - n * convertible_exterior_EMBED, n, convertible_exterior_UP)
+
+
+def headlamp(probe, sx):
+    hl = HEADLAMP
+    p, n = _on(probe, sx * hl["x"], hl["z"])
+    w, h = hl["w"], hl["h"]
+    bez = geo.rounded_frame(geo.rrect(w, h, 0.018, 4), geo.rrect(w - 0.024, h - 0.024, 0.011, 4), BEZEL_H, r_out=0.006, r_in=0.002,
+                          n=3, floor=POCKET, mat=convertible_exterior_M["chrome"], draft=0.005)
+    zfloor = BEZEL_H - POCKET
+    bez.assign(convertible_exterior_M["rubber"], lambda c, nn: (nn[:, 2] > 0.9) & (c[:, 2] < zfloor + 0.0005))
+    lens = []
+    for dx in (-0.5, 0.5):
+        L = geo.rounded_panel(geo.rrect(hl["lens_w"], hl["lens_h"], 0.011, 4), 0.0025, r_edge=0.0012, n=2, dome=0.002, mat=convertible_exterior_M["lens_head"])
+        lens.append(L.moved(((hl["lens_w"] + hl["gap"]) * dx, 0.0, zfloor + 0.001)))
+    m = geo.merge([bez] + lens)
+    return geo.place(m, p - n * convertible_exterior_EMBED, n, convertible_exterior_UP)
+
+
+def corner_lamp(probe, sx):
+    c = CORNER
+    p, n = _on(probe, sx * c["x"], c["z"])
+    lens = geo.rounded_panel(geo.rrect(c["w"], c["h"], 0.022, 4), 0.012, r_edge=0.003, n=3, dome=0.004, mat=convertible_exterior_M["lamp_amber"])
+    ring = geo.rounded_frame(geo.rrect(c["w"] + 0.014, c["h"] + 0.014, 0.027, 4), geo.rrect(c["w"] - 0.002, c["h"] - 0.002, 0.021, 4),
+                           0.010, r_out=0.002, r_in=0.0015, n=2, mat=convertible_exterior_M["chrome"])
+    return geo.place(geo.merge([lens, ring]), p - n * convertible_exterior_EMBED, n, convertible_exterior_UP)
+
+
+# ===================================================================================== tail
+def tail_lamps(probe):
+    """Two ribbed red lamp units (each 14 domed lens ribs in a dark pocket) and a dark centre panel with reverse lamps."""
+    t = TAIL
+    parts, lens_parts = [], []
+    for sx in (1.0, -1.0):
+        xs = sx * np.linspace(t["x0"], t["x1"], t["ribs"] + 1)
+        step = (t["x1"] - t["x0"]) / t["ribs"]
+        xc = sx * 0.5 * (t["x0"] + t["x1"])
+        p, n = _on(probe, xc, t["z"], side=+1)
+        pocket = geo.rounded_frame(geo.rrect(t["x1"] - t["x0"] + 0.028, t["h"] + 0.028, 0.020, 4),
+                                 geo.rrect(t["x1"] - t["x0"] + 0.004, t["h"] + 0.004, 0.012, 4), BEZEL_H, r_out=0.006, r_in=0.002,
+                                 n=3, floor=POCKET, mat=convertible_exterior_M["chrome"], draft=0.005)
+        zfloor = BEZEL_H - POCKET
+        pocket.assign(convertible_exterior_M["rubber"], lambda c, nn: (nn[:, 2] > 0.9) & (c[:, 2] < zfloor + 0.0005))
+        parts.append(geo.place(pocket, p - n * convertible_exterior_EMBED, n, convertible_exterior_UP))
+        for k in range(t["ribs"]):
+            x = 0.5 * (xs[k] + xs[k + 1])
+            pk, nk = _on(probe, x, t["z"], side=+1)
+            rib = geo.rounded_panel(geo.rrect(step - t["gap"], t["h"] - 0.004, 0.010, 3), 0.003, r_edge=0.0012, n=2, dome=0.004,
+                                  mat=convertible_exterior_M["lamp_tail"])
+            lens_parts.append(geo.place(rib, pk + nk * (BEZEL_H - POCKET - convertible_exterior_EMBED + 0.001), nk, convertible_exterior_UP))
+    # the centre panel with two small reverse lamps
+    p, n = _on(probe, 0.0, t["z"], side=+1)
+    cen = geo.rounded_panel(geo.rrect(2 * t["x0"] - 0.02, t["h"], 0.014, 4), 0.014, r_edge=0.003, n=3, mat=convertible_exterior_M["trim_dark"])
+    parts.append(geo.place(cen, p - n * convertible_exterior_EMBED, n, convertible_exterior_UP))
+    for sx in (1.0, -1.0):
+        pk, nk = _on(probe, sx * 0.075, t["z"], side=+1)
+        rev = geo.rounded_panel(geo.rrect(0.05, 0.044, 0.012, 3), 0.006, r_edge=0.002, n=2, dome=0.003, mat=convertible_exterior_M["plate"])
+        parts.append(geo.place(rev, pk + nk * 0.008, nk, convertible_exterior_UP))
+    return geo.merge(parts), geo.merge(lens_parts)
+
+
+# ===================================================================================== exports
+def convertible_exterior_static_parts(probes=None):
+    probe = convertible_exterior_body_probe(probes)
+    trim = [bumper(True), bumper(False), plate(True), plate(False), grille(probe)]
+    lens = []
+    for sx in (1.0, -1.0):
+        trim += [headlamp(probe, sx), corner_lamp(probe, sx)]
+    h = probe.ray((0.0, 1.78, 2.0), (0.0, 0.0, -1.0))                       # the high-mounted brake lamp on the deck lid
+    brake = geo.rounded_panel(geo.stadium(0.20, 0.030, 6), 0.012, r_edge=0.004, n=3, dome=0.004, mat=convertible_exterior_M["lamp_tail"])
+    lens.append(geo.place(brake, h[1] - h[2] * convertible_exterior_EMBED, h[2], (0.0, 1.0, 0.0)))
+    tail_trim, tail_lens = tail_lamps(probe)
+    trim.append(tail_trim)
+    lens.append(tail_lens)
+    return {"trim": geo.merge(trim), "lens": geo.merge(lens)}
+
+
+M = convertible_M
+UP = (0.0, 0.0, 1.0)
+EMBED = 0.004
+
+
+def _body_probe(probes):
+    if probes is not None and "body" in probes:
+        return probes["body"]
+    return kit.probe(body_loft().mesh)
+
+
+def _side(probe, sx, y, z):
+    """Point and outward normal of the body side (x > 0 for sx = +1) at (y, z)."""
+    h = probe.ray((sx * 3.0, y, z), (-sx, 0.0, 0.0))
+    if h is None:
+        raise ValueError(f"no body side at y={y}, z={z}")
+    return h[1], h[2]
+
+
+def _pos(m):
+    return m if m.volume() > 0 else m.flip()
+
+
+def _taper(n, cap):
+    """Per-point scale for a strip of n path points: 1 along the middle, rounding off over the `cap` points at both ends."""
+    k = np.minimum(np.arange(n), np.arange(n)[::-1]) / max(cap, 1)
+    k = np.clip(k, 0.0, 1.0)
+    k = k * k * (3.0 - 2.0 * k)
+    return np.stack([0.35 + 0.65 * k, 0.55 + 0.45 * k], 1)
+
+
+def strip_on_side(probe, sx, y0, y1, z, section, mat, lift=0.002, n=60, cap=5):
+    """A strip along the side of the body between y0 and y1 at height z: `section` (u, v) swept along the surface, centred
+    `lift` above it (the strip is buried and proud by half its depth), its ends rounded off."""
+    ys = np.linspace(y0, y1, n)
+    hits = [_side(probe, sx, y, z) for y in ys]
+    path = np.array([h[0] + h[1] * lift for h in hits])
+    return _pos(geo.sweep(path, section, scale=_taper(n, cap), up=UP, caps=(True, True), mat=mat))
+
+
+def side_strips(probe):
+    rub = geo.rrect(0.016, 0.040, 0.007, 3)
+    rocker = geo.rrect(0.012, 0.020, 0.005, 3)
+    out = []
+    for sx in (1.0, -1.0):
+        for y0, y1 in ((-2.07, -1.74), (-0.90, 0.90), (1.74, 2.07)):
+            out.append(strip_on_side(probe, sx, y0, y1, Z_RUB + 0.012, rub, M["rubber"], lift=0.002))
+        out.append(strip_on_side(probe, sx, -0.88, 0.88, 0.292, rocker, M["chrome"], lift=0.001, cap=3))
+    return out
+
+
+def arch_lips(probe):
+    """The moulding round every wheel opening: a rounded rubber strip following the arch, a hand outside its edge."""
+    out = []
+    sec = geo.rrect(0.026, 0.016, 0.006, 3)                          # u: across the strip in the surface, v: out of it
+    for sx in (1.0, -1.0):
+        for ay in (AXLE_F, AXLE_R):
+            ang = np.radians(np.linspace(-3.0, 183.0, 56))                  # over the top, down to the sill level each side
+            R = ARCH_R + 0.034
+            pts = []
+            for a in ang:
+                y, z = ay + R * math.cos(a), WHEEL_Z + R * math.sin(a)
+                p, nn = _side(probe, sx, y, z)
+                pts.append(p + nn * 0.003)
+            path = np.array(pts)
+            out.append(_pos(geo.sweep(path, sec, scale=_taper(len(path), 4), up=(sx, 0.0, 0.0), caps=(True, True), mat=M["rubber"])))
+    return out
+
+
+def door_pulls(probe):
+    out = []
+    for sx in (1.0, -1.0):
+        p, n = _side(probe, sx, 0.46, 0.765)
+        pull = geo.rounded_panel(geo.stadium(0.125, 0.024, 6), 0.011, r_edge=0.004, n=3, dome=0.003, mat=M["chrome"])
+        rec = geo.rounded_panel(geo.stadium(0.145, 0.040, 6), 0.004, r_edge=0.0015, n=2, mat=M["trim_dark"])
+        m = geo.merge([rec, pull.moved((0, 0, 0.003))])
+        out.append(geo.place(m, p - n * EMBED, n, UP))
+    return out
+
+
+def fender_vents(probe):
+    """The louvred vent behind each front wheel: a short frame with a dark pocket and three slanted slats."""
+    out = []
+    for sx in (1.0, -1.0):
+        p, n = _side(probe, sx, -0.84, 0.675)
+        fr = geo.rounded_frame(geo.rrect(0.050, 0.130, 0.014, 3), geo.rrect(0.036, 0.116, 0.008, 3), 0.010, r_out=0.0025, r_in=0.0015,
+                             n=2, floor=0.007, mat=M["chrome"])
+        fr.assign(M["rubber"], lambda c, nn: (nn[:, 2] > 0.9) & (c[:, 2] < 0.0035))
+        parts = [fr]
+        for k in range(3):
+            z = -0.032 + 0.032 * k
+            path = np.array([[-0.0, z - 0.012, 0.0056], [0.0, z + 0.012, 0.0056]])
+            parts.append(geo.tube(path, 0.0024, sides=8, caps=(True, True), up=(1.0, 0.0, 0.0), aspect=1.0, mat=M["chrome"]))
+        out.append(geo.place(geo.merge(parts), p - n * EMBED, n, UP))
+    return out
+
+
+def fuel_door(probe):
+    p, n = _side(probe, 1.0, 1.93, 0.775)
+    flap = geo.rounded_panel(geo.rrect(0.092, 0.118, 0.022, 4), 0.007, r_edge=0.0025, n=3, mat=M["paint"])
+    ring = geo.rounded_frame(geo.rrect(0.106, 0.132, 0.028, 4), geo.rrect(0.094, 0.120, 0.023, 4), 0.006, r_out=0.0015, r_in=0.001, n=2,
+                           mat=M["seam"])
+    return [geo.place(geo.merge([flap, ring]), p - n * EMBED, n, UP)]
+
+
+def hood_vents(probe):
+    """Two louvred vent panels on the hood: a rolled frame round a dark pocket with five slanted blades."""
+    out = []
+    for sx in (1.0, -1.0):
+        x, y = sx * 0.24, -1.30
+        h = probe.ray((x, y, 2.0), (0.0, 0.0, -1.0))
+        p, n = h[1], h[2]
+        fr = geo.rounded_frame(geo.rrect(0.240, 0.085, 0.016, 3), geo.rrect(0.214, 0.059, 0.008, 3), 0.012, r_out=0.004, r_in=0.0025,
+                             n=3, floor=0.009, mat=M["paint"], draft=0.003)
+        fr.assign(M["rubber"], lambda c, nn: (nn[:, 2] > 0.9) & (c[:, 2] < 0.0035))
+        parts = [fr]
+        for k in range(5):
+            yy = -0.0225 + 0.01125 * k
+            path = np.array([[-0.100, yy, 0.0062], [0.100, yy, 0.0062]])
+            parts.append(geo.tube(path, 0.0022, sides=8, caps=(True, True), up=(0.0, 1.0, 0.0), aspect=1.5, mat=M["trim_dark"]))
+        out.append(geo.place(geo.merge(parts), p - n * EMBED, n, (0.0, 1.0, 0.0)))
+    return out
+
+
+def side_markers(probe):
+    out = []
+    for sx in (1.0, -1.0):
+        p, n = _side(probe, sx, 2.06, 0.70)
+        lens = geo.rounded_panel(geo.rrect(0.075, 0.030, 0.012, 3), 0.007, r_edge=0.002, n=2, dome=0.0025, mat=M["lamp_tail"])
+        out.append(geo.place(lens, p - n * EMBED, n, UP))
+    return out
+
+
+# ===================================================================================== mirrors, wipers, antenna, tailpipe
+def mirror(sx):
+    """An aero side mirror: a pod lofted from rounded sections, a glass on its rear face, a stalk to the door corner."""
+    x0, x1 = 0.865, 0.995
+    xs = np.array([x0 - 0.02, x0 + 0.01, 0.905, 0.945, 0.975, x1])
+    sd = np.array([0.040, 0.060, 0.074, 0.068, 0.054, 0.026])          # depth (y)
+    sh = np.array([0.060, 0.092, 0.108, 0.100, 0.082, 0.040])          # height (z)
+    yc, zc = -0.640, 1.040
+    secs = []
+    for x, d, h in zip(xs, sd, sh):
+        P = geo.superellipse(d, h, 2.5, 24)                              # (y, z) CCW seen from +x
+        secs.append(np.array([[x, yc + q[0], zc + q[1]] for q in P]))
+    pod = _pos(geo.skin(np.array(secs), caps=(True, True), closed=True, mat=M["paint"]))
+    glass = geo.rounded_panel(geo.rrect(0.130, 0.082, 0.030, 4), 0.004, r_edge=0.0015, n=2, mat=M["mirror_glass"])
+    glass = geo.place(glass, np.array([0.925, yc + 0.0335, zc]), np.array([-0.16, 0.987, 0.0]), UP)
+    stalk = geo.tube(np.array([[0.80, -0.69, 0.915], [0.845, -0.665, 0.985], [0.89, -0.645, 1.025]]), np.array([0.013, 0.011, 0.010]),
+                   sides=10, caps=(True, True), mat=M["rubber"])
+    m = geo.merge([pod, glass, stalk])
+    return m if sx > 0 else m.mirrored_x()
+
+
+PIPE_X, PIPE_Z, PIPE_Y = -0.50, 0.205, (1.95, 2.25)       # tail pipe: right side, the tip points out of the tail (+Y)
+ANT_BASE = (0.765, -1.02)                                 # antenna base (x, y) on the left front fender, by the cowl
+ANT_LEAN_DEG = 14.0                                       # leaning back (toward +Y)
+ANT_TIP_Z = 1.68                                          # mast tip height
+WIPER_X = (0.17, -0.34)                                   # pivots of the driver's / the passenger's wiper
+WIPER_T = 0.034                                           # pivot distance above the cowl line, along the glass
+GLASS_TOP = 0.010                                         # the glass surface, out of the plane through the cowl line
+
+
+def tailpipe():
+    """Chrome tip with a rolled lip and a dark bore, a rubber hanger band; the tip leaves the tail panel."""
+    x, z, (y0, y1) = PIPE_X, PIPE_Z, PIPE_Y
+    ln, ro, roll = y1 - y0, 0.030, 0.0025
+    floor = ln - 0.040
+    lip = geo.arc((ro - roll, ln - roll), roll, 0.0, math.pi, 6)
+    prof = np.vstack([[(0.0, 0.0), (ro, 0.0)], lip, [(ro - 2 * roll, floor), (0.0, floor)]])
+    pipe = geo.lathe(prof, 32, mat=M["chrome"]).rot(rx=-90.0).moved((x, y0, z))
+    pipe.assign(M["underbody"], lambda c, n: (n[:, 1] > 0.99) & (c[:, 1] < y0 + floor + 0.002))
+    band = geo.lathe([(ro - 0.0004, -0.008), (ro + 0.0018, -0.008), (ro + 0.0018, 0.008), (ro - 0.0004, 0.008),
+                    (ro - 0.0004, -0.008)], 24, mat=M["rubber"]).weld(1e-9).rot(rx=-90.0).moved((x, y0 + 0.095, z))
+    return [pipe, band]
+
+
+def antenna(probe):
+    """Rubber base and a tapered, telescoping chrome mast leaning back, on the left front fender."""
+    h = probe.ray((ANT_BASE[0], ANT_BASE[1], 2.0), (0.0, 0.0, -1.0))
+    base = np.array([ANT_BASE[0], ANT_BASE[1], h[1][2] - 0.004])
+    grom = geo.lathe([(0.0, -0.002), (0.020, -0.002), (0.020, 0.004), (0.0165, 0.010), (0.0115, 0.017),
+                    (0.0100, 0.021), (0.0, 0.021)], 24, mat=M["rubber"]).moved(base)
+    z0 = 0.018                                                          # the ferrule starts inside the base
+    lean = math.radians(ANT_LEAN_DEG)
+    length = (ANT_TIP_Z - (base[2] + z0)) / math.cos(lean)              # axis length from the ferrule to the tip
+    rb = 0.0055                                                         # tip ball
+    tip = 2 * rb * 0.9 + 0.0004
+    rest = length - tip - 0.032                                         # the telescoping sections after the ferrule
+    secs = [(0.0090, 0.032)] + [(r, f * rest) for r, f in ((0.0055, 0.34), (0.0046, 0.28), (0.0038, 0.22), (0.0030, 0.16))]
+    pts, hh = [(0.0, 0.0)], 0.0
+    for r, ln in secs:                                                  # steps: doubled points keep the shoulders crisp
+        pts += [(r, hh), (r, hh), (r, hh + ln), (r, hh + ln)]
+        hh += ln
+    t = np.radians(np.linspace(-60.0, 90.0, 7))
+    pts += [(rb * math.cos(a), hh + rb * 0.866 + rb * math.sin(a)) for a in t]
+    pts[-1] = (0.0, pts[-1][1])
+    mast = geo.lathe(pts, 16, mat=M["chrome"]).weld(1e-9).rot(rx=-ANT_LEAN_DEG).moved(base + (0.0, 0.0, z0))
+    return [grom, mast]
+
+
+def _wiper():
+    """One parked wiper in the glass frame (x along the cowl, y up the glass, z out of it): the pivot is the origin and
+    the blade points toward +x; arm and blade are `rubber`. Nothing rises more than 2 cm off the glass."""
+    head = geo.lathe([(0.0, 0.003), (0.0115, 0.003), (0.0115, 0.010), (0.0092, 0.0165), (0.0050, 0.0192), (0.0, 0.0198)], 20,
+                   mat=M["rubber"])
+    arm_path = np.array([[0.0, 0.0, 0.0160], [0.06, 0.0, 0.0156], [0.12, 0.0, 0.0148], [0.19, 0.0, 0.0138]])
+    arm = geo.sweep(arm_path, geo.rrect(0.012, 0.0038, 0.0016, n=2), up=(0.0, 0.0, 1.0), mat=M["rubber"])
+    lip, spine = 0.00175, 0.00675                                       # blade section: a thin squeegee under a spine
+    sec = np.array([(-lip, 0.0), (lip, 0.0), (lip, 0.003), (spine, 0.003), (spine, 0.009), (-spine, 0.009), (-spine, 0.003),
+                    (-lip, 0.003)])
+    xs = np.linspace(0.04, 0.34, 9)
+    blade_path = np.stack([xs, np.zeros(9), np.full(9, 0.0025)], 1)
+    taper = np.array([0.55, 0.85, 1.0, 1.0, 1.0, 1.0, 1.0, 0.85, 0.55])
+    blade = geo.sweep(blade_path, sec, scale=taper, up=(0.0, 0.0, 1.0), mat=M["rubber"])
+    clip = geo.rounded_panel(geo.rrect(0.026, 0.015, 0.005, 3), 0.0085, r_edge=0.003, n=3, mat=M["rubber"]).moved((0.19, 0.0, 0.0085))
+    return geo.merge([head, arm, blade, clip])
+
+
+def wipers():
+    w = _wiper().rot(rz=3.0)                                            # parked: the tip a little above the pivot
+    y0, z0 = WS_BASE
+    return [geo.merge([w.moved((x, WIPER_T, GLASS_TOP)).rot(rx=WS_RAKE_DEG).moved((0.0, y0, z0)) for x in WIPER_X])]
+
+
+# ===================================================================================== shut lines (graphic layers)
+def hood_seams(probe, probes_boot=None):
+    """The dark shut lines on top: the hood's two sides and its rear edge, the deck lid's two sides. Thin ribbons that lie
+    on the surface (a graphic layer)."""
+    out = []
+
+    def ray_down(x, y, z0=2.0):
+        h = probe.ray((x, y, z0), (0.0, 0.0, -1.0))
+        return h[1], h[2]
+
+    for sx in (1.0, -1.0):
+        for (y0, y1, x) in ((-2.10, Y_HOOD_REAR, 0.700), (1.72, 2.145, 0.715)):
+            ys = np.linspace(y0, y1, 50)
+            hits = [ray_down(sx * x, y) for y in ys]
+            out.append(geo.ribbon(np.array([h[0] for h in hits]), 0.0035, np.array([h[1] for h in hits]), lift=0.0004, mat=M["seam"]))
+    xs = np.linspace(-0.70, 0.70, 40)
+    hits = [ray_down(x, Y_HOOD_REAR) for x in xs]
+    out.append(geo.ribbon(np.array([h[0] for h in hits]), 0.0035, np.array([h[1] for h in hits]), lift=0.0004, mat=M["seam"]))
+    if probes_boot is not None:                                  # the piping seam round the padded boot, 5 cm in from its edge
+        b = BOOT
+        yc, hl, hw = 0.5 * (b["y0"] + b["y1"]), 0.5 * (b["y1"] - b["y0"]) - 0.05, b["hw"] - 0.05
+        t = np.linspace(0.0, 2.0 * np.pi, 120, endpoint=False)
+        pts = []
+        for a in t:
+            c, sn = np.cos(a), np.sin(a)
+            x, y = hw * np.sign(c) * abs(c) ** 0.45, yc + hl * np.sign(sn) * abs(sn) ** 0.45               # a rounded rectangle
+            h = probes_boot.ray((x, y, 2.0), (0.0, 0.0, -1.0))
+            if h is not None:
+                pts.append((h[1], h[2]))
+        if len(pts) > 20:
+            out.append(geo.ribbon(np.array([q[0] for q in pts]), 0.004, np.array([q[1] for q in pts]), lift=0.0005, mat=M["seam"], closed=True))
+    return out
+
+
+def convertible_trim_static_parts(probes=None):
+    probe = _body_probe(probes)
+    trim = []
+    trim += side_strips(probe) + arch_lips(probe) + door_pulls(probe) + fender_vents(probe) + fuel_door(probe) + hood_vents(probe)
+    trim += [mirror(1.0), mirror(-1.0)] + wipers() + antenna(probe) + tailpipe()
+    lens = side_markers(probe)
+    boot = probes["boot"] if probes is not None and "boot" in probes else None
+    return {"trim": geo.merge(trim), "lens": geo.merge(lens), "decals": geo.merge(hood_seams(probe, boot))}
+
+
+# ------------------------------------------------------------------------------------------------------ numbers
+GROUP = "interior"                             # the builder's group of the plain parts (the graphic layers go to "decals")
+SX = SEAT_X
+HW = CUSHION_W / 2.0                         # half width of a front cushion and of its backrest
+CY0, CY1 = CUSHION_Y
+CZT = CUSHION_TOP
+REC = BACK_RECLINE_DEG
+SIN_R, COS_R = math.sin(math.radians(REC)), math.cos(math.radians(REC))
+BACK_Y0 = BACK_BASE_Y                        # y of the back's front plane (the crowns of the pleats) at cushion-top height
+BACK_GAP = BACK_Y0 + (HIP_Z - CZT) * math.tan(math.radians(REC)) - convertible_HIP_Y     # how far it passes behind the hip joint
+HEAD_SIZE = (0.23, 0.10, 0.165)                # pillow headrest (w, depth, h) = its collider box, which the mesh stays inside
+HEAD_STANDOFF = 0.03                           # the pillow stands this far back (along the back's normal, away from the sitter)
+HEAD_V, HEAD_W = 0.716, 0.04 + HEAD_STANDOFF   # centre along the back's axis and behind its front plane
+HEAD_CROWN = 0.010                             # the pillow's front bulges this far (its body is that much shallower)
+PITCH = 0.085                                  # pleat pitch of the front seats
+BACK_AXIS = np.array([0.0, SIN_R, COS_R])      # up the backrest
+BACK_NORM = np.array([0.0, -COS_R, SIN_R])     # out of its front face (toward the sitter)
+R_BACK = np.stack([np.array([1.0, 0.0, 0.0]), BACK_AXIS, BACK_NORM], 1)      # local (u, v, n) -> car
+
+
+# ------------------------------------------------------------------------------------------------------ helpers
+def _ss(t):
+    t = np.clip(t, 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+# nominal half section of an upholstered pad, from the top centre round the +x side to the bottom centre. Top points k = 0..6:
+# the pleated insert (0..3, the border at 3), the bolster slope (4), the bolster crest (5) and its roll-over (6); then the wall
+# and the underside (7..12).
+_BOLSTER = np.array([0.00, 0.00, 0.08, 0.25, 0.65, 1.00, 0.72])            # share of the bolster height at each top point
+_PLEAT = np.array([1.00, 1.00, 0.90, 0.55, 0.15, 0.00, 0.00])             # share of the pleat dip
+#   x / hw, depth below the top as a fraction of the thickness   (k = 7..12)
+_SIDE = np.array([(1.000, 0.04), (1.000, 0.34), (0.985, 0.66), (0.900, 0.92), (0.560, 1.00), (0.000, 1.00)])
+
+
+def sec_upholstery(hw, zt, thick, bolster=0.0, pleat=0.0, f=1.0, edge=0.10, dish=None):
+    """(K, 2) points (x >= 0, z) of the half section of an upholstered pad: top surface at zt (+ bolster raise + pleat dip + the
+    function dish(x) if given), `thick` deep, the bolsters `edge` wide, shrunk by f about its middle (the rolled ends of a pad)."""
+    xb = hw - edge
+    xs = np.array([0.0, 0.4 * xb, 0.77 * xb, xb, hw - 0.06, hw - 0.028, hw - 0.009])
+    z = zt + bolster * _BOLSTER + pleat * _PLEAT
+    if dish is not None:
+        z = z + dish(xs)
+    top = np.stack([xs, z], 1)
+    side = np.stack([hw * _SIDE[:, 0], zt - thick * _SIDE[:, 1] + 0.1 * bolster * (_SIDE[:, 1] < 0.1)], 1)
+    P = np.concatenate([top, side])
+    if f != 1.0:
+        zc = zt - 0.5 * thick
+        P = np.stack([P[:, 0] * f, zc + (P[:, 1] - zc) * f], 1)
+    return P
+
+
+def sec_round(hw, zt, thick, r=0.03, f=1.0, slope=0.0, rb=0.012, pleat=0.0):
+    """(13, 2) half section of a plastic body: a flat top to hw - r, a quarter round of radius r, a wall that flares out by
+    `slope` toward the bottom, a small bottom round rb; `pleat` dips the top points (a pleated panel)."""
+    a = np.radians([90.0, 60.0, 30.0, 0.0])
+    zb = zt - thick
+    h = thick - r - rb
+    P = np.concatenate([[(0.0, zt), (0.5 * (hw - r), zt)],
+                        np.stack([hw - r + r * np.cos(a), zt - r + r * np.sin(a)], 1),
+                        [(hw + 0.3 * slope, zt - r - 0.25 * h), (hw + 0.7 * slope, zt - r - 0.6 * h), (hw + slope, zb + rb),
+                         (hw + slope - 0.35 * rb, zb + 0.1 * rb), (hw + slope - rb, zb), (0.5 * (hw + slope - rb), zb), (0.0, zb)]])
+    if pleat:
+        P[:6, 1] += pleat * np.array([1.0, 1.0, 0.8, 0.4, 0.12, 0.0])
+    if f != 1.0:
+        zc = zt - 0.5 * thick
+        P = np.stack([P[:, 0] * f, zc + (P[:, 1] - zc) * f], 1)
+    return P
+
+
+def sec_slab(hw, zt, thick, r=0.010, rb=0.005, f=1.0, pleat=0.0):
+    """(9, 2) half section of a thin pleated panel (a door insert): flat top, rounded edge r, a short wall, flat back."""
+    a = np.radians([90.0, 45.0, 0.0])
+    zb = zt - thick
+    P = np.concatenate([[(0.0, zt), (0.5 * (hw - r), zt)],
+                        np.stack([hw - r + r * np.cos(a), zt - r + r * np.sin(a)], 1),
+                        [(hw, zt - r - 0.5 * max(thick - r - rb, 0.0)), (hw - 0.35 * rb, zb + 0.1 * rb), (hw - rb, zb), (0.0, zb)]])
+    if pleat:
+        P[:5, 1] += pleat * np.array([1.0, 1.0, 0.7, 0.25, 0.0])
+    if f != 1.0:
+        zc = zt - 0.5 * thick
+        P = np.stack([P[:, 0] * f, zc + (P[:, 1] - zc) * f], 1)
+    return P
+
+
+def _full_ring(P):
+    """(2 (K - 1), 2): the half section, then its mirror image back to the top centre (the centre points once)."""
+    return np.concatenate([P, P[-2:0:-1] * (-1.0, 1.0)])
+
+
+DIMS = {}                                           # id(pad mesh) -> (mesh, rings, points per ring): the ring layout of a cage
+
+
+def ring_dims(mesh):
+    """(rings, points per ring) of a cage built by pad() (its ring vertices come first, then the caps')."""
+    return DIMS[mesh][1:]
+
+
+def _xf(mesh, R, t):
+    """mesh.apply(R, t) that keeps the pad's ring layout (see DIMS)."""
+    out = mesh.apply(R, t)
+    if mesh in DIMS:
+        DIMS[out] = (out,) + DIMS[mesh][1:]
+    return out
+
+
+def _col(k, side, m):
+    """Column of half-section point k on the +x (side +1) or -x side of a full ring of m points."""
+    return k if side > 0 or k in (0, m // 2) else m - k
+
+
+def pad(stations, section, mat_pale, mat_dark, cap_bulge=(0.0, 0.0), insert_k=3, pale_k=6, border_k=3,
+        trough_crease=0.6, border_crease=0.45, cap_mat=(None, None)):
+    """A pad along y: `stations` = [dict(y=, f=, trough=bool, **args of `section`)] one ring each (the half section
+    section(**args, f=f) mirrored). Returns the cage Mesh (closed, outward normals): the trough rings creased over the insert
+    (points 0..insert_k), the insert border (point border_k) creased along the pad, the top (points 0..pale_k) `mat_pale` and
+    the wall and underside `mat_dark`; caps take cap_mat or the pale / dark role."""
+    rings = []
+    for st in stations:
+        args = {k: v for k, v in st.items() if k not in ("y", "trough")}
+        R = _full_ring(section(**args))
+        rings.append(np.stack([R[:, 0], np.full(len(R), st["y"]), R[:, 1]], 1))
+    rings = np.array(rings)
+    ns, m = rings.shape[:2]
+    cols = np.zeros(m)
+    if border_k is not None:
+        cols[[_col(border_k, +1, m), _col(border_k, -1, m)]] = border_crease
+    mesh = geo.cage(rings, closed=True, caps=("fan", "fan"), cap_axes=((0, -1, 0), (0, 1, 0)), cap_bulge=cap_bulge, cap_rings=2,
+                  crease_cols=cols, mat=mat_dark)
+    pairs, w = [], []
+    for i, st in enumerate(stations):
+        if not st.get("trough"):
+            continue
+        for side in (+1, -1):
+            for k in range(insert_k):
+                pairs.append((i * m + _col(k, side, m), i * m + _col(k + 1, side, m)))
+                w.append(trough_crease)
+    if pairs:
+        mesh.crease(np.array(pairs), np.array(w))
+    pale_cols = {_col(k, +1, m) for k in range(pale_k + 1)} | {_col(k, -1, m) for k in range(1, pale_k + 1)}
+    sel = np.array([(j in pale_cols) and (((j + 1) % m) in pale_cols) for j in range(m)])
+    qm = np.full((ns - 1, m), mat_dark, np.int32)
+    qm[:, sel] = mat_pale
+    nbody = (ns - 1) * m
+    mesh.Qm[:nbody] = qm.ravel()
+    ncap = m * 2
+    c0, c1 = cap_mat[0] if cap_mat[0] is not None else mat_pale, cap_mat[1] if cap_mat[1] is not None else mat_dark
+    mesh.Qm[nbody:nbody + ncap] = c0
+    mesh.Qm[nbody + ncap:nbody + 2 * ncap] = c1
+    mesh.Tm[:m] = c0
+    mesh.Tm[m:2 * m] = c1
+    DIMS[mesh] = (mesh, ns, m)
+    return mesh
+
+
+# ------------------------------------------------------------------------------------------------------ front seat
+HIP_Y = convertible_HIP_Y
+BACK_H = convertible_BACK_H
+LIFT = 0.0062                                  # the Subdivision Surface pulls in from the crowns: raise the cage so the surface is CUSHION_TOP
+
+
+def _dish(y):
+    """Height of the cushion's crowns on the centre line: lowest (= CUSHION_TOP) under the hip, rising a little toward the knee
+    and more toward the back."""
+    y = np.asarray(y, float)
+    return CZT + LIFT + 0.006 * _ss((-0.04 - y) / 0.10) + 0.012 * _ss((y - 0.22) / 0.20)
+
+
+def _end_scale(s, r):
+    """Scale of a rounded end at distance s from its tip: a quarter ellipse of radius r (>= 0.38 so the ring stays a ring)."""
+    s = np.asarray(s, float)
+    return np.where(s >= r, 1.0, np.maximum(np.sqrt(np.maximum(1.0 - ((r - s) / r) ** 2, 0.0)), 0.38))
+
+
+@cached
+def cushion_cage():
+    h, thick, R = 0.017, 0.125, 0.075
+    st = []
+
+    def add(y, pleat, trough=False):
+        st.append(dict(y=y, hw=HW, zt=float(_dish(y)), thick=thick, bolster=0.036 * (0.6 + 0.4 * float(_ss((y - CY0) / 0.25))),
+                       pleat=pleat, f=float(_end_scale(y - CY0, R)), trough=trough))
+
+    for s in (0.0, 0.005, 0.014, 0.030):                          # the rolled front (waterfall)
+        add(CY0 + s, 0.0)
+    for k in range(-3, 3):                                         # troughs between the crowns, the crown of band 0 on the hip
+        add(HIP_Y + PITCH * (k + 0.5), -h, True)
+        if k < 2:
+            add(HIP_Y + PITCH * (k + 1), 0.0)
+    add(CY1, -0.4 * h)
+    return pad(st, sec_upholstery, convertible_M["vinyl"], convertible_M["vinyl_dark"], cap_bulge=(0.012, 0.0))
+
+
+@cached
+def back_cage():
+    h, R = 0.017, 0.05
+    thick = lambda v: 0.20 + (0.13 - 0.20) * float(np.clip(v / BACK_H, 0.0, 1.0))
+    zt = lambda v: 0.013 * float(np.exp(-((v - 0.25) / 0.10) ** 2))                    # lumbar bulge
+    wing = lambda v: 0.046 * (0.55 + 0.45 * float(_ss((v - 0.05) / 0.15))) * (1.0 - 0.4 * float(_ss((v - 0.35) / 0.2)))
+    st = []
+
+    def add(v, pleat, trough=False):
+        st.append(dict(y=v, hw=HW, zt=zt(v), thick=thick(v), bolster=wing(v), pleat=pleat, f=float(_end_scale(BACK_H - v, R)),
+                       trough=trough))
+
+    add(-0.05, -0.5 * h)
+    for k in range(-1, 6):
+        add(0.06 + PITCH * (k + 0.5), -h, True)
+        if k < 5:
+            add(0.06 + PITCH * (k + 1), 0.0)
+    for s in (0.05, 0.026, 0.012, 0.004, 0.0):
+        add(BACK_H - s, -0.3 * h * (s > 0.03))
+    m = pad(st, sec_upholstery, convertible_M["vinyl"], convertible_M["vinyl_dark"], cap_bulge=(0.0, 0.010))
+    return _xf(m, R_BACK, (0.0, BACK_Y0, CZT))
+
+
+@cached
+def headrest_cage():
+    """The pillow: a pad along the back's axis (stations up the headrest), a face that bulges HEAD_CROWN in the middle; the
+    box HEAD_SIZE (the hair collider) just contains it."""
+    hh = 0.5 * HEAD_SIZE[2]
+    face0 = -HEAD_W + 0.5 * HEAD_SIZE[1]                     # the crown of the face, in the back's normal direction
+    back = -HEAD_W - 0.5 * HEAD_SIZE[1]
+    vs = [-hh + s for s in (0.0, 0.006, 0.020, 0.042, 0.070)] + [0.0] + [hh - s for s in (0.070, 0.042, 0.020, 0.006, 0.0)]
+    st = []
+    for v in vs:
+        zt = face0 - HEAD_CROWN * (v / hh) ** 2
+        st.append(dict(y=v, hw=0.5 * HEAD_SIZE[0], zt=zt, thick=zt - back, r=0.040, slope=0.0, rb=0.030,
+                       f=float(_end_scale(v + hh, 0.050)) * float(_end_scale(hh - v, 0.050))))
+    m = pad(st, sec_round, convertible_M["vinyl"], convertible_M["vinyl"], insert_k=0, border_k=None, pale_k=12)
+    return _xf(m, R_BACK, np.array([0.0, BACK_Y0, CZT]) + HEAD_V * BACK_AXIS)
+
+
+@cached
+def pan_cage():
+    """The dark plastic pan under the cushion."""
+    st = [dict(y=y, hw=0.205, zt=0.352, thick=0.074, r=0.03, slope=0.0,
+               f=float(_end_scale(y + 0.07, 0.035)) * float(_end_scale(0.40 - y, 0.03)))
+          for y in (-0.07, -0.04, 0.05, 0.20, 0.36, 0.40)]
+    return pad(st, sec_round, convertible_M["trim_dark"], convertible_M["trim_dark"], insert_k=0, border_k=None)
+
+
+@cached
+def shield_panel():
+    """The plastic cover on the outer side of the cushion, under the bolster: a plate on the wall with a rolled rim."""
+    outline = geo.fillet(np.array([(-0.03, 0.335), (0.37, 0.335), (0.37, 0.404), (0.20, 0.418), (-0.03, 0.404)]),
+                       [0.0, 0.02, 0.02, 0.02, 0.02], n=2, closed=True)
+    m = geo.rounded_panel(outline, 0.016, r_edge=0.007, n=2, dome=0.003, mat=convertible_M["trim_dark"])
+    R = np.array([[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])          # local (x, y, z) -> (y, z, x): the face looks +x
+    return m.apply(R, (HW - 0.009, 0.0, 0.0))
+
+
+def front_seat_cage():
+    """The whole upholstered seat as one cage mesh in seat-local x (the driver's seat; the outer side is +x)."""
+    return geo.merge([cushion_cage(), back_cage(), headrest_cage(), pan_cage(), shield_panel()])
+
+
+def _on_axis(m, direction, pos):
+    return m.apply(geo.rotation_between((0.0, 0.0, 1.0), direction), pos)
+
+
+def seat_parts():
+    """Chrome posts, collars, recline knob, rails of the driver's seat (seat-local x)."""
+    out = []
+    for u in (-0.055, 0.055):
+        a = np.array([0.0, BACK_Y0, CZT]) + 0.50 * BACK_AXIS - HEAD_W * BACK_NORM + (u, 0, 0)
+        b = np.array([0.0, BACK_Y0, CZT]) + (HEAD_V + 0.02) * BACK_AXIS - HEAD_W * BACK_NORM + (u, 0, 0)
+        out.append(geo.tube(np.array([a, b]), 0.0095, sides=14, mat=convertible_M["chrome"], up=(1.0, 0.0, 0.0)))
+        collar = geo.lathe([(0.0145, 0.0), (0.0145, 0.006), (0.0125, 0.0105), (0.0095, 0.012), (0.0, 0.012)], seg=16, mat=convertible_M["trim_dark"])
+        out.append(_on_axis(collar, BACK_AXIS, np.array([0.0, BACK_Y0, CZT]) + (BACK_H - 0.006) * BACK_AXIS - HEAD_W * BACK_NORM + (u, 0, 0)))
+    knob = geo.lathe([(0.0, 0.0), (0.028, 0.0), (0.031, 0.003), (0.031, 0.009), (0.027, 0.0145), (0.019, 0.0172), (0.0, 0.0172)],
+                   seg=24, mat=convertible_M["chrome"])
+    out.append(_on_axis(knob, (1.0, 0.0, 0.0), (HW + 0.0075, 0.31, 0.395)))
+    for s in (-1, 1):                                               # seat rails under the pan
+        y = np.linspace(-0.12, 0.42, 14)
+        path = np.stack([np.full(14, s * 0.13), y, np.full(14, 0.262)], 1)
+        taper = np.minimum(1.0, np.minimum(y - y[0], y[-1] - y) / 0.03 + 0.25)
+        out.append(geo.sweep(path, geo.rrect(0.05, 0.05, 0.014, 3), scale=taper[:, None] * [1.0, 1.0], up=(0, 0, 1), mat=convertible_M["trim_dark"]))
+    return out
+
+
+# ------------------------------------------------------------------------------------------------------ limit surface
+def limit_grid(cage, ns, m):
+    """Positions on the Catmull-Clark limit surface of the cage's ring vertices (ns, m, 3): the exact limit stencil of a regular
+    vertex, (16 v + 4 (edge neighbours) + (diagonal neighbours)) / 36, valid away from creases and cap poles; the two end rings
+    follow their neighbour's displacement. A Subdivision Surface pulls in from its control polygon, so a bead laid on the
+    polygon would hover (or hide): the limit sits where the surface really is."""
+    G = cage.V[:ns * m].reshape(ns, m, 3)
+    up, dn = np.roll(G, -1, axis=1), np.roll(G, 1, axis=1)
+    lim = G.copy()
+    for i in range(1, ns - 1):
+        a, b = G[i - 1], G[i + 1]
+        lim[i] = (16 * G[i] + 4 * (up[i] + dn[i] + a + b) + np.roll(a, -1, 0) + np.roll(a, 1, 0) + np.roll(b, -1, 0) + np.roll(b, 1, 0)) / 36.0
+    lim[0] = G[0] + (lim[1] - G[1])
+    lim[-1] = G[-1] + (lim[-2] - G[-2])
+    return lim
+
+
+def piping(cage, ns, m, k0, k1, side, r, mat, taper=0.03, sink=0.4):
+    """A bead of radius r along the seam between half-section points k0 and k1 of a pad's rings, on the limit surface, sunk `sink`
+    of its radius, tapering to nothing over the last `taper` metres of each end. Returns a Mesh (a tube)."""
+    lim = limit_grid(cage, ns, m)
+    ca, cb = _col(k0, side, m), _col(k1, side, m)
+    A, B = lim[:, ca], lim[:, cb]
+    P = 0.5 * (A + B)
+    ctr = lim.mean(1)
+    nxt = np.gradient(P, axis=0)
+    nrm = np.cross(B - A, nxt)
+    nrm /= np.maximum(np.linalg.norm(nrm, axis=1), 1e-12)[:, None]
+    nrm *= np.where(np.einsum("ij,ij->i", nrm, P - ctr) < 0, -1.0, 1.0)[:, None]
+    C = P - nrm * sink * r
+    s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(C, axis=0), axis=1))])
+    k = np.minimum(1.0, np.minimum(s, s[-1] - s) / taper) ** 0.6 * 0.9 + 0.1
+    k[[0, -1]] = 0.25
+    return geo.tube(C, r * k, sides=8, mat=mat)
+
+
+# ------------------------------------------------------------------------------------------------------ the rear bench
+BY0, BY1 = REAR_SEAT_Y
+BZ = REAR_SEAT_TOP
+BHW = REAR_SEAT_W / 2.0
+B_REC = REAR_BACK_RECLINE_DEG
+B_AXIS = np.array([0.0, math.sin(math.radians(B_REC)), math.cos(math.radians(B_REC))])
+B_NORM = np.array([0.0, -math.cos(math.radians(B_REC)), math.sin(math.radians(B_REC))])
+R_BENCH = np.stack([np.array([1.0, 0.0, 0.0]), B_AXIS, B_NORM], 1)
+B_BACK_Y = BY1 - 0.10                                  # where the back's front plane meets the cushion top
+B_BACK_TOP = Z_DECK - 0.04                           # the back ends under the deck lid's line
+B_BACK_H = (B_BACK_TOP - BZ) / math.cos(math.radians(B_REC))
+
+
+def _bench_dish(x):
+    """Two shallow dishes (the seating places) with a low ridge between them."""
+    x = np.asarray(x, float)
+    return 0.010 * np.exp(-(x / 0.10) ** 2) - 0.012 * np.exp(-((x - 0.30) / 0.12) ** 2)
+
+
+@cached
+def bench_cushion_cage():
+    h, thick, pitch = 0.013, 0.12, 0.08
+    st = []
+
+    def add(y, pleat, trough=False):
+        st.append(dict(y=y, hw=BHW, zt=BZ, thick=thick, bolster=0.022, pleat=pleat, f=float(_end_scale(y - BY0, 0.05)), edge=0.09,
+                       dish=_bench_dish, trough=trough))
+
+    for s in (0.0, 0.005, 0.014, 0.030):
+        add(BY0 + s, 0.0)
+    for k in range(5):
+        add(BY0 + 0.072 + pitch * k, -h, True)
+        add(BY0 + 0.072 + pitch * (k + 0.5), 0.0)
+    add(BY1, -0.4 * h)
+    return pad(st, sec_upholstery, convertible_M["vinyl"], convertible_M["vinyl_dark"], cap_bulge=(0.010, 0.0))
+
+
+@cached
+def bench_back_cage():
+    h, R, pitch = 0.013, 0.04, 0.08
+    thick = lambda v: 0.100 + (0.070 - 0.100) * float(np.clip(v / B_BACK_H, 0.0, 1.0))
+    st = []
+
+    def add(v, pleat, trough=False):
+        st.append(dict(y=v, hw=BHW, zt=0.0, thick=thick(v), bolster=0.022, pleat=pleat, f=float(_end_scale(B_BACK_H - v, R)),
+                       edge=0.09, trough=trough))
+
+    add(-0.05, -0.5 * h)
+    for k in range(4):
+        add(0.045 + pitch * k, -h, True)
+        add(0.045 + pitch * (k + 0.5), 0.0)
+    for s in (0.04, 0.022, 0.010, 0.003, 0.0):
+        add(B_BACK_H - s, -0.3 * h * (s > 0.03))
+    m = pad(st, sec_upholstery, convertible_M["vinyl"], convertible_M["vinyl_dark"], cap_bulge=(0.0, 0.008))
+    return _xf(m, R_BENCH, (0.0, B_BACK_Y, BZ))
+
+
+# ------------------------------------------------------------------------------------------------------ the console
+CX = CONSOLE_X
+CYF, CYR = CONSOLE_Y
+CZ = CONSOLE_Z
+LID_Y = (0.29, 0.645)
+LID_TOP = 0.64
+
+
+@cached
+def console_cage():
+    thick = CZ - 0.26
+    st = []
+
+    def add(y):
+        f = float(_end_scale(y - CYF, 0.016)) * float(_end_scale(CYR - y, 0.040))
+        st.append(dict(y=y, hw=CX, zt=CZ, thick=thick, r=0.04, slope=0.035, rb=0.014, f=f))
+
+    for s in (0.0, 0.003, 0.008, 0.016):
+        add(CYF + s)
+    for y in (-0.15, 0.0, 0.15, 0.30, 0.45):
+        add(y)
+    for s in (0.040, 0.020, 0.008, 0.002, 0.0):
+        add(CYR - s)
+    return pad(st, sec_round, convertible_M["trim_dark"], convertible_M["trim_dark"], insert_k=0, border_k=None, pale_k=6)
+
+
+@cached
+def lid_cage():
+    thick, R = 0.09, 0.045
+    st = []
+    y0, y1 = LID_Y
+    for y in (y0, y0 + 0.004, y0 + 0.012, y0 + 0.026, y0 + 0.05, 0.5 * (y0 + y1), y1 - 0.05, y1 - 0.026, y1 - 0.012, y1 - 0.004, y1):
+        f = float(_end_scale(y - y0, R)) * float(_end_scale(y1 - y, R))
+        st.append(dict(y=y, hw=0.135, zt=LID_TOP, thick=thick, bolster=0.010, f=f, edge=0.05))
+    return pad(st, sec_upholstery, convertible_M["vinyl"], convertible_M["vinyl_dark"], insert_k=0, border_k=3, border_crease=0.35)
+
+
+# ------------------------------------------------------------------------------------------------------ floor, tunnel, humps
+CARPET_T = 0.0085                                  # the carpet's pile on the body's floor: its top is FLOOR_Z (the feet stand on it)
+
+
+def _carpet_section():
+    """Half section of the carpet sheet: the tunnel (rounded, 0.31 high), then the body's floor offset into the cabin by the
+    pile, up the wall (and the floor fillet) to the panel's lip, an underside sunk into the body."""
+    top = [(0.000, 0.312), (0.075, 0.312), (0.118, 0.305), (0.148, 0.284), (0.165, 0.256)]
+    C = inner()[0][::-1]                                                        # from the centre outward and up
+    s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(C, axis=0), axis=1))])
+    i0 = int(np.searchsorted(np.maximum.accumulate(C[:, 0]), 0.19))
+    i1 = int(np.searchsorted(np.maximum.accumulate(C[:, 1]), Z_CARPET_UP))
+    ss = s[i0] + (s[i1] - s[i0]) * np.linspace(0.0, 1.0, 10) ** 0.9
+    P = np.stack([np.interp(ss, s, C[:, 0]), np.interp(ss, s, C[:, 1])], 1)
+    T = np.gradient(P, axis=0)
+    T /= np.linalg.norm(T, axis=1)[:, None]
+    N = np.stack([-T[:, 1], T[:, 0]], 1)                                        # into the cabin (up on the floor, -x on the wall)
+    offs = P + N * CARPET_T
+    lip = P[-1] + N[-1] * 0.5 * CARPET_T + T[-1] * 0.0035
+    under = [P[-1] - N[-1] * 0.003, P[len(P) // 2] - N[len(P) // 2] * 0.006, (0.0, float(floor_z(0.0)) - 0.006)]
+    return np.array(top + [tuple(p) for p in offs] + [tuple(lip)] + [tuple(p) for p in under])
+
+
+WELL_R_IN, WELL_R_OUT = 0.38, 0.40                 # the rear wheel well: the body cuts its opening with ARCH_R (0.36) about the axle
+WELL_X = (0.60, 0.80)                              # the well's inboard end wall (its face) and its open end, inside the body's wall
+WELL_T = 0.02                                      # thickness of the end wall
+Y_CARPET_END = AXLE_R - WELL_R_OUT - 0.012       # the carpet stops where the well's outside meets the floor
+
+
+@cached
+def carpet_cage():
+    """The floor carpet with the transmission tunnel, one sheet from the toe board to the rear wheel wells."""
+    ys = (Y_COWL - 0.02, -0.30, 0.20, 0.66, Y_CARPET_END)
+    st = [dict(y=y) for y in ys]
+    mesh = pad(st, _carpet_section, convertible_M["carpet"], convertible_M["carpet"], insert_k=0, border_k=None, pale_k=12)
+    return mesh
+
+
+def wheel_well():
+    """The rear wheel well on the +x side, as the cabin sees it: a cup about the axle (a surface of revolution, 2 cm thick,
+    outer radius WELL_R_OUT, inner WELL_R_IN) with an end wall at x = 0.60. The body's opening is cut with r = ARCH_R from
+    x = 0.58, so nothing of the trim may stand inside r = WELL_R_IN: seen through the opening it is a clean dark well."""
+    r0, r1 = WELL_R_IN, WELL_R_OUT
+    x0, x1 = WELL_X
+    rc, rc2 = 0.02, 0.015
+    u = np.linspace(0.0, 0.5 * math.pi, 5)
+    prof = [(0.0, x0), (0.10, x0), (0.20, x0), (0.30, x0)] + [(r1 - rc + rc * math.sin(t), x0 + rc - rc * math.cos(t)) for t in u]
+    prof += [(r1, x1), (r0, x1), (r0, x0 + WELL_T + rc2)]
+    prof += [(r0 - rc2 + rc2 * math.cos(t), x0 + WELL_T + rc2 - rc2 * math.sin(t)) for t in u[1:]]
+    prof += [(0.30, x0 + WELL_T), (0.0, x0 + WELL_T)]
+    m = geo.lathe(prof, seg=96, mat=convertible_M["underbody"]).rot(0.0, 90.0, 0.0).moved((0.0, AXLE_R, WHEEL_Z))
+
+    def outside(c, n):                                         # the cabin sees the end wall's face and the cylinder's outside
+        dy, dz = c[:, 1] - AXLE_R, c[:, 2] - WHEEL_Z
+        rho = np.hypot(dy, dz)
+        radial = (n[:, 1] * dy + n[:, 2] * dz) / np.maximum(rho, 1e-9)
+        return (n[:, 0] < -0.35) | ((radial > 0.35) & (rho > r1 - 0.012))
+
+    m.assign(convertible_M["carpet"], lambda c, n: outside(c, n) & (c[:, 2] < 0.46))
+    m.assign(convertible_M["vinyl_dark"], lambda c, n: outside(c, n) & (c[:, 2] >= 0.46))
+    return _clip(m, y_max=Y_CABIN_REAR + 0.06, z_min=Z_FLOOR - 0.03)     # what the cabin sees: the rest is inside the body
+
+
+def _clip(m, y_max, z_min):
+    """The faces of a mesh that lie in front of y_max and above z_min (every corner; an open patch, the vertices compacted)."""
+    ok = (m.V[:, 1] <= y_max) & (m.V[:, 2] >= z_min)
+    kq, kt = ok[m.Q].all(1), (ok[m.T].all(1) if len(m.T) else np.zeros(0, bool))
+    used = np.unique(np.concatenate([m.Q[kq].ravel(), m.T[kt].ravel()]))
+    remap = np.full(len(m.V), -1, np.int64)
+    remap[used] = np.arange(len(used))
+    return geo.Mesh(m.V[used], remap[m.Q[kq]], remap[m.T[kt]], m.Qm[kq], m.Tm[kt])
+
+
+def well_top(y):
+    """Height of the well's outside (the trim's lower edge follows it) at y; -1 where the well is not."""
+    dy = AXLE_R - y
+    return WHEEL_Z + math.sqrt(WELL_R_OUT ** 2 - dy * dy) if abs(dy) < WELL_R_OUT else -1.0
+
+
+@cached
+def bench_base_cage():
+    """The dark plastic base under the rear cushion, down to the floor."""
+    y0, y1 = REAR_SEAT_Y[0] + 0.02, REAR_SEAT_Y[1] - 0.02
+    zt = REAR_SEAT_TOP - 0.12 + 0.03
+    st = [dict(y=y, hw=0.56, zt=zt, thick=zt - (Z_FLOOR - 0.004), r=0.03, slope=0.0, rb=0.012,
+               f=float(_end_scale(y - y0, 0.03)) * float(_end_scale(y1 - y, 0.03))) for y in (y0, y0 + 0.01, y0 + 0.03, 0.5 * (y0 + y1), y1 - 0.03, y1 - 0.01, y1)]
+    return pad(st, sec_round, convertible_M["trim_dark"], convertible_M["trim_dark"], insert_k=0, border_k=None)
+
+
+# ------------------------------------------------------------------------------------------------------ door panels (+X side)
+XW = X_WALL_IN                                   # inner face of the body's wall above the bend
+DOOR_Y = (Y_COWL - 0.03, Y_DOOR_REAR - 0.006)  # the door panel; its front end is hidden in the cowl
+Y_CABIN_REAR = 1.10                                # the cockpit's rear wall (the body's COCKPIT stations end there)
+QTR_Y = (Y_DOOR_REAR + 0.006, Y_CABIN_REAR)      # the rear quarter trim
+
+
+def _bspline_span(p0, p1, p2, p3, u):
+    u = np.asarray(u, float)[:, None]
+    return (((1 - u) ** 3) * p0 + (3 * u ** 3 - 6 * u ** 2 + 4) * p1 + (-3 * u ** 3 + 3 * u ** 2 + 3 * u + 1) * p2 + (u ** 3) * p3) / 6.0
+
+
+def _inner_curve(n=24):
+    """(m, 2) points (x, z) on the Subdivision Surface of the body's inner wall and floor, from the door-top cap's inner lip
+    (e3) down the wall and across the floor to the centre line. The loft is regular there, so the limit surface is the uniform
+    cubic B-spline of the section's control points: exact (it matches the evaluated body within a millimetre) and needs no
+    Blender. Read from the body's own section, so it follows the body when that changes."""
+    pts = open_section(convertible_body_HW, Z_SILL, Z_BELT, Z_SHOULDER)
+    names = [p.name for p in pts]
+    xz = np.array([(p.x, p.z) for p in pts])
+    ring = np.concatenate([xz, xz[-2:0:-1] * (-1.0, 1.0)])               # ... e3 t1 t2 .. tc .. t2' t1' ...
+    u = np.linspace(0.0, 1.0, n, endpoint=False)
+    last = len(xz) - 1
+    out = [_bspline_span(ring[i - 1], ring[i], ring[i + 1], ring[i + 2], u) for i in range(names.index("e3"), last)]
+    out.append(((ring[last - 1] + 4.0 * ring[last] + ring[last + 1]) / 6.0)[None, :])           # the limit point of tc
+    return np.concatenate(out)
+
+
+@cached
+def inner():
+    """The body's inner wall and floor as (x, z) from the cap's lip to the centre line, plus the monotone tables the lookups use
+    (computed on first use, so that importing this module never depends on the body's section)."""
+    C = _inner_curve()
+    return C, np.maximum.accumulate(C[::-1, 1]), C[::-1, 0], np.maximum.accumulate(C[::-1, 0]), C[::-1, 1]
+
+
+def wall_x(z):
+    """x of the body's inner wall at height z (clamped to its ends; on the floor fillet it is the fillet's x)."""
+    _, zs, xs, _, _ = inner()
+    return np.interp(z, zs, xs)
+
+
+def floor_z(x):
+    """Height of the body's floor (and the start of its fillet) at |x|."""
+    _, _, _, xf, zf = inner()
+    return np.interp(np.abs(x), xf, zf)
+
+
+Z_ROLL = Z_BELT - 0.012                          # top of the rolled panel edge: it tucks under the door-top cap's inner lip
+#   z,      d (stand-off from the wall),  crease along y,  armrest weight
+Z_CARPET_UP = 0.395                                # the carpet sheet climbs the wall to here; the panel starts under its lip
+_DOOR = np.array([
+    (Z_CARPET_UP - 0.005, 0.015, 0.50, 0.0),
+    (0.404, 0.026, 0.60, 0.0), (0.432, 0.027, 0.00, 0.0),                                  # kick strip
+    (0.475, 0.022, 0.00, 0.0), (0.510, 0.026, 0.00, 0.5), (0.545, 0.031, 0.00, 1.0),      # lower panel, the armrest band
+    (0.580, 0.031, 0.00, 1.0), (0.603, 0.025, 0.40, 0.0),
+    (0.650, 0.024, 0.00, 0.0), (0.730, 0.024, 0.00, 0.0), (0.800, 0.026, 0.00, 0.0),      # behind the insert and the wood
+    (0.850, 0.028, 0.00, 0.0), (0.872, 0.030, 0.00, 0.0),                                   # the rolled top
+    (Z_ROLL - 0.014, 0.028, 0.00, 0.0), (Z_ROLL - 0.005, 0.016, 0.00, 0.0), (Z_ROLL, 0.004, 0.00, 0.0)])
+_DOOR_BACK = np.array([(0.80, -0.005), (0.55, -0.005), (Z_CARPET_UP - 0.007, -0.005)])           # buried in the wall
+_ARM_AMOUNT = 0.022
+
+
+def _bump(y, a, b, r):
+    return float(_ss((y - a) / r) * _ss((b - y) / r))
+
+
+def _door_ring(y, y0, y1, arm, roll, zlow=None):
+    """Closed ring (N_DOOR, 3) of the panel at y: x = wall_x(z) - d. zlow(y): a higher lower edge (the quarter trim stays above
+    the wheel well): the panel's heights are squeezed into the space between it and the rolled top."""
+    zf, zb = _DOOR[:, 0], _DOOR_BACK[:, 0]
+    if zlow is not None:
+        z0, z1 = _DOOR_BACK[-1, 0], Z_ROLL
+        k = (z1 - zlow(y)) / (z1 - z0)
+        zf, zb = z1 - (z1 - zf) * k, z1 - (z1 - zb) * k
+    s = 1.0
+    if roll[0]:
+        s *= float(np.clip(_end_scale(y - y0, roll[0]), 0.25, 1.0))
+    if roll[1]:
+        s *= float(np.clip(_end_scale(y1 - y, roll[1]), 0.25, 1.0))
+    d = _DOOR[:, 1] * s + _ARM_AMOUNT * _DOOR[:, 3] * (_bump(y, arm[0], arm[1], 0.07) if arm else 0.0) * s
+    P = np.concatenate([np.stack([wall_x(zf) - d, np.full(len(d), y), zf], 1),
+                        np.stack([wall_x(zb) - _DOOR_BACK[:, 1], np.full(len(_DOOR_BACK), y), zb], 1)])
+    return P
+
+
+def _panel_cage(y0, y1, arm, ys_mid, roll=(0.0, 0.02), zlow=None):
+    ends0 = [y0 + s for s in (0.0, 0.004, 0.012, 0.024)] if roll[0] else [y0]
+    ends1 = [y1 - s for s in (0.024, 0.012, 0.004, 0.0)] if roll[1] else [y1]
+    ys = sorted(set([round(v, 6) for v in ends0 + list(ys_mid) + ends1]))
+    rings = np.array([_door_ring(y, y0, y1, arm, roll, zlow) for y in ys])
+    cols = np.concatenate([_DOOR[:, 2], np.zeros(len(_DOOR_BACK))])
+    mesh = geo.cage(rings, closed=True, caps=("fan", "fan"), cap_axes=((0, -1, 0), (0, 1, 0)), cap_rings=2, crease_cols=cols,
+                  mat=convertible_M["vinyl_dark"])
+    ns, m = rings.shape[:2]
+    colmat = np.full(m, convertible_M["vinyl_dark"], np.int32)
+    colmat[len(_DOOR) - 4:len(_DOOR) - 1] = convertible_M["vinyl"]          # the rolled top is the pale upholstery
+    mesh.Qm[:(ns - 1) * m] = np.tile(colmat, ns - 1)
+    return mesh
+
+
+@cached
+def door_cage():
+    arm = (-0.45, 0.36)
+    mid = list(np.linspace(-0.62, 0.40, 12)) + [arm[0], arm[1], arm[0] + 0.07, arm[1] - 0.07]
+    return _panel_cage(DOOR_Y[0], DOOR_Y[1], arm, mid, roll=(0.0, 0.02))
+
+
+def quarter_zlow(y):
+    """The quarter trim's lower edge: the door panel's, and above the wheel well's outside (1.5 cm under its top) behind it."""
+    return max(Z_CARPET_UP - 0.007, well_top(y) - 0.015)
+
+
+@cached
+def quarter_cage():
+    arm = (QTR_Y[0] + 0.05, QTR_Y[1] - 0.12)
+    mid = list(np.linspace(QTR_Y[0] + 0.05, 0.88, 3)) + list(np.linspace(0.92, QTR_Y[1] - 0.02, 8)) + [arm[0], arm[1], arm[0] + 0.07, arm[1] - 0.07]
+    return _panel_cage(QTR_Y[0], QTR_Y[1], arm, mid, roll=(0.02, 0.0), zlow=quarter_zlow)
+
+
+R_INSERT = np.stack([np.array([0.0, 0.0, 1.0]), np.array([0.0, 1.0, 0.0]), np.array([-1.0, 0.0, 0.0])], 1)    # (x_l, y_l, z_l) -> (up, y, in)
+R_FACE = np.stack([np.array([0.0, 1.0, 0.0]), np.array([0.0, 0.0, 1.0]), np.array([-1.0, 0.0, 0.0])], 1)      # a panel on the wall: (x_l, y_l, z_l) -> (y, up, in)
+
+
+def _insert_cage(y0, y1, z0, z1, pitch=0.06, h=0.009, q=0.2):
+    """A pleated panel (vertical pleats: flat crowns, narrow creased seams) standing 8 mm proud of the door base."""
+    hw = 0.5 * (z1 - z0)
+    n = int(round((y1 - y0) / pitch))
+    pitch = (y1 - y0) / n
+    st = []
+
+    def add(y, pleat, trough, f=1.0):
+        st.append(dict(y=y, hw=hw, zt=0.0, thick=0.02, pleat=pleat, f=f, trough=trough))
+
+    add(y0, -h, True, 0.80)
+    add(y0 + 0.006, -h, True, 0.93)
+    for j in range(n):
+        if j:
+            add(y0 + pitch * j, -h, True)
+        add(y0 + pitch * (j + q), 0.0, False)
+        add(y0 + pitch * (j + 1 - q), 0.0, False)
+    add(y1 - 0.006, -h, True, 0.93)
+    add(y1, -h, True, 0.80)
+    m = pad(st, sec_slab, convertible_M["vinyl"], convertible_M["vinyl_dark"], insert_k=3, pale_k=4, border_k=None, trough_crease=0.8)
+    return m.apply(R_INSERT, (XW - 0.032, 0.0, 0.5 * (z0 + z1)))
+
+
+@cached
+def door_insert_cage():
+    return _insert_cage(-0.42, DOOR_Y[1] - 0.10, 0.585, 0.718)
+
+
+@cached
+def quarter_insert_cage():
+    return _insert_cage(0.74, 0.98, 0.585, 0.718)
+
+
+def _face(mesh, x_back, y, z):
+    """Stand a part built with its back at z_l = 0, facing +z_l, on the +x wall facing the cabin (-x), centred at (y, z)."""
+    return mesh.apply(R_FACE, (x_back, y, z))
+
+
+def _wall_x(y, z, arm=(-0.45, 0.36)):
+    """x of the door panel's cabin-side surface at (y, z) (the cage polygon: flat enough where the parts stand)."""
+    ring = _door_ring(y, DOOR_Y[0], DOOR_Y[1], arm, (0.0, 0.02))
+    n = len(_DOOR)
+    return float(np.interp(z, ring[:n, 2], ring[:n, 0]))
+
+
+def _strap_section():
+    """A ribbed band (u across, v out of the panel), counter-clockwise."""
+    w, t = 0.036, 0.011
+    ribs = 4
+    u = np.linspace(w / 2, -w / 2, 4 * ribs + 1)
+    top = np.stack([u, t / 2 + 0.0016 * np.cos(2 * np.pi * ribs * (u + w / 2) / w)], 1)
+    bottom = np.stack([np.linspace(-w / 2, w / 2, 5), np.full(5, -t / 2)], 1)
+    P = np.concatenate([bottom, top[1:-1]])
+    return geo.fillet(P, 0.0, closed=True) if False else P
+
+
+def door_parts():
+    """(interior meshes, decal meshes) of the +x door: wood strip, pull strap, switches, courtesy lens, speaker."""
+    P, D = [], []
+    # --- wood strip with its pinstripe
+    y0, y1, zc, h = -0.50, DOOR_Y[1] - 0.08, 0.750, 0.050
+    wood = geo.rounded_panel(geo.rrect(y1 - y0, h, 0.012, 3), 0.006, r_edge=0.003, n=2, uv=True, mat=convertible_M["wood"])
+    xb = XW - 0.021
+    P.append(_face(wood, xb, 0.5 * (y0 + y1), zc))
+    ring = geo.rrect(y1 - y0 - 0.012, h - 0.012, 0.009, 3)
+    path = np.stack([np.full(len(ring), xb - 0.0064), ring[:, 0] + 0.5 * (y0 + y1), ring[:, 1] + zc], 1)
+    D.append(geo.ribbon(path, 0.0013, (-1.0, 0.0, 0.0), closed=True, mat=convertible_M["chrome"]))
+    # --- the pull strap: a ribbed band that loops out of the panel between two chrome plates
+    ya, yb, zs = -0.22, 0.30, 0.722
+    t = np.linspace(0.0, 1.0, 24)
+    ys = ya + (yb - ya) * t
+    off = 0.030 + 0.030 * np.sin(np.pi * t) ** 0.7
+    path = np.stack([XW - off, ys, np.full(len(t), zs)], 1)
+    taper = np.clip(np.minimum(t, 1 - t) / 0.08, 0.25, 1.0)
+    strap = geo.sweep(path, _strap_section(), scale=taper[:, None] * [1.0, 1.0], up=(-1.0, 0.0, 0.0), mat=convertible_M["vinyl"])
+    P.append(strap if strap.volume() >= 0 else strap.flip())
+    for yy in (ya - 0.004, yb + 0.004):
+        plate = geo.rounded_panel(geo.rrect(0.05, 0.052, 0.014, 3), 0.007, r_edge=0.003, n=2, dome=0.0012, mat=convertible_M["chrome"])
+        P.append(_face(plate, XW - 0.026, yy, zs))
+    # --- the window switches on the armrest band: a chrome plate with four dark rockers
+    ysw, zsw = -0.36, 0.553
+    xs = _wall_x(ysw, zsw)
+    frame = geo.rounded_frame(geo.rrect(0.098, 0.058, 0.012, 3), geo.rrect(0.086, 0.046, 0.007, 3), 0.006, r_out=0.0025, r_in=0.0015,
+                            floor=0.0045, mat=convertible_M["chrome"])
+    P.append(_face(frame, xs + 0.004, ysw, zsw))
+    for iy, iz in ((-1, 1), (1, 1), (-1, -1), (1, -1)):
+        key = geo.rounded_panel(geo.superellipse(0.033, 0.018, 3.2, 24), 0.005, r_edge=0.0022, n=2, dome=0.0012, mat=convertible_M["trim_dark"])
+        P.append(_face(key, xs - 0.0016, ysw + iy * 0.0195, zsw + iz * 0.0125))
+    # --- courtesy lamp lens low on the door
+    yl, zl = 0.10, 0.452
+    xl = _wall_x(yl, zl)
+    fr = geo.rounded_frame(geo.rrect(0.13, 0.034, 0.014, 3), geo.rrect(0.116, 0.021, 0.009, 3), 0.006, r_out=0.0025, r_in=0.0015,
+                         floor=0.0045, mat=convertible_M["chrome"])
+    P.append(_face(fr, xl + 0.004, yl, zl))
+    lens = geo.rounded_panel(geo.rrect(0.112, 0.017, 0.007, 3), 0.0022, r_edge=0.001, n=2, dome=0.0006, mat=convertible_M["plate"])
+    P.append(_face(lens, xl - 0.0007, yl, zl))
+    # --- speaker grille
+    ysp, zsp = 0.30, 0.452
+    xsp = _wall_x(ysp, zsp)
+    prof = [(0.048, 0.0), (0.048, 0.005), (0.0455, 0.0062), (0.043, 0.0062), (0.041, 0.0022)]
+    for rr in (0.032, 0.0215, 0.011):
+        prof += [(rr + 0.0028, 0.0022), (rr + 0.0028, 0.0055), (rr - 0.0028, 0.0055), (rr - 0.0028, 0.0022)]
+    prof += [(0.0075, 0.0022), (0.0, 0.0085)]
+    sp = geo.lathe(prof, seg=28, mat=convertible_M["trim_dark"], closed_ends=True)
+    sp.assign(convertible_M["underbody"], lambda c, n: (c[:, 2] < 0.0028) & (n[:, 2] > 0.9))
+    P.append(sp.apply(geo.rotation_between((0.0, 0.0, 1.0), (-1.0, 0.0, 0.0)), (xsp + 0.0008, ysp, zsp)))
+    return P, D
+
+
+def lock_pin():
+    """The door lock pin, standing on the door top at the sill."""
+    pin = geo.lathe([(0.0, 0.0), (0.0105, 0.0), (0.0105, 0.0022), (0.0034, 0.0034), (0.0034, 0.030), (0.0072, 0.0325), (0.0074, 0.040),
+                   (0.0052, 0.0435), (0.0, 0.0435)], seg=14, mat=convertible_M["chrome"])
+    return pin.moved((SILL_X, 0.40, Z_BELT - 0.001))
+
+
+# ------------------------------------------------------------------------------------------------------ console parts
+LEVER = np.array([(0.0, -0.02, CZ - 0.005), (0.0, -0.018, 0.615), (0.0, -0.010, 0.660), (0.0, 0.002, 0.700), (0.0, 0.010, 0.722)])
+LEVER_DIR = (LEVER[-1] - LEVER[-2]) / np.linalg.norm(LEVER[-1] - LEVER[-2])
+KNOB_C = LEVER[-1] + LEVER_DIR * 0.020                          # the widest ring of the knob
+BRAKE_BASE = np.array([0.0, 0.235, CZ + 0.006])
+BRAKE_DIR = np.array([0.0, math.sin(math.radians(20.0)), math.cos(math.radians(20.0))])        # leaning back 20 degrees
+BRAKE_GRIP_C = BRAKE_BASE + BRAKE_DIR * 0.085
+
+
+def _flat(mesh, x, y, z):
+    """A panel / frame built with its back at z_l = 0 facing +z_l, laid on a horizontal surface: (x_l, y_l, z_l) -> (x, y, z)."""
+    return mesh.moved((x, y, z))
+
+
+def console_parts():
+    P, D = [], []
+    zt = CZ
+    # the shifter gate: a chrome bezel round a dark pocket (the console top), a lever slot and the PRNDL window
+    yg = -0.075
+    P.append(_flat(geo.rounded_frame(geo.rrect(0.112, 0.222, 0.026, 4), geo.rrect(0.094, 0.204, 0.017, 4), 0.008, r_out=0.0035,
+                                   r_in=0.0025, mat=convertible_M["chrome"]), 0.0, yg, zt - 0.001))
+    P.append(_flat(geo.rounded_frame(geo.rrect(0.026, 0.132, 0.013, 3), geo.rrect(0.013, 0.119, 0.0065, 3), 0.004, r_out=0.0015,
+                                   r_in=0.001, floor=0.0032, mat=convertible_M["underbody"]), 0.0, -0.03, zt - 0.0005))
+    P.append(_flat(geo.rounded_panel(geo.rrect(0.076, 0.022, 0.006, 3), 0.003, r_edge=0.001, n=2, mat=convertible_M["display_glass"]), 0.0, -0.155, zt))
+    for i in range(-2, 3):
+        D.append(_flat(geo.rounded_panel(geo.rrect(0.0085, 0.0085, 0.002, 2), 0.0012, r_edge=0.0005, n=1, mat=convertible_M["vfd_lit"]),
+                       i * 0.0135, -0.155, zt + 0.0031))
+    # the lever and its knob
+    P.append(geo.tube(LEVER, 0.0065, sides=12, mat=convertible_M["chrome"], up=(1.0, 0.0, 0.0)))
+    bulb = geo.lathe([(0.0, -0.024), (0.011, -0.022), (0.019, -0.012), (0.0225, 0.0), (0.0205, 0.013), (0.0135, 0.0225), (0.0, 0.0258)],
+                   seg=24, mat=convertible_M["trim_dark"])
+    ring = geo.lathe([(0.0, -0.0275), (0.0155, -0.0275), (0.0175, -0.0255), (0.0175, -0.0215), (0.0165, -0.0205), (0.0, -0.0205)], seg=24,
+                   mat=convertible_M["chrome"])
+    P += [_on_axis(bulb, LEVER_DIR, KNOB_C), _on_axis(ring, LEVER_DIR, KNOB_C)]
+    # the wood panel behind the gate, with the ash tray; the parking brake on its rear edge
+    P.append(_flat(geo.rounded_panel(geo.rrect(0.205, 0.234, 0.022, 4), 0.004, r_edge=0.002, n=2, uv=True, mat=convertible_M["wood"]), 0.0, 0.172, zt - 0.0008))
+    P.append(_flat(geo.rounded_frame(geo.rrect(0.13, 0.085, 0.016, 4), geo.rrect(0.112, 0.067, 0.010, 4), 0.006, r_out=0.0025, r_in=0.0015,
+                                   floor=0.0045, mat=convertible_M["chrome"]), 0.0, 0.105, zt + 0.003))
+    P.append(_flat(geo.rounded_panel(geo.superellipse(0.066, 0.052, 3.0, 28), 0.012, r_edge=0.0045, n=2, dome=0.003, mat=convertible_M["trim_dark"]),
+                   0.0, 0.235, zt + 0.003))
+    P.append(geo.tube(np.array([BRAKE_BASE, BRAKE_BASE + BRAKE_DIR * 0.06]), 0.006, sides=12, mat=convertible_M["chrome"], up=(1.0, 0.0, 0.0)))
+    grip = geo.lathe([(0.0, 0.0), (0.0115, 0.0), (0.0135, 0.006), (0.0140, 0.012), (0.0140, 0.060), (0.0120, 0.069), (0.0, 0.0715)], seg=20,
+                   mat=convertible_M["rubber"])
+    P.append(_on_axis(grip, BRAKE_DIR, BRAKE_BASE + BRAKE_DIR * 0.05))
+    return P, D
+
+
+def rounded_slab(outline, t, r_top, r_bot, n=2, mat=0):
+    """A thin plate whose top and bottom edges are both rolled (a mat, a trim): the outline (m, 2) pulled up to t."""
+    a = np.linspace(0.0, 0.5 * math.pi, n + 1)
+    prof = [(r_bot * (1.0 - math.sin(u)), r_bot * (1.0 - math.cos(u))) for u in a]
+    prof += [(0.0, t - r_top)] if t - r_top > r_bot + 1e-6 else []
+    prof += [(r_top * (1.0 - math.cos(u)), t - r_top * (1.0 - math.sin(u))) for u in a[1:]]
+    R = geo.offset_rings(outline, prof)
+    return geo.cage(R, closed=True, caps=("fan", "fan"), cap_axes=((0, 0, -1), (0, 0, 1)), cap_rings=1, mat=mat)
+
+
+def mats_and_trim():
+    """Floor mats (4 mm, rolled edges) on the carpet, with the driver's rubber heel pad."""
+    P = []
+    plan = geo.rrect(0.36, 0.44, 0.05, 4)
+    for s in (-1, 1):
+        P.append(rounded_slab(plan, 0.0045, 0.002, 0.0015, mat=convertible_M["trim_dark"]).moved((s * 0.45, -0.33, FLOOR_Z - 0.0025)))
+    P.append(rounded_slab(geo.rrect(0.11, 0.13, 0.03, 3), 0.0035, 0.0017, 0.001, mat=convertible_M["rubber"]).moved((0.37, -0.44, FLOOR_Z + 0.0015)))
+    return P
+
+
+# ------------------------------------------------------------------------------------------------------ assembly
+def static_shells():
+    """The cages. The seats are subdivided one level more than the rest (the builder bakes every shell one level above `levels`):
+    their pleats and bolsters fill the frame in the close-ups; the dense rings of the other cages are already round at level 2."""
+    seat = front_seat_cage().moved((SX, 0.0, 0.0))
+    door = geo.merge([door_cage(), door_insert_cage()])
+    qtr = geo.merge([quarter_cage(), quarter_insert_cage()])
+    return {
+        "seat_L": geo.smooth(seat, levels=2),
+        "seat_R": geo.smooth(seat.mirrored_x(), levels=2),
+        "bench": geo.smooth(geo.merge([bench_cushion_cage(), bench_back_cage(), bench_base_cage()]), levels=1),
+        "console": geo.smooth(geo.merge([console_cage(), lid_cage()]), levels=1),
+        "floor": geo.smooth(carpet_cage(), levels=1),
+        "door_L": geo.smooth(door, levels=1),
+        "door_R": geo.smooth(door.mirrored_x(), levels=1),
+        "quarter_L": geo.smooth(qtr, levels=1),
+        "quarter_R": geo.smooth(qtr.mirrored_x(), levels=1),
+    }
+
+
+def static_parts():
+    interior, decals = [], []
+    # --- the driver's seat (the passenger's is its mirror image)
+    left = [p.moved((SX, 0.0, 0.0)) for p in seat_parts()]
+    for cage in (cushion_cage(), back_cage()):
+        ns, m = ring_dims(cage)
+        c = cage.moved((SX, 0.0, 0.0))
+        for side in (+1, -1):
+            left.append(piping(c, ns, m, 6, 7, side, 0.0035, convertible_M["vinyl"]))
+    interior += left + [p.mirrored_x() for p in left]
+    # --- the rear bench
+    for cage in (bench_cushion_cage(), bench_back_cage()):
+        ns, m = ring_dims(cage)
+        for side in (+1, -1):
+            interior.append(piping(cage, ns, m, 6, 7, side, 0.0032, convertible_M["vinyl"]))
+    # --- the console
+    P, D = console_parts()
+    interior += P
+    decals += D
+    # --- the doors
+    P, D = door_parts()
+    P.append(lock_pin())
+    interior += P + [p.mirrored_x() for p in P]
+    decals += D + [p.mirrored_x() for p in D]
+    interior += mats_and_trim()
+    well = wheel_well()
+    interior += [well, well.mirrored_x()]
+    return {GROUP: geo.merge(interior), "decals": geo.merge(decals)}
+
+
+SEAT = {
+    "cushion_top": CZT,                          # the seat surface under the hip centre (the dish's lowest crown)
+    "back_base_yz": (BACK_Y0, CZT),              # where the back's front plane (the crowns of the pleats) meets the cushion top
+    "back_axis_yz": (SIN_R, COS_R),              # unit vector up the back (y, z)
+    "back_front_y_at_hip": BACK_Y0 + (HIP_Z - CZT) * math.tan(math.radians(REC)),
+    "back_gap_at_hip": BACK_GAP,                 # how far behind the hip joint that plane passes at hip height
+    "headrest_center": tuple(float(v) for v in (np.array([0.0, BACK_Y0, CZT]) + HEAD_V * BACK_AXIS - HEAD_W * BACK_NORM)[1:]),
+    "headrest_size": HEAD_SIZE,
+}
+
+
+def _t(v):
+    return tuple(float(c) for c in v)
+
+
+_ARM_X = XW - (0.031 + _ARM_AMOUNT)
+_PULL_X = XW - 0.0605
+ANCHORS = {                                      # {name: {"point": ..., "dir": ...}} (L = +X, the driver's side)
+    "shifter": {"point": _t(KNOB_C), "dir": _t(LEVER_DIR)},                          # centre of the knob, the lever's direction
+    "handbrake": {"point": _t(BRAKE_GRIP_C), "dir": _t(BRAKE_DIR)},                  # centre of the grip
+    "console_lid": {"point": (0.0, 0.5 * sum(LID_Y), LID_TOP + 0.004)},
+    "armrest_L": {"point": (_ARM_X, 0.10, 0.583), "dir": (0.0, 1.0, 0.0)},
+    "armrest_R": {"point": (-_ARM_X, 0.10, 0.583), "dir": (0.0, 1.0, 0.0)},
+    "door_pull_L": {"point": (_PULL_X, 0.04, 0.722), "dir": (0.0, 1.0, 0.0)},
+    "door_pull_R": {"point": (-_PULL_X, 0.04, 0.722), "dir": (0.0, 1.0, 0.0)},
+    "lock_pin_L": {"point": (SILL_X, 0.40, Z_BELT + 0.0435)},
+    "lock_pin_R": {"point": (-SILL_X, 0.40, Z_BELT + 0.0435)},
+}
+LOOKS = {"shifter": _t(KNOB_C)}
+PAL_ROLES = {
+    "body": "love",                         # paint above the two-tone line
+    "lower": "muted",                       # paint below it (the two-tone)
+    "stripe": "gold",                       # the pinstripe, cassette stripes
+    "trim": "text",                         # bright metal: bumper caps, window frame, mirrors, handles
+    "rubber": "base",                       # black rubber: the darkest slot, never pure black
+    "interior": "gold:5,rose:3,overlay:2",  # upholstery: a warm tan
+    "display": "foam",                      # the digital cluster and radio displays
+    "headlamp": "text",                     # headlamp light
+    "taillamp": "love",                     # tail lamps
+    "glass": "foam",                        # glass tint
+    "wheel": "subtle",                      # alloy wheels
+    "boot": "overlay:3,base:2",             # padded top boot
+}
+PARAMS = {                       # name: (default, doc)
+    "lamps": (0.0, "headlamps: 0 off, 1 lit (lens glow and the spot lights, with a short warm-up flicker)"),
+    "brake": (0.0, "brake lamps: 0 off, 1 full"),
+    "tails": (0.35, "running level of the tail band and side markers"),
+    "dash_on": (1.0, "digital displays, indicators and the dash glow"),
+    "tape": (1.0, "cassette: 0 held out in front of the slot, 1 pushed in"),
+    "bars": (0.6, "bar graph level of the cluster"),
+    "visors": (0.0, "sun visors: 0 flipped up (level, pointing back from the header), 1 down against the glass"),
+}
+HEADLAMP_W = 300.0               # watts of one headlamp spot at lamps = 1
+TAIL_BASE_W, TAIL_BRAKE_W = 4.0, 40.0
+DASH_GLOW_W = 2.0
+SIT = {"pelvis_deg": 12.0, "back_deg": BACK_RECLINE_DEG}
+# the pose stage tips the pelvis after placing the hips, which moves the hip joints ~3.5 cm toward the nose: aim behind
+HIP_AIM = 0.035
+FEET = {"driver": {"L": (SEAT_X + 0.14, -0.50), "R": (SEAT_X - 0.08, -0.55)},
+        "passenger": {"L": (-SEAT_X + 0.12, -0.38), "R": (-SEAT_X - 0.10, -0.40)}}
+
+
+def drive_vars(id_data, path, expr, vars, root, index=-1):
+    """Scripted driver `expr` over several single-property variables {name: custom property of root}."""
+    kit.drive(id_data, path, expr, index, [(vn, root, f'["{prop}"]') for vn, prop in vars.items()])
+
+
+def set_prop(root, name, value, doc):
+    root[name] = value
+    kit.describe(root, name, default=value, min=0.0, max=1.0)
+
+
+def _lst(v, nd=5):
+    return [round(float(x), nd) for x in v]
+
+
+# ===================================================================================================================
+# the parts
+# ===================================================================================================================
+def load_modules():
+    return {"convertible_body": record(static_shells=convertible_body_static_shells, static_parts=lambda probes: convertible_body_static_parts()),
+            "convertible_wheels": record(dynamic_parts=dynamic_parts),
+            "convertible_exterior": record(static_parts=lambda probes: convertible_exterior_static_parts(probes)),
+            "convertible_trim": record(static_parts=lambda probes: convertible_trim_static_parts(probes)),
+            "convertible_seats": record(static_shells=static_shells, static_parts=lambda probes: static_parts(), SEAT=SEAT, ANCHORS=ANCHORS, LOOKS=LOOKS),
+            "convertible_dash": record(static_shells=convertible_dash_static_shells, static_parts=lambda probes: convertible_dash_static_parts(), dynamic_parts=convertible_dash_dynamic_parts, SURFACES=SURFACES, GRIDS=GRIDS, ANCHORS=convertible_dash_ANCHORS, LOOKS=convertible_dash_LOOKS)}
+
+
+def collect_shells(mods):
+    """{key: core.shell.Shell} of the smooth shells every module defines (`static_shells()`: creased cages that become
+    Subdivision Surface objects named `<prop>_<key>`)."""
+    shells = {}
+    for mod in mods.values():
+        if hasattr(mod, "static_shells"):
+            for k, sh in mod.static_shells().items():
+                if k in shells:
+                    raise ValueError(f"shell {k!r} is built twice")
+                shells[k] = sh
+    return shells
+
+
+def Probes(objs):
+    """{shell key: probe} on the finished shells."""
+    return {k: kit.probe(o) for k, o in objs.items()}
+
+
+def collect_parts(mods, probes):
+    """From every part module: {group: [Mesh]} of the static parts (`static_parts()`; a module whose function takes a
+    `probes` argument gets the shells' Probes, to put trims and lamps exactly on the smooth surface) and {key: Part} of
+    the dynamic ones (`dynamic_parts()`)."""
+    statics, dynamics = {}, {}
+    for mod in mods.values():
+        if hasattr(mod, "static_parts"):
+            for g, m in mod.static_parts(probes).items():
+                statics.setdefault(g, []).append(m)
+        if hasattr(mod, "dynamic_parts"):
+            for k, part in mod.dynamic_parts().items():
+                if k in dynamics:
+                    raise ValueError(f"dynamic part {k!r} is built twice")
+                dynamics[k] = part
+    return statics, dynamics
+
+
+def _merged_dicts(mods, attr):
+    """The union of a module-level dict (SURFACES, ANCHORS, LOOKS) over the part modules that define it."""
+    out = {}
+    for mod in mods.values():
+        out.update(getattr(mod, attr, {}))
+    return out
+
+
+def part_bbox(part):
+    """Bounding box (lo, hi) of a dynamic part in car coordinates."""
+    m = part.mesh
+    R = geo.rot_matrix(*part.rot)
+    V = m.V @ R.T + np.asarray(part.origin, float)
+    return V.min(0), V.max(0)
+
+
+# ===================================================================================================================
+# lights
+# ===================================================================================================================
+def build_lights(name, root, pal, objs):
+    out = []
+
+    def add(lname, kind, parent, loc, rot=(0.0, 0.0, 0.0), colour=(1, 1, 1), watts=1.0, **kw):
+        more = {}
+        if kind == "SPOT":
+            more = {"spot_size": math.radians(kw.get("spot", 80.0)), "spot_blend": kw.get("blend", 0.6)}
+        if kind == "AREA":
+            more = {"shape": "RECTANGLE", "size": kw["size"][0], "size_y": kw["size"][1]}
+        else:
+            more["shadow_soft_size"] = kw.get("radius", 0.04)
+        o = kit.light(lname, kind, parent, loc, [math.radians(a) for a in rot], color=colour, energy=watts, use_shadow=False, **more)
+        out.append(o)
+        return o, o.data
+
+    head = pal.lin("headlamp")
+    for side, sx in (("L", 1.0), ("R", -1.0)):
+        # a spot looks along its local -Z: tipped from +90 to point down the road (-Y), two degrees toward the ground
+        o, ld = add(f"{name}_headlamp_{side}", "SPOT", root, (sx * HEADLAMP_X, Y_NOSE - 0.03, HEADLAMP_Z),
+                    rot=(-88.0, 0.0, 0.0), colour=head, watts=HEADLAMP_W, spot=75.0, blend=0.55, radius=0.06)
+        drive_vars(ld, "energy", f"{HEADLAMP_W:.1f} * smoothstep(0.15, 0.9, p) * (1.0 - 0.3 * (1.0 - smoothstep(0.15, 0.9, p)) * "
+                   "abs(sin(p * 70.0)))", {"p": "lamps"}, root)
+    tail = pal.lin("taillamp")
+    for side, x in (("L", 0.66), ("R", -0.66)):
+        o, ld = add(f"{name}_taillamp_{side}", "AREA", root, (x, Y_TAIL + 0.03, 0.835), rot=(90.0, 0.0, 0.0),
+                    colour=tail, watts=TAIL_BASE_W, size=(0.30, 0.07))
+        drive_vars(ld, "energy", f"{TAIL_BASE_W:.1f} * (0.3 + 0.7 * tails) + {TAIL_BRAKE_W:.1f} * brake",
+                   {"tails": "tails", "brake": "brake"}, root)
+    disp = pal.lin("display")
+    o, ld = add(f"{name}_dash_glow", "POINT", root, DASH_GLOW_AT, colour=disp, watts=DASH_GLOW_W, radius=0.05)
+    kit.drive(ld, "energy", f"{DASH_GLOW_W:.2f} * p", var=("p", root, '["dash_on"]'))
+    return [o.name for o in out]
+
+
+# ===================================================================================================================
+# colliders
+# ===================================================================================================================
+def build_colliders(name, root, mods):
+    """Hidden box objects for the sitters' hair and clothes (docs/design.md: Colliders). Returns the card specs."""
+    cols = []
+
+    def add(base, center, size, rot=(0.0, 0.0, 0.0)):
+        o = kit.box(f"{name}_col_{base}", tuple(center), tuple(size), root, rot=rot, collider=True)
+        cols.append({"type": "box", "object": o.name, "rnd": 0.01, "tag": name})
+
+    seat = _merged_dicts(mods, "SEAT")                              # the seats module's own numbers (car coordinates)
+    a = math.radians(BACK_RECLINE_DEG)
+    ax = np.array([0.0, math.sin(a), math.cos(a)])                    # up the backrest
+    nf = np.array([0.0, -math.cos(a), math.sin(a)])                   # out of its front face
+    hy, hz = seat.get("headrest_center", (0.446, 0.5 * sum(HEADREST_Z)))
+    hs = seat.get("headrest_size", (0.23, 0.10, HEADREST_Z[1] - HEADREST_Z[0]))
+    for side, sx in (("driver", SEAT_X), ("passenger", -SEAT_X)):
+        add(f"cushion_{side}", (sx, (CUSHION_Y[0] + CUSHION_Y[1]) / 2, CUSHION_TOP - 0.06),
+            (CUSHION_W, CUSHION_Y[1] - CUSHION_Y[0], 0.12))
+        base = np.array([sx, BACK_BASE_Y, CUSHION_TOP])
+        c = base + ax * convertible_BACK_H / 2 - nf * 0.06
+        add(f"back_{side}", c, (CUSHION_W, 0.12, convertible_BACK_H), rot=(-BACK_RECLINE_DEG, 0.0, 0.0))
+        add(f"headrest_{side}", (sx, hy, hz), tuple(hs), rot=(-BACK_RECLINE_DEG, 0.0, 0.0))
+    for side, sx in (("L", 1.0), ("R", -1.0)):
+        add(f"door_{side}", (sx * (X_BELT_OUT - WALL_T / 2), (Y_COWL + Y_DOOR_REAR) / 2, 0.62),
+            (WALL_T, Y_DOOR_REAR - Y_COWL, 0.74))
+    y0, y1 = Y_COWL, Y_BOOT
+    add("floor", (0.0, (y0 + y1) / 2, FLOOR_Z - 0.015), (2 * X_WALL_IN, y1 - y0, 0.03))      # carpet: cloth rests on it
+    add("tunnel", (0.0, 0.125, (FLOOR_Z + 0.31) / 2), (0.32, 1.65, 0.31 - FLOOR_Z))
+    add("dash", (0.0, 0.5 * (Y_COWL - 0.40), 0.805), (2 * DASH_X, -0.40 - Y_COWL, 0.41))   # the pad and the upper face; the knee bolster is clear
+    add("console", (0.0, (CONSOLE_Y[0] + CONSOLE_Y[1]) / 2, 0.415),
+        (2 * CONSOLE_X, CONSOLE_Y[1] - CONSOLE_Y[0], 0.37))
+    (y0, z0), (y1, z1) = WS_BASE, WS_TOP
+    glen = math.hypot(y1 - y0, z1 - z0)
+    add("windshield", (0.0, (y0 + y1) / 2, (z0 + z1) / 2), (2 * WS_HALF_W_TOP, 0.03, glen),
+        rot=(-(90.0 - WS_RAKE_DEG), 0.0, 0.0))
+    cy0, cy1 = REAR_SEAT_Y
+    add("rear_cushion", (0.0, (cy0 + cy1) / 2, REAR_SEAT_TOP - 0.06), (REAR_SEAT_W, cy1 - cy0, 0.12))
+    add("rear_back", (0.0, cy1 + 0.07, 0.72), (REAR_SEAT_W, 0.12, 0.50),
+        rot=(-REAR_BACK_RECLINE_DEG, 0.0, 0.0))
+    cols.append({"type": "ring", "object": f"{name}_wheel", "radius": WHEEL_R, "tube": WHEEL_TUBE, "tag": name})
+    return cols
+
+
+# ===================================================================================================================
+# the card
+# ===================================================================================================================
+def build_card(name, root, pal, statics, dynamics, shell_bounds, mods, cols, lights):
+    lo, hi = np.full(3, 1e9), np.full(3, -1e9)
+    for meshes in statics.values():
+        for m in meshes:
+            a, b = m.bbox()
+            lo, hi = np.minimum(lo, a), np.maximum(hi, b)
+    for a, b in shell_bounds:
+        lo, hi = np.minimum(lo, a), np.maximum(hi, b)
+    for part in dynamics.values():
+        a, b = part_bbox(part)
+        lo, hi = np.minimum(lo, a), np.maximum(hi, b)
+    surf_src, anchor_src, look_src = (_merged_dicts(mods, k) for k in ("SURFACES", "ANCHORS", "LOOKS"))
+
+    sits, feet = [], []
+    for side, sx in (("driver", SEAT_X), ("passenger", -SEAT_X)):
+        sits.append({"name": side, "hip": [sx, convertible_HIP_Y + HIP_AIM, HIP_Z], "facing": [0, -1, 0], "seat_z": CUSHION_TOP,
+                     "floor_z": FLOOR_Z, **SIT})
+        f = FEET[side]
+        feet.append({"name": side, "L": [round(f["L"][0], 4), round(f["L"][1], 4), None],
+                     "R": [round(f["R"][0], 4), round(f["R"][1], 4), None], "floor_z": FLOOR_Z})
+    rest = [{"name": f"sill_{s}", "type": "edge", "a": [x, SILL_Y[0], Z_BELT], "b": [x, SILL_Y[1], Z_BELT],
+             "normal": [0, 0, 1]} for s, x in (("L", SILL_X), ("R", -SILL_X))]
+    grip = [{"name": "wheel", "type": "ring", "center": _lst(convertible_WHEEL_C), "axis": _lst(convertible_WHEEL_AXIS),
+             "radius": WHEEL_R, "tube": WHEEL_TUBE, "object": f"{name}_wheel"}]
+    looks = [{"name": "road", "point": list(LOOK_ROAD)}, {"name": "mirror", "point": _lst(MIRROR_C)},
+             {"name": "dash", "point": _lst(BINNACLE_C)}, {"name": "cassette", "point": _lst(SLOT_C)},
+             {"name": "headlamp_L", "point": [HEADLAMP_X, Y_FRONT, HEADLAMP_Z]},
+             {"name": "headlamp_R", "point": [-HEADLAMP_X, Y_FRONT, HEADLAMP_Z]},
+             {"name": "tail", "point": [0.0, Y_REAR, 0.84]}]
+    looks += [{"name": k, "point": _lst(v)} for k, v in look_src.items() if k not in ("dash", "cassette")]
+    surfaces = []
+    grids = _merged_dicts(mods, "GRIDS")                          # extra layout a surface documents (the speed digit grid)
+    for k, s in surf_src.items():
+        e = {"name": k, "center": _lst(s["center"]), "normal": _lst(s["normal"]), "up": _lst(s["up"]),
+             "size": _lst(s["size"], 4)}
+        if k == "cassette_label":
+            e["object"] = f"{name}_cassette"
+        if k in grids:
+            e["grid"] = grids[k]
+        surfaces.append(e)
+    for k, c, n in (("plate_front", PLATE_FRONT, (0, -1, 0)), ("plate_rear", PLATE_REAR, (0, 1, 0))):
+        surfaces.append({"name": k, "center": _lst(c), "normal": list(n), "up": [0, 0, 1], "size": _lst(PLATE_SIZE, 4)})
+    anchors = {"slot": {"point": SLOT_C, "dir": [0, -1, 0]}, "mirror": {"point": MIRROR_C}}
+    for k, a in anchor_src.items():
+        anchors[k] = {**anchors.get(k, {}), **a}
+    anchors = [{"name": k, "point": _lst(a["point"]), **({"dir": _lst(a["dir"])} if "dir" in a else {})}
+               for k, a in anchors.items()]
+    # the wheel objects are unrotated and spin about their local X, which points to the car's left: that rolls forward
+    wheels = [{"object": f"{name}_wheel_{k}", "radius": TYRE_R, "axis": [1.0, 0.0, 0.0]}
+              for k in ("FL", "FR", "RL", "RR")]
+    return {
+        "size": _lst(hi - lo, 3), "origin": "floor_center", "front": "-Y", "slots": pal.roles(),
+        "use": {"sit": sits, "feet": feet, "grip": grip, "rest": rest, "look": looks, "surface": surfaces,
+                "anchor": anchors},
+        "colliders": cols, "wheels": wheels,
+        "steering": {"object": f"{name}_wheel", "axis": [0.0, 0.0, 1.0], "ratio": STEER_RATIO},
+        "lights": lights, "params": {k: v[0] for k, v in PARAMS.items()},
+    }
+
+
+# ===================================================================================================================
+# the builder
+# ===================================================================================================================
+def convertible_80s(name, root, slots=None):
+    pal = Pal(slots, roles=PAL_ROLES)
+    for pname, (val, doc) in PARAMS.items():
+        set_prop(root, pname, val, doc)
+    mats = kit.materials.convertible_mats.Materials(name, pal, params=list(PARAMS), bar=BAR_GRAPH)
+    role_mat = lambda moving: (lambda i: mats.role("paint_flat" if moving and MATS[i] == "paint" else MATS[i]))
+    mods = load_modules()
+    shells = collect_shells(mods)
+    objs = {}
+
+    # ---- smooth shells: a creased cage, a Subdivision Surface, optional Boolean cutters and a Bevel
+    shell_bounds = []
+    for key, sh in shells.items():
+        o = kit.shell_object(f"{name}_{key}", sh.mesh, root, role_mat(False), levels=sh.levels, bevel=sh.bevel,
+                            cutters=list(sh.cutters), cutter_role=sh.cutter_role)
+        shell_bounds.append(kit.bounds(o))
+        objs[key] = o
+    statics, dynamics = collect_parts(mods, Probes(objs))
+
+    # ---- static objects: one per group (the group "decals" holds graphic layers, which the form check skips)
+    flags = {"interior": "interior", "glass": "glass"}
+    for g, meshes in statics.items():
+        o = kit.mesh_object(f"{name}_{flags.get(g, g)}", geo.merge(meshes), root, role_mat(False))
+        if g == "glass":
+            o.visible_shadow = False
+        if g == "decals":
+            kit.exempt(o)
+        objs[g] = o
+
+    # ---- dynamic objects
+    for key, part in dynamics.items():
+        oname = f"{name}_wheel" if key == "steering_wheel" else f"{name}_{key}"
+        o = kit.mesh_object(oname, part.mesh, root, role_mat(True), loc=tuple(part.origin), rot=tuple(part.rot))
+        objs[key] = o
+    for k in ("steering_wheel", "cassette", "visors", "wheel_FL", "wheel_FR", "wheel_RL", "wheel_RR"):
+        if k not in objs:
+            raise ValueError(f"convertible_80s: no part {k!r} (have {sorted(objs)})")
+    wheel_obj = objs["steering_wheel"]
+    wheel_obj.rotation_mode = "QUATERNION"
+
+    # ---- the cassette slides along the slot with `tape`
+    cas = objs["cassette"]
+    drive_vars(cas, "location", f"{TAPE_OUT_Y:.5f} + {TAPE_IN_Y - TAPE_OUT_Y:.5f} * clamp(t, 0, 1)",
+               {"t": "tape"}, root, index=1)
+
+    # ---- the sun visors turn about their pivot rods (the object's local X) with `visors`: 1 down on the glass (the rest pose),
+    # 0 flipped up, level and pointing back
+    drive_vars(objs["visors"], "rotation_euler", f"{math.radians(VISOR_FLIP_DEG):.6f} * (1 - clamp(v, 0, 1))", {"v": "visors"},
+               root, index=0)
+
+    # ---- lights
+    lights = build_lights(name, root, pal, objs)
+
+    # ---- colliders and the card
+    cols = build_colliders(name, root, mods)
+    card = build_card(name, root, pal, statics, dynamics, shell_bounds, mods, cols, lights)
+    return card
+
+
+kit.card(convertible_80s(kit.name, kit.root, slots))

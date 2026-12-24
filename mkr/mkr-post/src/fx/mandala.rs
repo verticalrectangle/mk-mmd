@@ -1,9 +1,9 @@
-//! mandala: rings of stickers round a point (mkmmd.mandala.MandalaFx._mandala), laid as mkmmd.mandala.lay lays them:
+//! mandala: rings of stickers round a point (mandala.MandalaFx._mandala), laid as mandala.lay lays them:
 //! each tile warped into the box it covers, its edge under it, its soft shadow under both, then the pupils and glints of
-//! a copy with googly eyes (fx/inks.rs) (shaders/fx_mandala.wgsl). Python (mkmmd.gpufx.mandala) lays the rings out
-//! (mkmmd.core.mandala.copies), works out each sticker's box and map and its pupils' coverages, and writes the tiles of
+//! a copy with googly eyes (fx/inks.rs) (shaders/fx_mandala.wgsl). Python (mandala) lays the rings out
+//! (mandala.copies), works out each sticker's box and map and its pupils' coverages, and writes the tiles of
 //! sprites and drawn shapes (kept from frame to frame) to files; the figure's own tiles are cut here from the figure
-//! layer and the picture as it reaches the op. The stamps of a paint app (mkmmd.gpufx.paintapp) are laid the same way,
+//! layer and the picture as it reaches the op. The stamps of a paint app (paintapp) are laid the same way,
 //! each at its own opacity and with its sparkles as inks.
 
 use std::sync::Arc;
@@ -15,16 +15,18 @@ use serde::Deserialize;
 use super::fields::PatternSpec;
 use super::figure::{self, Shadow, WarpSpec, plane_bytes};
 use super::inks::{self, Ink};
+use super::plan::Plan;
+use super::silk::{self, Silk};
 use super::spiral;
 use super::{Ctx, Decoded, Drawn, Effect, Input};
 use crate::pngio::Kind;
 
 const SRC: &str = include_str!("../shaders/fx_mandala.wgsl");
-/// mkmmd.mandala.soft: a shadow blurred this much or more is blurred at half the size.
+/// mandala.soft: a shadow blurred this much or more is blurred at half the size.
 const SOFT_HALF: f64 = 4.0;
 
-/// What the stickers are laid on (mkmmd.framefx._flat of the entry's back): a colour, the picture as it reaches the
-/// op, or a pattern (mkmmd.fields.Painter).
+/// What the stickers are laid on (framefx._flat of the entry's back): a colour, the picture as it reaches the
+/// op, or a pattern (fields.Painter).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Back {
@@ -35,7 +37,7 @@ pub enum Back {
 
 /// A sticker tile: one Python made (a sprite's or a drawn shape's: its picture (premultiplied rgb, coverage) and its
 /// ring, w x h vec4 float32 files; `once`: written for this frame alone, in colours only a few frames show (a breathing
-/// palette on its way), and removed once read), or the figure's own (mkmmd.mandala.figure_tile: the part of the frame
+/// palette on its way), and removed once read), or the figure's own (mandala.figure_tile: the part of the frame
 /// cut, its size once resized (by area when shrunk), its fill (None: its picture), the padding round it and its edge's
 /// width).
 #[derive(Debug, Clone, Deserialize)]
@@ -57,6 +59,8 @@ pub enum Tile {
         fill: Option<[f32; 3]>,
         pad: u32,
         edge: f64,
+        #[serde(default)]
+        silk: Option<Silk>,
     },
 }
 
@@ -88,6 +92,9 @@ pub struct Mandala {
     /// The figure layer the figure's tiles are cut from.
     #[serde(default)]
     pub figure: Option<String>,
+    /// Where it is set in the frame, and its picture with it (None: as they are).
+    #[serde(default)]
+    pub pose: Option<WarpSpec>,
     pub tiles: Vec<Tile>,
     pub stickers: Vec<Sticker>,
     /// The edges' colour (None: no edge drawn).
@@ -146,17 +153,24 @@ impl Mandala {
 
     /// The figure's tile: cut from the figure plane `fig` and the picture, resized, padded, its ring grown.
     #[allow(clippy::too_many_arguments)]
-    fn figure_tile(cx: &mut Ctx, fig: &wgpu::Buffer, crop: [u32; 4], size: [u32; 2], shrink: bool, fill: Option<[f32; 3]>,
-                   pad: u32, edge: f64) -> Laid {
+    fn figure_tile(cx: &mut Ctx, fig: &wgpu::Buffer, src: &wgpu::Buffer, crop: [u32; 4], size: [u32; 2], shrink: bool, fill: Option<[f32; 3]>,
+                   pad: u32, edge: f64, silk: Option<&Silk>) -> Result<Laid> {
         let (w, h) = (cx.w, cx.h);
         let (cw, ch) = (crop[2] - crop[0], crop[3] - crop[1]);
         let [nw, nh] = size;
         let n = plane_bytes(w, h);
         let c1 = cx.scratch("mandala.c1", n);
         let c2 = cx.scratch("mandala.c2", n);
-        let src = cx.src.clone();
-        let p = Params { bw: cw, bh: ch, x0: crop[0], y0: crop[1], w, h, ..Default::default() };
-        Self::run(cx, "figure_cut", p, &[(1, &src), (2, &c1), (3, fig), (4, &c2)], (cw, ch));
+        let plates = match silk {
+            None => None,
+            Some(s) => {
+                let plates = cx.scratch("mandala.plates", n);
+                silk::bands(cx, src, fig, &plates, &s.bands)?;
+                Some(plates)
+            }
+        };
+        let p = Params { bw: cw, bh: ch, x0: crop[0], y0: crop[1], w, h, pad0: plates.is_some() as u32, ..Default::default() };
+        Self::run(cx, "figure_cut", p, &[(1, plates.as_ref().unwrap_or(src)), (2, &c1), (3, fig), (4, &c2)], (cw, ch));
         let (r1, r2) = if (nw, nh) == (cw, ch) {
             (c1, c2)
         } else {
@@ -176,8 +190,20 @@ impl Mandala {
         let rgba = cx.gpu.storage("figure tile", tb);
         let cov = cx.scratch("mandala.cov", tb);
         let c = fill.unwrap_or([0.0; 3]);
-        let p = Params { bw: tw, bh: th, pad, fill: fill.is_some() as u32, edge: [c[0], c[1], c[2], 0.0], ..Default::default() };
+        let p = Params { bw: tw, bh: th, pad, pad0: silk.is_some() as u32, fill: fill.is_some() as u32, edge: [c[0], c[1], c[2], 0.0], ..Default::default() };
         Self::run(cx, "figure_tile", p, &[(1, &r1), (2, &rgba), (3, &r2), (4, &cov)], (tw, th));
+        if let Some(s) = silk {
+            // the plates, padded, printed; the rim is round all of it
+            let plates = cx.scratch("mandala.padded", tb);
+            figure::copy(cx, &rgba, &plates, tw, th);
+            let mut p = Plan::default();
+            p.give("plates", plates, [tw, th]);
+            p.give("cover", cov.clone(), [tw, th]);
+            p.give("print", rgba.clone(), [tw, th]);
+            s.put(&mut p, "print", 1.0);
+            p.formula("cover", None, &["print"], Vec::new(), "return vec4<f32>(print(p).w, 0.0, 0.0, 0.0);");
+            p.run_aside(cx, &[], &[])?;
+        }
         let ring = (edge > 0.0).then(|| {
             let g = cx.gpu.storage("figure ring", tb);
             let t1 = cx.scratch("mandala.g1", tb);
@@ -185,10 +211,10 @@ impl Mandala {
             figure::grow(cx, &cov, &g, &t1, &t2, tw, th, edge);
             g
         });
-        Laid { rgba, ring, w: tw, h: th }
+        Ok(Laid { rgba, ring, w: tw, h: th })
     }
 
-    /// mkmmd.mandala.soft of the box plane `x` (bw x bh) into itself: blurred `sigma`, a wide blur at half the size.
+    /// mandala.soft of the box plane `x` (bw x bh) into itself: blurred `sigma`, a wide blur at half the size.
     fn soft(cx: &mut Ctx, x: &wgpu::Buffer, (bw, bh): (u32, u32), sigma: f64) {
         if sigma <= 0.3 {
             return;
@@ -206,7 +232,7 @@ impl Mandala {
         figure::resize_linear(cx, &half, (hw, hh), x, (bw, bh));
     }
 
-    /// One sticker laid on `out` (mkmmd.mandala.lay), its tile carried into its box by `warp`, its picture, edge and
+    /// One sticker laid on `out` (mandala.lay), its tile carried into its box by `warp`, its picture, edge and
     /// shadow at the sticker's opacity.
     fn lay(&self, cx: &mut Ctx, out: &wgpu::Buffer, t: &Laid, s: &Sticker, warp: &WarpSpec) {
         let (w, h) = (cx.w, cx.h);
@@ -268,9 +294,24 @@ impl Effect for Mandala {
                 let plane = cx.scratch("mandala.fig", plane_bytes(w, h));
                 figure::unpack(cx, &packed, &plane, w, h);
                 next = 1;
-                Some(plane)
+                Some(match &self.pose {
+                    None => plane,
+                    Some(m) => {
+                        let (set, tmp) = (cx.scratch("mandala.posed", plane_bytes(w, h)), cx.scratch("mandala.tmp", plane_bytes(w, h)));
+                        figure::affine(cx, &plane, (w, h), &set, (w, h), &tmp, m);
+                        set
+                    }
+                })
             }
             None => None,
+        };
+        let pic = match &self.pose {
+            Some(m) if self.tiles.iter().any(|t| matches!(t, Tile::Figure { fill: None, .. })) => {
+                let (set, tmp) = (cx.scratch("mandala.posedpic", plane_bytes(w, h)), cx.scratch("mandala.tmp", plane_bytes(w, h)));
+                figure::affine(cx, &src, (w, h), &set, (w, h), &tmp, m);
+                set
+            }
+            _ => src.clone(),
         };
         let mut laid = Vec::with_capacity(self.tiles.len());
         for t in &self.tiles {
@@ -285,9 +326,9 @@ impl Effect for Mandala {
                     });
                     Laid { rgba: a, ring: r, w: size[0], h: size[1] }
                 }
-                Tile::Figure { crop, size, shrink, fill, pad, edge } => {
+                Tile::Figure { crop, size, shrink, fill, pad, edge, silk } => {
                     let Some(fig) = &fig else { bail!("a figure tile without the figure's layer") };
-                    Self::figure_tile(cx, fig, *crop, *size, *shrink, *fill, *pad, *edge)
+                    Self::figure_tile(cx, fig, &pic, *crop, *size, *shrink, *fill, *pad, *edge, silk.as_ref())?
                 }
             });
         }

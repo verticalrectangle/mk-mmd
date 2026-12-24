@@ -1,5 +1,5 @@
-// The sticker work the collages and the masked effects share (mkmmd.framefx: _grow, _cast, _paste, _warp, plate_shift;
-// mkmmd.mandala: soft, lay) on planes of one vec4<f32> per pixel, row by row (a coverage in .x, a premultiplied
+// The sticker work the collages and the masked effects share (framefx: _grow, _cast, _paste, _warp, plate_shift;
+// mandala: soft, lay) on planes of one vec4<f32> per pixel, row by row (a coverage in .x, a premultiplied
 // sticker in rgb and its coverage in .w): OpenCV's Gaussian blur (the kernel from the CPU, REFLECT_101, rows then
 // columns), the exact Euclidean distance transform out to a reach (DIST_L2, DIST_MASK_PRECISE: a pixel's distance is
 // the square root of a whole number of px squared), OpenCV's INTER_AREA and INTER_LINEAR resizes driven by the tables
@@ -298,7 +298,7 @@ fn blit(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 
 // flip: `src` reflected left for right about x = P.n / 2 (P.n as i32 bits): pixel x shows pixel n - x, nothing where
-// that is outside (mkmmd.stack.lay's reflection).
+// that is outside (stack.lay's reflection).
 @compute @workgroup_size(16, 16)
 fn flip(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = here(id);

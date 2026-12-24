@@ -1,5 +1,5 @@
-//! push (mkmmd.framefx.push): the picture zooming into a disc that shows another frame of the cut, the seam of a loop
-//! (shaders/fx_push.wgsl); mkmmd.gpufx.push works the zoom out with FrameFx.push_at.
+//! push (framefx.push): the picture zooming into a disc that shows another frame of the cut, the seam of a loop
+//! (shaders/fx_push.wgsl); push works the zoom out with FrameFx.push_at.
 
 use std::sync::Arc;
 

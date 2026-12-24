@@ -1,6 +1,7 @@
 # mk-mmd
 
-`mk` is a command-line toolkit for making music videos with MMD models in Blender. A project is one `mk.toml`: `mk` builds the
+`mk` is a command-line toolkit for making music videos with MMD models: one program, with its own scene builder, solvers and
+renderer in it. A project is one `mk.toml`: `mk` builds the
 scene from it (sets, props, vehicles, characters, poses, grips, performance, secondary motion, lights, shots, cut effects, type in
 the world and over the picture), measures it with checks, renders every output and grades the result into MP4s with the song. It also
 analyses songs (beats, bars, sung words), measures how real people move in reference clips, and builds original MMD characters in
@@ -10,21 +11,17 @@ It is built for AI agents first (JSON out, checks that fail loudly, fast reruns)
 
 ## Install
 
-Requirements: Linux, [uv](https://docs.astral.sh/uv/), Blender 4.2 with the
-[mmd_tools](https://extensions.blender.org/add-ons/mmd-tools/) extension, ffmpeg. Optional: espeak-ng (lip sync from sung words),
-`secret-tool` (the Pexels key for `mk ref`).
+Requirements: Linux, [Rust](https://rustup.rs), a graphics card with Vulkan, ffmpeg. Optional: espeak-ng (lip sync from sung
+words), `secret-tool` (the Pexels key for `mk ref`).
 
 ```sh
 git clone https://github.com/verticalrectangle/mk-mmd.git
-cd mk-mmd
-uv tool install --python 3.12 --editable '.[fast,dev]'          # add ,ref for mk ref and ,timeline for mk timeline
+cargo install --path mk-mmd/mkr/mk
 mk doctor
 ```
 
-`mk doctor` tells you what is missing (and `mk doctor --fix` repairs mmd_tools' bundled wheels). Point mk at your Blender with
-`MK_BLENDER=/path/to/blender` or `~/.config/mk/config.toml` ([Configuration](docs/design.md#configuration)). The native
-build and mk's renderer are the Rust crates in `mkr/`: `cargo build --release` there builds them. Until then `mk build`
-builds in Blender and says so (`mk doctor`'s `native build` line).
+`mk` is one file with everything in it; the folder it was built from may go. `mk doctor` tells you what is missing. Settings are
+in `~/.config/mk/config.toml` ([Configuration](docs/design.md#configuration)).
 
 Briefs (`mk brief new`: a song, the part of it, what you want for each line) and reviews (`mk review open`: pictures to draw
 on, choices, notes and models to turn in 3D) open as a page mk serves on this machine, in Tern beside the agent's pane or in
@@ -96,7 +93,7 @@ mk timeline analyze song.flac --start 15.59 --duration 30.6 --out audio/timeline
 mk build                                                # mk.toml -> the built scene and its bake in build/
 mk check                                                # every check of the project, exit 1 if one fails
 mk look --frames 200,400 --sheet                        # look at the cut in every output
-mk render --preset draft --jobs 2                       # frames per output, resumable
+mk render --preset draft                                # frames per output, resumable
 mk post --preset draft                                  # grade + MP4 with the song
 mk assets credits --out CREDITS.md
 ```
@@ -215,31 +212,35 @@ max = 8.0
 
 | Command | What it does |
 |---|---|
-| `mk doctor` | checks Blender, mmd_tools, ffmpeg, Python packages, disk and keys (`--fix` repairs mmd_tools' wheels) |
+| `mk doctor` | checks ffmpeg, espeak-ng, the graphics card, the assets folder, disk, the Pexels key and the player |
 | `mk inspect` | describes a model (rig.json: semantic bones, chains, bodies, expressions, quirks) or a motion (tempo, energy, travel) |
 | `mk assets` | the local asset registry: `add`, `scan`, `list`, `show` (terms of use), `set` (licence and credit fields), `rm`, `credits` for a project |
-| `mk model` | builds an original MMD character from a spec in code and exports a PMX, and beside it her VRM (mk's own model file: VRM 1.0 with mk's extension, for any VRM app): `new` (a character on a model base), `build`, `info`, `studio`; `lab` (views, pose sheets and side-by-side numbers of specs and PMX files, no Blender), `trace` (a red line drawn on a lab sheet, in millimetres), `glb` (a model posed, T-pose by default, as one .glb with its textures, for Tern's 3D block) and `vrm` (any PMX or spec as a VRM) (see Characters and VRM in design.md) |
+| `mk model` | builds an original MMD character from a spec in code and exports a PMX, and beside it her VRM (mk's own model file: VRM 1.0 with mk's extension, for any VRM app): `new` (a character on a model base), `build`, `info`, `shoot` (pictures of it); `lab` (views, pose sheets and side-by-side numbers of specs and PMX files), `trace` (a red line drawn on a lab sheet, in millimetres), `glb` (a model posed, T-pose by default, as one .glb with its textures, for Tern's 3D block) and `vrm` (any PMX or spec as a VRM) (see Characters and VRM in design.md) |
 | `mk brief` | starts a video from a song: `new` makes the project and opens its Brief tab, where you choose the part of the song, paste its lyrics, time the words and write what you want for each line or group of lines (pictures, a part that comes back the same or bigger) and for the video as a whole; Send gets it to the agent, who answers with a treatment in Reviews; `show` prints it as the agent reads it (numbers and your words, never lyrics) |
 | `mk review` | puts decisions to a person: a review file of questions with pictures, choices, notes and models, answered on a page mk serves (pictures to draw on, a 3D viewer with cuts and measures; `preselect` starts each question on the agent's pick, `tag` marks its own ideas); `check`, `open` (`--wait` returns the answers when Send is pressed), `answers` (marks drawn on lab sheets come back in mm) |
 | `mk site` | opens the project's page, served on this machine: its brief (`--tab brief`); its reviews; its music as a timeline to play and scrub (the audio, beats, the project's hits, words by `(line, word)`, shots and effects; `--tab music`); and the built scene played to the music through the shot cameras, or the draft beside it (`--tab scene`); `--stop` stops the server |
 | `mk export web` | writes the project's scene and music as a static page any web server can host (the scene view, its timeline and the videos; the 3D scene packed and loaded on demand), with its credits and the models' readmes; refuses while an asset is unreviewed or forbids redistribution |
 | `mk timeline` | analyses a song span: `analyze` (tempo, beats, bars, loudness, note onsets, sung words by `(line, word)`), `show`, `onsets`, `hits` (kick, snare and hat hits, the stops, the bass's silences, the notes with their pitch: the `[audio] hits` lanes) |
-| `mk ref` | measures blinks, gaze, nods, sway and mouth in reference clips of real people (`search`, `add`, `track`, `measure`, `sheet`, `clean`; Pexels + MediaPipe); `mk ref photos` fetches licensed Wikimedia photos to model props from; `mk ref footage` downloads Pexels videos into a project for `[[fx]] kind = "footage"` and registers them for the credits |
-| `mk build` | builds the scene from `mk.toml`, stage by stage (`--until`, `--skip`): natively where it can (no Blender), else or with `--blender` in Blender (the .blend); bakes it for mk's renderers and the site's scene viewer (`--bake` bakes a saved scene again) |
-| `mk q`, `mk serve` | ask a scene anything, frame by frame (`mk serve` keeps a big .blend loaded for `q`, `check` and `grip`) |
+| `mk ref` | measures blinks, gaze, nods, sway and mouth in reference clips of real people (`search`, `add`, `track`, `measure`, `sheet`, `clean`; Pexels + MediaPipe); `mk ref photos` fetches licensed Wikimedia photos to model props from; `mk ref footage` downloads Pexels videos into a project for `[[fx]] kind = "footage"` and registers them for the credits; `mk ref matte CLIP --on T,X,Y` cuts a moving thing out of footage, with its matte beside it |
+| `mk build` | builds the scene from `mk.toml`, stage by stage (`--until`, `--skip`), and bakes it for the renderer and the site's scene viewer; what did not change since the last build is taken from it (`--force` builds everything) |
+| `mk part` | writes a prop of the project as one file, to use as a card in another project |
+| `mk q` | asks a scene anything, frame by frame |
+| `mk shape` | runs a shape file (a prop written in mk's own small language) and says what it made, what is wrong with its form and what changed; `--view` draws it, `compare` and `fit` hold it against photos, `--words` lists the language ([modelling.md](docs/modelling.md)) |
+| `mk mcp` | the same for agents, as a server that keeps the shapes warm |
 | `mk grip` | solves a hand grip (pen, wheel, pinch, rest, neck) on a model's hand |
 | `mk check` | runs the project's checks: jitter, contact, penetration, foot slide, joint limits, framing, occlusion, camera inside, flicker, palette, form (prop boxiness), strum, prop in body, and the hand rules of the moves (wrist bend, mirrored two-hand moves, a mic's palm turned in, hands' room); each names its worst frame, and the project's last results feed the site's Checks tab (`mk site --tab checks`) |
 | `mk look` | renders views without touching the file: the cut per output, cameras, orbit views of any target, sheets, A/B, reference photos side by side (`--ref`); `--map` writes beside each image what is at each pixel (material, object, the point in the world and on the model at rest, depth) |
 | `mk measure` | reads a pixel map: a material's edges per column and extent per row, the gaps between covered pixels (the space under an arm), what a pixel shows, distances, where a world point lands; in pixels and centimetres |
 | `mk mark` | draws on an image: a grid of its own pixels, crops and zooms that keep them, a plan from a marks file (lines, smooth dashed curves, fills between lines, arrows, circles, boxes, text; pixels or world points), a photo beside it |
-| `mk render` | renders the cut of every output to frames (presets draft / preview / final, parallel, resumable); `engine = "mk"` draws the vector look itself on the GPU in headless Chromium from the scene's bake, as Blender would, and leaves Blender the rest; `--post` runs `mk post --follow` alongside, the videos finished as the frames come |
-| `mk post` | composites the cut effects and screen type, grades the frames (contrast, split tone, halation, vignette, grain) and encodes MP4s with the song; mkr-post finishes them on the GPU (`--no-gpu`: on the CPU), `--follow` takes them as a running render writes them |
-| `mk round` | a round as one command: build, render with mkr (what changed is drawn), the diff against the last accepted frames by shot and layer (frames, pixels, where; `--expect` fails a round that moved another shot), every check; on a pass `mk post` and a packet of before\|after sheets of exactly the frames that moved; `--accept` makes the frames the baseline (see The round in design.md) |
+| `mk render` | renders the cut of every output to frames (presets draft / preview / final, resumable), or with `--post` straight to the finished videos |
+| `mk post` | composites the cut effects and screen type, grades the frames (contrast, split tone, halation, vignette, grain) and encodes MP4s with the song |
+| `mk round` | a round as one command: build, render (what changed is drawn), the diff against the last accepted frames by shot and layer (frames, pixels, where; `--expect` fails a round that moved another shot), every check; on a pass `mk post` and a packet of before\|after sheets of exactly the frames that moved; `--accept` makes the frames the baseline (see The round in design.md) |
 | `mk play` | opens the encoded cut in the player of your choice (the `player` setting; e.g. Tern's video block, every output side by side), the shots as chapters and the project's frame numbers |
-| `mk parity` | how close mkr's frames are to Blender's, in 8-bit levels with contact sheets: `compare` (any two folders of frames), `frames` (a project's frames drawn by mkr against Blender's, the looks left out), `lab` (small scenes that each isolate one thing EEVEE does, built with Blender, drawn by mkr), `tune` (hill climbing over mkr's tunables) |
-| `mk gpu` | one GPU job at a time: `run -- CMD` runs a command holding the GPU lock that mk render, mk post, Blender's render jobs, mkr and mkr-post take; `status` says who holds it and how full the card is (see The GPU lock in design.md) |
+| `mk video` | measures an encoded video: flashes, the join of a loop, stills and sheets, two videos compared |
+| `mk pintrack` | follows a seat in a clip: the rows of a pinned sticker's track |
+| `mk gpu` | one GPU job at a time: `run -- CMD` runs a command holding the GPU lock that mk render, mk post and mk look take; `status` says who holds it and how full the card is (see The GPU lock in design.md) |
 
-Every command prints JSON; exit codes are 0 ok, 1 a check, gate or verification failed, 2 usage error, 3 Blender or runtime error.
+Every command prints JSON; exit codes are 0 ok, 1 a check, gate or verification failed, 2 usage error, 3 runtime error.
 `mk <command> -h` has the flags and examples.
 
 ## Documentation
@@ -259,6 +260,9 @@ registry. The repository carries no licence file.
 
 ## Credits
 
-mk drives [Blender](https://www.blender.org/) and the [mmd_tools](https://extensions.blender.org/add-ons/mmd-tools/) extension, and uses
-ffmpeg, numpy, scipy, OpenCV and Pillow; optionally numba, MediaPipe, Demucs, faster-whisper and espeak-ng. Reference clips come from
-Pexels and reference photos from Wikimedia Commons, with their licences kept. The built-in palettes are the Rosé Pine colours.
+mk is written in Rust and draws with [wgpu](https://wgpu.rs). It uses ffmpeg to read and write video and sound, and optionally
+espeak-ng. `mk ref` and `mk timeline` download the weights of the networks they run when they are first needed: MediaPipe's face,
+hand and body models, Segment Anything, Demucs, Whisper and wav2vec 2.0. Models are read as [mmd_tools](https://extensions.blender.org/add-ons/mmd-tools/)
+reads them, and lit as [Blender](https://www.blender.org/)'s EEVEE lights them. Reference clips come from Pexels and reference
+photos from Wikimedia Commons, with their licences kept.
+The built-in palettes are the Rosé Pine colours.

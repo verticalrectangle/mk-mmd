@@ -1,0 +1,44 @@
+"""night_sky: the world of the night drive (background and the sky the wet road reflects) and an optional moonlight.
+Nothing spatial: the set root is only an empty. Layers, composited in this order: a gradient (dark indigo dome, thin
+iris haze band on the horizon), a local city glow, thin lit clouds, stars, the moon with its halo.
+
+The direction maths and the star density solver import without Blender, so `bpy` and the node kit are imported inside
+the build functions."""
+import math
+
+import numpy as np
+
+FAR = 1.0e5                       # distance of the card's look points (m): far enough to be a direction
+
+
+def direction(az, el=0.0):
+    """Unit vector of a world direction: az in degrees (0 = +X, counter-clockwise seen from above, the convention of
+    `Path.heading` and yaw), el above the horizon."""
+    a, e = math.radians(az), math.radians(el)
+    return np.array([math.cos(e) * math.cos(a), math.cos(e) * math.sin(a), math.sin(e)])
+
+
+def to_root(v, yaw):
+    """A world-space vector in the frame of a root turned by `yaw` (radians) about Z."""
+    c, s = math.cos(yaw), math.sin(yaw)
+    return np.array([c * v[0] + s * v[1], -s * v[0] + c * v[1], v[2]])
+
+
+name = kit.name
+root = kit.root
+palette = kit.colors
+spec = slots
+sky = kit.night_world(spec)
+moon, glow = sky["moon"], sky["glow"]
+yaw = root.rotation_euler[2]
+look, lights = [], []
+if moon:
+    look.append({"name": "moon", "point": to_root(moon["dir"] * FAR, yaw).tolist()})
+    if moon["light"] > 0.0:                             # no specular: the moon's reflections come from the sky itself
+        d = to_root(moon["dir"], yaw)
+        sun = kit.make_light(f"{name}_moonlight", root, "SUN", tuple(d * 100.0), moon["light"], moon["tint"], direction=tuple(-d),
+                             radius=math.radians(moon["size"]), shadow=moon["shadow"], specular=0.0)
+        lights.append(sun.name)
+if glow:
+    look.append({"name": "glow", "point": to_root(direction(glow["az"], 0.8 * glow["height"]) * FAR, yaw).tolist()})
+kit.card({"kind": "night_sky", "paths": {}, "use": {"look": look, "surface": []}, "colliders": [], "lights": lights})

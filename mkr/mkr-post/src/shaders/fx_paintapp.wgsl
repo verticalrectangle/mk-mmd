@@ -1,4 +1,4 @@
-// paintapp (fx/paintapp.rs; mkmmd.gpufx.paintgrid plans it): a toy paint app drawn as pixel art on a grid of `cell`
+// paintapp (fx/paintapp.rs; paintgrid plans it): a toy paint app drawn as pixel art on a grid of `cell`
 // px from the frame's top left corner. Every shape is decided once per grid cell, at the cell's middle, so nothing
 // falls between the grid's lines: a cell is a shape's fill (a flat colour, or one of two in a pattern on the grid), its
 // outline (the cells within `width` cells outside it) or nothing; opacity is an ordered dither of whole cells.

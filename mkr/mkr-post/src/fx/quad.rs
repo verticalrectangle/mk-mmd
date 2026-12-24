@@ -1,8 +1,8 @@
-//! quad (mkmmd.core.quad): another shot's picture set into an opening of the host frame, a quad pinned to four scene
-//! points, in perspective (shaders/fx_quad.wgsl). mkmmd.core.quad.op works out the homography from the corners' point
+//! quad (quad): another shot's picture set into an opening of the host frame, a quad pinned to four scene
+//! points, in perspective (shaders/fx_quad.wgsl). quad.op works out the homography from the corners' point
 //! layers, the edges, where the shot's own frame lies in the opening and the hairline's width and darkness; this
 //! unpacks the plates, draws the frame effects of the shot's plate on it first (`narrow_ops`, the ops of
-//! mkmmd.gpufx.onplate, each as it draws on a frame), then sets the picture into the host frame in place.
+//! onplate, each as it draws on a frame), then sets the picture into the host frame in place.
 
 use std::sync::Arc;
 

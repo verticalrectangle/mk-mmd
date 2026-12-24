@@ -1,4 +1,4 @@
-//! What the search needs of a fisheye camera (`mkmmd.core.fisheye`): the lens a Blender camera's fields make
+//! What the search needs of a fisheye camera (`fisheye`): the lens a Blender camera's fields make
 //! (`params`, `from_blender`, `Lens`) and the widest angle off its axis a picture shows (`Lens.reach`).
 
 use super::Fit;
@@ -26,7 +26,7 @@ impl Projection {
     }
 }
 
-/// A fisheye lens as a picture of `w` x `h` px shows it (`mkmmd.core.fisheye.Lens`): `f` (mm), `field` (radians:
+/// A fisheye lens as a picture of `w` x `h` px shows it (`fisheye.Lens`): `f` (mm), `field` (radians:
 /// Blender's fisheye_fov), `k` pixels per sensor mm, (cx, cy) where the axis meets the picture (px from the left and
 /// from the bottom), `half` the field's half-angle.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -78,7 +78,7 @@ impl Panorama {
     }
 }
 
-/// A Blender camera's fields a fisheye is read from (`mkmmd.blender.fisheye.FIELDS`).
+/// A Blender camera's fields a fisheye is read from (`fisheye.FIELDS`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Fields {
     /// `panorama_type`.

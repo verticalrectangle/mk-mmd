@@ -62,7 +62,7 @@ pub fn gaussian(n: usize, sigma: f64) -> Vec<f32> {
 
 /// FarnebackPrepareGaussian(n, sigma): g, xg and xxg over 0..=n one after the other, and (ig11, ig03, ig33, ig55) of
 /// the inverse of the expansion's Gram matrix.
-fn poly_tables(n: usize, sigma: f64) -> (Vec<f32>, [f32; 4]) {
+pub fn poly_tables(n: usize, sigma: f64) -> (Vec<f32>, [f32; 4]) {
     let ni = n as i64;
     let raw: Vec<f32> = (-ni..=ni).map(|x| (-(x * x) as f64 / (2.0 * sigma * sigma)).exp() as f32).collect();
     let s = 1.0 / raw.iter().map(|&v| v as f64).sum::<f64>();

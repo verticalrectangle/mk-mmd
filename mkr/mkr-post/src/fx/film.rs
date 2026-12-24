@@ -1,6 +1,6 @@
-//! film: an old film print (mkmmd.picturefx.film; PictureFx._film). The print of a film frame is made once, on the
+//! film: an old film print (picturefx.film; PictureFx._film). The print of a film frame is made once, on the
 //! first clip frame of its step, from the picture as it reaches the op there, and kept (Ctx::held) for the step's
-//! other frames; each frame mixes it over its own picture by the strength. Python (mkmmd.gpufx.film) works out the
+//! other frames; each frame mixes it over its own picture by the strength. Python (film) works out the
 //! step, the jolt (gain and weave), the dust, scratches and hairs (drawn with OpenCV into masks, sent as their parts),
 //! the grain's normals (numpy's generator) and the constants; the print is made here (shaders/fx_film.wgsl). A film
 //! limited to a `rect` prints the rect's box as a frame of its own (PictureFx._region) and is kept inside the rect by
@@ -53,7 +53,7 @@ pub struct Grain {
     pub amount: f32,
 }
 
-/// How a step's print is made (mkmmd.picturefx.film), every constant float32 as numpy uses it.
+/// How a step's print is made (picturefx.film), every constant float32 as numpy uses it.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Print {
     pub mono: bool,
@@ -82,7 +82,7 @@ pub struct Print {
     pub vignette: Option<f32>,
 }
 
-/// A film limited to a `rect`: the box it prints as a frame of its own (mkmmd.picturefx.rect_box: x0, y0, x1, y1 px)
+/// A film limited to a `rect`: the box it prints as a frame of its own (picturefx.rect_box: x0, y0, x1, y1 px)
 /// and how much of each pixel of it the rect covers (rect_ramps: `ramps` float32, the box's rows' then its columns';
 /// removed once read).
 #[derive(Debug, Clone, Deserialize)]

@@ -1,10 +1,12 @@
-//! The scene bake `mk build` writes beside the .blend (mkmmd/blender/build/bake.py; v5 adds `lit`): bake.json, bake.bin
+//! The scene bake `mk build` writes beside the .blend (bake; v5 adds `lit`): bake.json, bake.bin
 //! (float32, offsets marked FLOAT), lit.bin (bytes, offsets marked BYTE) and the view LUT. Everything positional is in
 //! glTF's axes: Blender's (x, y, z) is glTF's (x, z, -y).
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
@@ -18,8 +20,44 @@ pub struct Bake {
     pub doc: Doc,
     /// bake.json as JSON (mkr-shade reads the node graphs from it).
     pub raw: Value,
-    bin: Option<memmap2::Mmap>,
-    lit_bin: Option<memmap2::Mmap>,
+    bin: Bytes,
+    lit_bin: Bytes,
+    files: BTreeMap<String, Arc<Vec<u8>>>,
+    /// Numbers behind bake.bin's (Bake::add).
+    more: Vec<f32>,
+}
+
+/// A bake made in this process (mk-bake), taken as it is: what `mk build --bake` would write into a folder.
+pub struct Held {
+    /// The folder it would be in: images it names by a relative path are read from there.
+    pub dir: PathBuf,
+    /// bake.json.
+    pub doc: Value,
+    /// bake.bin.
+    pub bin: Arc<Vec<f32>>,
+    /// lit.bin, padded with zeros to whole words (its offsets stay bytes).
+    pub lit: Arc<Vec<u32>>,
+    /// The other files it names, by the name it gives them (the view LUTs).
+    pub files: BTreeMap<String, Arc<Vec<u8>>>,
+}
+
+/// A binary part: a mapped file, or words held here. Both start on a word, as those who read them as numbers need.
+enum Bytes {
+    None,
+    Mapped(memmap2::Mmap),
+    Floats(Arc<Vec<f32>>),
+    Words(Arc<Vec<u32>>),
+}
+
+impl Bytes {
+    fn get(&self) -> &[u8] {
+        match self {
+            Bytes::None => &[],
+            Bytes::Mapped(m) => m,
+            Bytes::Floats(v) => bytemuck::cast_slice(v),
+            Bytes::Words(v) => bytemuck::cast_slice(v),
+        }
+    }
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -676,14 +714,48 @@ impl Bake {
         let bin = map(&dir.join("bake.bin"))?;
         let lit_bin = match &doc.lit {
             Some(lit) => map(&dir.join(&lit.file))?,
-            None => None,
+            None => Bytes::None,
         };
-        if let Some(b) = &bin {
-            if b.len() % 4 != 0 {
-                bail!("bake.bin is not a float32 array ({} bytes)", b.len());
-            }
+        if bin.get().len() % 4 != 0 {
+            bail!("bake.bin is not a float32 array ({} bytes)", bin.get().len());
         }
-        Ok(Bake { dir: dir.to_path_buf(), doc, raw, bin, lit_bin })
+        Ok(Bake { dir: dir.to_path_buf(), doc, raw, bin, lit_bin, files: BTreeMap::new(), more: Vec::new() })
+    }
+
+    /// A bake made in this process.
+    pub fn held(b: Held) -> Result<Bake> {
+        let doc = Doc::deserialize(&b.doc).context("the bake held is not one")?;
+        Ok(Bake { dir: b.dir, doc, raw: b.doc, bin: Bytes::Floats(b.bin), lit_bin: Bytes::Words(b.lit), files: b.files, more: Vec::new() })
+    }
+
+    /// The same bake once more, for a renderer that takes one for itself: its numbers are mapped or shared, not copied.
+    pub fn again(&self) -> Result<Bake> {
+        let share = |b: &Bytes, file: Option<&str>| -> Result<Bytes> {
+            Ok(match (b, file) {
+                (Bytes::Mapped(_), Some(f)) => map(&self.dir.join(f))?,
+                (Bytes::Floats(v), _) => Bytes::Floats(v.clone()),
+                (Bytes::Words(v), _) => Bytes::Words(v.clone()),
+                _ => Bytes::None,
+            })
+        };
+        Ok(Bake {
+            dir: self.dir.clone(),
+            doc: self.doc.clone(),
+            raw: self.raw.clone(),
+            bin: share(&self.bin, Some("bake.bin"))?,
+            lit_bin: share(&self.lit_bin, self.doc.lit.as_ref().map(|l| l.file.as_str()))?,
+            files: self.files.clone(),
+            more: self.more.clone(),
+        })
+    }
+
+    /// The bytes of a file the bake names (a view LUT).
+    pub fn file(&self, name: &str) -> Result<Cow<'_, [u8]>> {
+        if let Some(b) = self.files.get(name) {
+            return Ok(Cow::Borrowed(b));
+        }
+        let path = self.dir.join(name);
+        std::fs::read(&path).map(Cow::Owned).with_context(|| format!("cannot read {}", path.display()))
     }
 
     /// The bake refuses to be drawn lit without v5's `lit` (`mk build --bake` writes it).
@@ -700,25 +772,28 @@ impl Bake {
 
     /// bake.bin as float32.
     pub fn floats(&self) -> &[f32] {
-        match &self.bin {
-            Some(m) => bytemuck::cast_slice(&m[..]),
-            None => &[],
-        }
+        bytemuck::cast_slice(self.bin.get())
     }
 
-    /// `n` floats of bake.bin from `offset`.
+    /// `n` floats of bake.bin, or of those added behind it, from `offset`.
     pub fn f(&self, offset: usize, n: usize) -> Result<&[f32]> {
         let all = self.floats();
-        all.get(offset..offset + n)
+        let more = || self.more.get(offset.checked_sub(all.len())?..)?.get(..n);
+        all.get(offset..offset + n).or_else(more)
             .with_context(|| format!("bake.bin is too short: floats {offset}..{} of {}", offset + n, all.len()))
+    }
+
+    /// Adds numbers the scene does not have (a camera of the caller's, to look at it from elsewhere); where they begin, as
+    /// a record's offset gives it.
+    pub fn add(&mut self, numbers: &[f32]) -> usize {
+        let at = self.floats().len() + self.more.len();
+        self.more.extend_from_slice(numbers);
+        at
     }
 
     /// lit.bin's bytes.
     pub fn lit_bytes(&self) -> &[u8] {
-        match &self.lit_bin {
-            Some(m) => &m[..],
-            None => &[],
-        }
+        self.lit_bin.get()
     }
 
     /// `n` bytes of lit.bin from `offset`.
@@ -743,14 +818,14 @@ impl Bake {
     }
 }
 
-fn map(path: &Path) -> Result<Option<memmap2::Mmap>> {
+fn map(path: &Path) -> Result<Bytes> {
     let file = File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
     if file.metadata()?.len() == 0 {
-        return Ok(None);
+        return Ok(Bytes::None);
     }
     // SAFETY: the bake is written once by `mk build` and only read while mkr runs.
     let m = unsafe { memmap2::Mmap::map(&file) }.with_context(|| format!("cannot map {}", path.display()))?;
-    Ok(Some(m))
+    Ok(Bytes::Mapped(m))
 }
 
 #[cfg(test)]

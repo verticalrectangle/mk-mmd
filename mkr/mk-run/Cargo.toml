@@ -1,0 +1,38 @@
+[package]
+name = "mk-run"
+description = "The build's driver: the stages in order, what need not run again, the short paths"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+clap.workspace = true
+anyhow.workspace = true
+glam.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+blake3.workspace = true
+bytemuck.workspace = true
+mk-base.workspace = true
+mk-geo.workspace = true
+mk-mat.workspace = true
+mk-scene.workspace = true
+mk-build.workspace = true
+mkr-rig.workspace = true
+mk-ctx.workspace = true
+mk-kit.workspace = true
+mk-props.workspace = true
+mk-model.workspace = true
+mk-stage-body.workspace = true
+mk-stage-cut.workspace = true
+mk-stage-sim.workspace = true
+mk-bake.workspace = true
+mk-film.workspace = true
+
+[dev-dependencies]
+image.workspace = true
+flate2.workspace = true
+mk-tools.workspace = true

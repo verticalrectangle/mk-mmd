@@ -56,7 +56,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::{anyhow, bail, ensure, Result};
-use serde_json::Value;
+use crate::scene::Val;
 
 use crate::fcurve::{self, Extrapolation, Interpolation, ValueKind};
 use crate::frame::Unsupported;
@@ -67,7 +67,7 @@ use crate::shapes;
 /// The store: one slot per animated or driven scalar property. Borrows the scene's key arrays.
 #[derive(Debug, Clone)]
 pub struct Animation<'a> {
-    keys: &'a scene::Keys,
+    scene: &'a Scene,
     /// Tells a thread's values computed ahead ([`State`]) of this store from another's.
     id: u64,
     slots: Arc<Vec<Slot>>,
@@ -128,6 +128,17 @@ struct NChannel {
 
 const NONE: u32 = u32::MAX;
 
+/// [`Animation::changes`]: the slots whose values may differ.
+#[derive(Default)]
+pub(crate) struct StoreChanges {
+    /// On any frame.
+    pub everywhere: Vec<usize>,
+    /// Those of action curves whose keys changed (the curve, its slot).
+    pub curves: Vec<(usize, usize)>,
+    /// Driven by one of these.
+    pub driven: Vec<usize>,
+}
+
 /// A new identity for a store or a part (what a thread's values computed ahead were made for).
 fn next_id() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -185,11 +196,13 @@ struct Ahead {
     /// What they are of: the store's identity and the part's (`u64::MAX`: the whole store's action curves); `(0, 0)`
     /// none.
     of: (u64, u64),
-    /// The frame asked last (of `of`).
+    /// The frame asked last (of `of`), and how far it was from the one before.
     last: Option<f64>,
+    step: Option<f64>,
+    /// The list's slots.
+    slots: Vec<u32>,
     /// The frames computed, and per frame `j` the list's values in its order (`values[j * n + k]`).
     frames: Vec<f64>,
-    n: usize,
     values: Vec<f64>,
 }
 
@@ -268,6 +281,8 @@ const LINEAR_EXTRAPOLATION: u8 = 4;
 const ALL_LINEAR: u8 = 8;
 /// Every key constant.
 const ALL_CONSTANT: u8 = 16;
+/// The curve has keys of its own (`scene::FCurve::own`), not the scene's arrays'.
+const OWN: u8 = 32;
 const NO_BEZIER: u32 = u32::MAX;
 const KEY_SNAP: f32 = 1e-4;
 const INTERP_CONSTANT: u8 = scene::Interp::Constant as u8;
@@ -306,7 +321,7 @@ impl CompiledCurve {
     fn new(scene: &Scene, fc: &scene::FCurve, kind: ValueKind) -> Result<CompiledCurve> {
         let k = scene.curve_keys(fc);
         let extrapolation = Extrapolation::from_blender(&fc.extrapolation)?;
-        let mut flags = 0;
+        let mut flags = if fc.own.is_some() { OWN } else { 0 };
         if kind.discrete {
             flags |= DISCRETE;
         }
@@ -401,7 +416,7 @@ enum DMap {
 impl<'a> Animation<'a> {
     pub fn new(scene: &'a Scene) -> Result<Animation<'a>> {
         let mut a = Animation {
-            keys: &scene.keys,
+            scene,
             id: next_id(),
             slots: Arc::default(),
             writes: Arc::default(),
@@ -518,6 +533,10 @@ impl<'a> Animation<'a> {
     pub fn slots(&self) -> &[Slot] {
         &self.slots
     }
+    /// The list itself, shared by the stores derived from one another while no slot is added.
+    pub fn slot_list(&self) -> &Arc<Vec<Slot>> {
+        &self.slots
+    }
 
     /// The slot of a property, `None` when nothing animates or drives it (the scene's stored value holds).
     pub fn slot(&self, owner: &scene::Owner, path: &str, index: usize) -> Option<usize> {
@@ -625,44 +644,100 @@ impl<'a> Animation<'a> {
         let State { cursor, ahead: a, .. } = state;
         let of = (self.id, part);
         if a.of != of {
-            a.of = of;
-            a.last = None;
+            (a.of, a.last, a.step) = (of, None, None);
             a.frames.clear();
+            a.slots.clear();
+            a.slots.extend(list.clone().map(|c| self.curves[c].slot));
         }
-        let step = a.last.map(|l| frame - l);
-        a.last = Some(frame);
         if let Some(j) = a.frames.iter().position(|f| f.to_bits() == frame.to_bits()) {
-            for (c, &v) in list.zip(&a.values[j * a.n..(j + 1) * a.n]) {
-                values[self.curves[c].slot as usize] = v;
+            a.last = Some(frame);
+            for (&s, &v) in a.slots.iter().zip(&a.values[j * len..(j + 1) * len]) {
+                values[s as usize] = v;
             }
             return;
         }
+        let step = a.last.map(|l| frame - l);
+        // Steady steps only: a thread that goes from one run of frames to another jumps once.
+        let steady = step.filter(|&s| s > 0.0 && s.is_finite() && (a.step.is_none() || a.step == Some(s)));
+        (a.last, a.step) = (Some(frame), step);
         a.frames.clear();
-        match step {
-            Some(s) if s > 0.0 && s.is_finite() && len > 0 => {
-                a.frames.push(frame);
-                a.frames.extend((1..AHEAD).map(|j| frame + s * j as f64));
-                a.n = len;
-                a.values.resize(AHEAD * len, 0.0);
-                for (k, c) in list.clone().enumerate() {
-                    let cr = &self.curves[c];
-                    let w = self.writes[cr.slot as usize];
-                    let cur = &mut cursor[c];
-                    for (j, &f) in a.frames.iter().enumerate() {
-                        a.values[j * len + k] = w.apply(self.curve_value(cr, cur, f));
+        let Some(step) = steady.filter(|_| len > 0) else {
+            for c in list {
+                let cr = &self.curves[c];
+                let v = self.curve_value(cr, &mut cursor[c], frame);
+                values[cr.slot as usize] = self.writes[cr.slot as usize].apply(v);
+            }
+            return;
+        };
+        let frames: [f64; AHEAD] = std::array::from_fn(|j| frame + step * j as f64);
+        let single = frames.map(|f| f as f32);
+        a.frames.extend_from_slice(&frames);
+        a.values.resize(AHEAD * len, 0.0);
+        for (k, c) in list.enumerate() {
+            let cr = &self.curves[c];
+            let mut v = [0.0; AHEAD];
+            self.curve_values(cr, &mut cursor[c], &frames, &single, &mut v);
+            let w = self.writes[cr.slot as usize];
+            for (j, v) in v.into_iter().enumerate() {
+                a.values[j * len + k] = w.apply(v);
+            }
+        }
+        for (&s, &v) in a.slots.iter().zip(&a.values[..len]) {
+            values[s as usize] = v;
+        }
+    }
+
+    /// [`Animation::curve_value`] on frames that go up (`single`: them in 32 bits), the keys around them read once.
+    fn curve_values(&self, c: &CurveRef, cursor: &mut u32, frames: &[f64; AHEAD], single: &[f32; AHEAD], out: &mut [f64; AHEAD]) {
+        let n = c.len as usize;
+        let (fr, va, interp, _) = self.keys(c);
+        #[derive(Clone, Copy, PartialEq)]
+        enum How {
+            Hold,
+            Line,
+            Bezier,
+        }
+        // The segment the frame before lay in: its first key's index, its keys, how it goes between them.
+        let (mut i, mut x0, mut y0, mut x1, mut y1, mut how) = (n, f32::INFINITY, 0.0, 0.0, 0.0, How::Hold);
+        for j in 0..AHEAD {
+            let f = single[j];
+            if !(x0 <= f && f < x1) {
+                if n < 2 || f <= c.first || c.last <= f {
+                    out[j] = self.curve_value(c, cursor, frames[j]);
+                    // After its last key a curve that does not go on holds.
+                    if f >= c.last && c.flags & LINEAR_EXTRAPOLATION == 0 {
+                        let v = out[j];
+                        out[j..].fill(v);
+                        return;
+                    }
+                    continue;
+                }
+                i = if i + 2 < n && x1 <= f && f < fr[i + 2] { i + 1 } else { locate(fr, c.first, c.last, f as f64, cursor) };
+                *cursor = i as u32;
+                (x0, y0, x1, y1) = (fr[i], va[i], fr[i + 1], va[i + 1]);
+                how = if c.flags & DISCRETE != 0 || Self::interp_constant(c, interp, i) {
+                    How::Hold
+                } else if c.bezier != NO_BEZIER && interp[i] == INTERP_BEZIER {
+                    How::Bezier
+                } else {
+                    How::Line
+                };
+            }
+            let v = if (f - x0).abs() <= KEY_SNAP {
+                y0
+            } else if (f - x1).abs() <= KEY_SNAP {
+                y1
+            } else {
+                match how {
+                    How::Hold => y0,
+                    How::Line => y0 + ((f - x0) * (y1 - y0)) / (x1 - x0), // (`fcurve::linear_value`)
+                    How::Bezier => {
+                        out[j] = self.curve_value(c, cursor, frames[j]);
+                        continue;
                     }
                 }
-                for (c, &v) in list.zip(&a.values[..len]) {
-                    values[self.curves[c].slot as usize] = v;
-                }
-            }
-            _ => {
-                for c in list {
-                    let cr = &self.curves[c];
-                    let v = self.curve_value(cr, &mut cursor[c], frame);
-                    values[cr.slot as usize] = self.writes[cr.slot as usize].apply(v);
-                }
-            }
+            } as f64;
+            out[j] = if c.flags & INTEGER != 0 { fcurve::integer_value(v) } else { v };
         }
     }
 
@@ -999,7 +1074,7 @@ impl<'a> Animation<'a> {
     /// same way. The caller then builds the store whole.
     pub(crate) fn derive<'b>(&self, scene: &'b Scene, curves: &[usize], owners: &[usize]) -> Option<Animation<'b>> {
         let mut a = Animation {
-            keys: &scene.keys,
+            scene,
             id: next_id(),
             slots: self.slots.clone(),
             writes: self.writes.clone(),
@@ -1054,26 +1129,107 @@ impl<'a> Animation<'a> {
         Some(a)
     }
 
-    /// This store (of `scene`) with the animation data `scene.anim[from..]` taken in: each of a datablock this store
+    /// What may differ between `old`'s values and this store's; `None` when that is not known.
+    pub(crate) fn changes(&self, old: &Animation) -> Option<StoreChanges> {
+        fn one<T>(a: &Arc<Vec<T>>, b: &Arc<Vec<T>>) -> bool {
+            Arc::ptr_eq(a, b) || (a.is_empty() && b.is_empty())
+        }
+        let grown = !Arc::ptr_eq(&self.slots, &old.slots);
+        if grown && !self.slots.starts_with(&old.slots)
+            || self.writes[..old.writes.len()] != old.writes[..]
+            || self.n_action != old.n_action
+            || !self.appended.starts_with(&old.appended)
+            || self.curves.len() < old.curves.len()
+            || !(one(&self.groups, &old.groups) && one(&self.drivers, &old.drivers) && one(&self.deferred, &old.deferred))
+        {
+            return None;
+        }
+        let mut c = StoreChanges { everywhere: (old.slots.len()..self.slots.len()).collect(), ..StoreChanges::default() };
+        let (keys, was) = (&self.scene.keys, &old.scene.keys);
+        let arrays = keys.frame.as_ptr() == was.frame.as_ptr() && keys.value.as_ptr() == was.value.as_ptr();
+        let action = |i: usize| i < self.n_action || self.appended.contains(&(i as u32));
+        for (i, x) in self.curves.iter().enumerate() {
+            let slot = x.slot as usize;
+            let Some(y) = old.curves.get(i) else {
+                if !action(i) {
+                    return None;
+                }
+                c.everywhere.push(slot);
+                continue;
+            };
+            if x.slot != y.slot || x.fcurve != y.fcurve {
+                return None;
+            }
+            let (a, b) = (&self.scene.fcurves[x.fcurve as usize], &old.scene.fcurves[y.fcurve as usize]);
+            if (Arc::ptr_eq(a, b) || a == b) && (arrays || x.flags & y.flags & OWN != 0) {
+                continue;
+            }
+            if !action(i) {
+                return None;
+            }
+            c.curves.push((i, slot));
+        }
+        if !Arc::ptr_eq(&self.reset, &old.reset) || !Arc::ptr_eq(&self.stored, &old.stored) {
+            let other = |&&s: &&u32| {
+                let s = s as usize;
+                old.stored.get(s).is_none_or(|v| v.to_bits() != self.stored[s].to_bits())
+            };
+            c.everywhere.extend(self.reset.iter().filter(other).map(|&s| s as usize));
+            if self.reset.len() != old.reset.len() && self.reset.iter().filter(|&&s| (s as usize) < old.slots.len()).count() != old.reset.len() {
+                return None;
+            }
+        }
+        if !self.drivers.is_empty() {
+            let mut on = vec![false; self.slots.len()];
+            c.everywhere.iter().chain(c.curves.iter().map(|c| &c.1)).for_each(|&s| on[s] = true);
+            for d in self.drivers.iter() {
+                if d.vars.iter().any(|v| matches!(v, Var::Slot(s) if on[*s as usize])) && !std::mem::replace(&mut on[d.slot as usize], true) {
+                    c.driven.push(d.slot as usize);
+                }
+            }
+        }
+        Some(c)
+    }
+
+    /// Marks the frames on which action curve `i` (of both stores) gives its slot another value than in `old`.
+    pub(crate) fn differs(&self, old: &Animation, i: usize, frames: &[f64], at: &mut [bool]) {
+        let (a, b) = (&self.curves[i], &old.curves[i]);
+        let w = self.writes[a.slot as usize];
+        let (mut ca, mut cb) = (0, 0);
+        for (&f, at) in frames.iter().zip(at) {
+            if !*at {
+                let (x, y) = (self.curve_value(a, &mut ca, f), old.curve_value(b, &mut cb, f));
+                *at = w.apply(x).to_bits() != w.apply(y).to_bits();
+            }
+        }
+    }
+
+    /// This store (of `scene`) with the animation data `scene.anim[from..]` taken in, and the curves the actions of
+    /// `longer` (animation data, how many its action had) got since: each of a datablock this store
     /// has none of, with at most an action (no NLA, no drivers). Its action's curves are compiled and appended, their
     /// slots appended; nothing this store had moves. `None` when that is not so, when a curve does not compile, or
     /// when taking them in notes something unsupported: the caller then builds the store whole (which numbers the
     /// slots otherwise: the same slots, by key, with the same values).
-    pub(crate) fn append(&mut self, scene: &'a Scene, from: usize) -> Option<()> {
+    pub(crate) fn append(&mut self, scene: &'a Scene, from: usize, longer: &[(usize, usize)]) -> Option<()> {
         self.id = next_id();
         let notes = self.unsupported.len();
-        for oi in from..scene.anim.len() {
+        let slots = self.slots.len();
+        let first = |oi: usize| longer.iter().find(|l| l.0 == oi).map(|l| l.1);
+        for oi in longer.iter().map(|l| l.0).chain(from..scene.anim.len()) {
             let ad = &scene.anim[oi];
-            if !ad.nla_tracks.is_empty() || ad.use_tweak_mode || !ad.drivers.is_empty() || self.by_owner.contains_key(&ad.owner) {
+            let had = first(oi);
+            if !ad.nla_tracks.is_empty() || ad.use_tweak_mode || had.is_none() && (!ad.drivers.is_empty() || self.by_owner.contains_key(&ad.owner)) {
                 return None;
             }
-            Arc::make_mut(&mut self.by_owner).insert(ad.owner.clone(), oi);
+            if had.is_none() {
+                Arc::make_mut(&mut self.by_owner).insert(ad.owner.clone(), oi);
+            }
             let Some(name) = &ad.action else { continue };
             let action = scene.action(name).ok()?;
             if action.use_cyclic && action.use_frame_range {
                 return None;
             }
-            for &ci in &action.fcurves {
+            for &ci in &action.fcurves[had.unwrap_or(0)..] {
                 let fc = &scene.fcurves[ci];
                 let Some(slot) = self.action_curve(scene, oi, fc) else { continue };
                 let c = self.curve_ref(scene, ci, slot, curve_kind(fc)).ok()?;
@@ -1081,7 +1237,28 @@ impl<'a> Animation<'a> {
                 Arc::make_mut(&mut self.curves).push(c);
             }
         }
+        // A driver compiled before reads a property these curves now write as a constant (its target may be an object
+        // and the property its data's or its shape keys').
+        if self.slots.len() > slots && self.reads_from(scene, slots) {
+            return None;
+        }
         (self.unsupported.len() == notes).then_some(())
+    }
+
+    /// Whether a driver's variable reads a property whose slot is `from` or later.
+    fn reads_from(&self, scene: &Scene, from: usize) -> bool {
+        let targets = scene.anim.iter().flat_map(|a| &a.drivers).flat_map(|d| &d.variables)
+            .filter(|v| v.kind == "SINGLE_PROP").filter_map(|v| v.targets.first());
+        for t in targets {
+            let Some(collection) = t.id.as_ref().and_then(|id| id_collection(&id.id_type)) else { continue };
+            let owner = Owner { collection: collection.into(), name: t.id.as_ref().expect("read above").name.clone(), embedded: None };
+            let Ok((owner, path)) = redirect(scene, owner, &t.data_path) else { continue };
+            let (path, index) = split_index(&path);
+            if self.slot(&owner, path, index).is_some_and(|s| s >= from) {
+                return true;
+            }
+        }
+        false
     }
 
     /// A driver compiled, with the transforms it reads; `None` when Blender would not run it.
@@ -1186,11 +1363,8 @@ impl<'a> Animation<'a> {
         let (path, index) = split_index(&path);
         let stored = || -> Result<Var> {
             match &t.value {
-                Some(Value::Number(n)) => Ok(Var::Const(n.as_f64().unwrap_or(0.0))),
-                Some(Value::Bool(b)) => Ok(Var::Const(*b as u8 as f64)),
-                Some(Value::String(s)) if matches!(s.as_str(), "inf" | "-inf" | "nan") => {
-                    Ok(Var::Const(s.parse::<f64>().unwrap_or(f64::NAN)))
-                }
+                Some(Val::Bool(b)) => Ok(Var::Const(*b as u8 as f64)),
+                Some(v @ (Val::Int(_) | Val::Num(_))) => Ok(Var::Const(v.as_f64().unwrap_or(0.0))),
                 v => bail!("variable '{name}' reads {:?}, resolved to {v:?} (not a number)", t.data_path),
             }
         };
@@ -1238,9 +1412,8 @@ impl<'a> Animation<'a> {
         for &(oi, di, d) in refused {
             for (k, v) in d.variables.iter().enumerate() {
                 let c = match v.targets.first().and_then(|t| t.value.as_ref()) {
-                    Some(Value::Number(n)) => n.as_f64(),
-                    Some(Value::Bool(b)) => Some(*b as u8 as f64),
-                    _ => None,
+                    Some(Val::Bool(b)) => Some(*b as u8 as f64),
+                    v => v.and_then(Val::as_f64),
                 };
                 if let Some(c) = c {
                     out.push(DriverVariable { anim: oi, driver: di, var: k, source: VarSource::Const(c) });
@@ -1365,29 +1538,36 @@ impl<'a> Animation<'a> {
         }
     }
 
-    /// Whether key `k` (in the scene's arrays) of curve `c` is constant.
+    /// Whether key `i` of curve `c` (its codes `interp`) is constant.
     #[inline]
-    fn interp_constant(&self, c: &CurveRef, k: usize) -> bool {
-        if c.flags & (ALL_LINEAR | ALL_CONSTANT) != 0 {
-            c.flags & ALL_CONSTANT != 0
-        } else {
-            self.keys.interp[k] == INTERP_CONSTANT
+    fn interp_constant(c: &CurveRef, interp: &[u8], i: usize) -> bool {
+        if c.flags & (ALL_LINEAR | ALL_CONSTANT) != 0 { c.flags & ALL_CONSTANT != 0 } else { interp[i] == INTERP_CONSTANT }
+    }
+
+    /// Curve `c`'s keys.
+    #[inline]
+    fn keys(&self, c: &CurveRef) -> (&[f32], &[f32], &[u8], &[[f32; 7]]) {
+        if c.flags & OWN != 0
+            && let Some(k) = &self.scene.fcurves[c.fcurve as usize].own
+        {
+            return (&k.frame, &k.value, &k.interp, &k.ext_f32);
         }
+        let (k, s, n) = (&self.scene.keys, c.start as usize, c.len as usize);
+        (&k.frame[s..s + n], &k.value[s..s + n], &k.interp[s..s + n], &k.ext_f32[c.ext as usize..])
     }
 
     #[inline]
     fn curve_value(&self, c: &CurveRef, cursor: &mut u32, frame: f64) -> f64 {
         // Blender evaluates a curve at a 32-bit frame.
         let frame = frame as f32 as f64;
-        let (s, n) = (c.start as usize, c.len as usize);
-        let fr = &self.keys.frame[s..s + n];
-        let va = &self.keys.value[s..s + n];
+        let n = c.len as usize;
+        let (fr, va, interp, ext) = self.keys(c);
         let v = if n < 2 || frame <= c.first as f64 || c.last as f64 <= frame {
             let before = frame <= c.first as f64;
             let e = if before { 0 } else { n - 1 };
             if c.bezier != NO_BEZIER
                 && c.flags & (LINEAR_EXTRAPOLATION | DISCRETE) == LINEAR_EXTRAPOLATION
-                && self.keys.interp[s + e] == INTERP_BEZIER
+                && interp[e] == INTERP_BEZIER
             {
                 // Along the end key's handle.
                 return self.beziers[c.bezier as usize].eval(frame);
@@ -1395,7 +1575,7 @@ impl<'a> Animation<'a> {
             let hold = c.flags & LINEAR_EXTRAPOLATION == 0
                 || c.flags & DISCRETE != 0
                 || n < 2
-                || self.interp_constant(c, s + e);
+                || Self::interp_constant(c, interp, e);
             if hold {
                 va[e] as f64
             } else {
@@ -1409,10 +1589,10 @@ impl<'a> Animation<'a> {
                 va[i] as f64
             } else if (f - fr[i + 1]).abs() <= KEY_SNAP {
                 va[i + 1] as f64
-            } else if c.flags & DISCRETE != 0 || self.interp_constant(c, s + i) {
+            } else if c.flags & DISCRETE != 0 || Self::interp_constant(c, interp, i) {
                 va[i] as f64
-            } else if c.bezier != NO_BEZIER && self.keys.interp[s + i] == INTERP_BEZIER {
-                let (ha, hb) = (&self.keys.ext_f32[c.ext as usize + i], &self.keys.ext_f32[c.ext as usize + i + 1]);
+            } else if c.bezier != NO_BEZIER && interp[i] == INTERP_BEZIER {
+                let (ha, hb) = (&ext[i], &ext[i + 1]);
                 let p = |x: f32, y: f32| [x as f64, y as f64];
                 match bezier_segment(
                     p(fr[i], va[i]),
@@ -1878,6 +2058,8 @@ pub const FLOAT_RANGES: &[(&str, &str, f64, f64)] = &[
     ("constraints", "offset", -1048574.0, 1048574.0),
     ("curves", "eval_time", -FLT_MAX, FLT_MAX),
     ("modifiers", "eval_frame", 0.0, 1048574.0),
+    ("cameras", "dof.focus_distance", 0.0, FLT_MAX),
+    ("cameras", "dof.aperture_fstop", 0.0, FLT_MAX),
     ("cameras", "lens", 1.0, FLT_MAX),
     ("cameras", "clip_start", 1e-6, FLT_MAX),
     ("cameras", "clip_end", 1e-6, FLT_MAX),
@@ -1891,6 +2073,7 @@ pub const FLOAT_RANGES: &[(&str, &str, f64, f64)] = &[
     ("lights", "color", 0.0, FLT_MAX),
     ("materials", "diffuse_color", 0.0, FLT_MAX),
     ("curves", "extrude", 0.0, FLT_MAX),
+    ("curves", "bevel_factor_end", 0.0, 1.0),
     ("spline_points", "co", -FLT_MAX, FLT_MAX),
     ("bezier_points", "co", -FLT_MAX, FLT_MAX),
     ("bezier_points", "handle_left", -FLT_MAX, FLT_MAX),
@@ -1934,9 +2117,8 @@ fn addon(kind: &str, segs: &[Seg], custom: &scene::Props) -> Option<(Write, f64,
         v = v.and_then(|x| x.get(*n));
     }
     let stored = match v {
-        Some(Value::Bool(b)) => *b as u8 as f64,
-        Some(Value::Number(n)) => n.as_f64().unwrap_or(default),
-        _ => default,
+        Some(Val::Bool(b)) => *b as u8 as f64,
+        v => v.and_then(Val::as_f64).unwrap_or(default),
     };
     Some((write, stored, default))
 }
@@ -1981,7 +2163,7 @@ fn channel(kind: &str, name: &str, index: usize, arrays: &[(&str, &[f64])]) -> O
 fn custom(props: &scene::Props, ranges: Option<&HashMap<String, [f64; 2]>>, key: &str, index: usize) -> Prop {
     let Some(v) = props.0.get(key) else { return Prop::Missing(format!("no custom property '{key}'")) };
     let (v, array) = match v {
-        Value::Array(a) => match a.get(index) {
+        Val::List(a) => match a.get(index) {
             Some(x) => (x, true),
             None => return Prop::Missing(format!("custom property '{key}' has no index {index}")),
         },
@@ -1990,18 +2172,14 @@ fn custom(props: &scene::Props, ranges: Option<&HashMap<String, [f64; 2]>>, key:
     let _ = array;
     let range = ranges.and_then(|r| r.get(key)).copied();
     match v {
-        Value::Bool(b) => Prop::Known(Write::Bool, *b as u8 as f64),
-        Value::Number(n) if n.is_i64() || n.is_u64() => {
+        Val::Bool(b) => Prop::Known(Write::Bool, *b as u8 as f64),
+        Val::Int(n) => {
             let [lo, hi] = range.unwrap_or([i32::MIN as f64, i32::MAX as f64]);
-            Prop::Known(Write::Int(lo, hi), n.as_f64().unwrap_or(0.0))
+            Prop::Known(Write::Int(lo, hi), *n as f64)
         }
-        Value::Number(n) => {
+        Val::Num(n) => {
             let [lo, hi] = range.unwrap_or([-FLT_MAX, FLT_MAX]);
-            Prop::Known(Write::Float(lo, hi), n.as_f64().unwrap_or(0.0))
-        }
-        Value::String(s) if matches!(s.as_str(), "inf" | "-inf" | "nan") => {
-            let [lo, hi] = range.unwrap_or([-FLT_MAX, FLT_MAX]);
-            Prop::Known(Write::Float(lo, hi), s.parse().unwrap_or(f64::NAN))
+            Prop::Known(Write::Float(lo, hi), *n)
         }
         other => Prop::Missing(format!("custom property '{key}' holds {other} (not a number)")),
     }
@@ -2039,6 +2217,10 @@ fn property(scene: &Scene, owner: &Owner, path: &str, index: usize) -> Prop {
             };
             match segs.as_slice() {
                 [Seg::Name(n)] => float("cameras", n, c.f64(n).ok()),
+                [Seg::Name("dof"), Seg::Name(n)] => {
+                    let stored = c.props.0.get("dof").and_then(|d| d.get(n)).and_then(scene::Val::as_f64);
+                    float("cameras", &format!("dof.{n}"), stored)
+                }
                 [Seg::Key(k)] => custom(&c.custom, Some(&c.custom_ranges), k, index),
                 _ => unknown(),
             }
@@ -2237,13 +2419,12 @@ fn custom_default(scene: &Scene, owner: &Owner, path: &str, index: usize) -> Opt
     };
     let v = defaults.0.get(key.as_str())?;
     let v = match v {
-        Value::Array(a) => a.get(index)?,
+        Val::List(a) => a.get(index)?,
         v => v,
     };
     match v {
-        Value::Bool(b) => Some(*b as u8 as f64),
-        Value::Number(n) => n.as_f64(),
-        _ => None,
+        Val::Bool(b) => Some(*b as u8 as f64),
+        v => v.as_f64(),
     }
 }
 

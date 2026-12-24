@@ -1,17 +1,17 @@
 //! The bend fit: the tables from which a renderer rebuilds Blender's corner normals of a deforming mesh (skinned or
 //! shape-keyed) on every frame, computed without Blender (the bake's `lit.meshes[].bend`; the algorithm and its doc are
-//! `mkmmd/core/bend.py`'s, whose numpy this is: the same inputs, the same choices, threaded over fans).
+//! `bend`'s, whose numpy this is: the same inputs, the same choices, threaded over fans).
 //!
 //! - [`fans`]: Blender's corner fans of a mesh (`bend.fans`): the corners round one vertex joined across the smooth
 //!   edges between them, each fan numbered by the rank of its least corner.
 //! - [`Topology`]: what the fit and the rebuild read of a mesh and its fans (per fan its corners, edges, candidate
 //!   frames); [`Topology::fit`] is `bend.fit` (alpha and beta per corner, each fan's reference and other edge picked
-//!   on deformed shapes, a prior fit's edges kept while about as good); [`Topology::corner_normals`] the rebuild per
+//!   on deformed shapes); [`Topology::corner_normals`] the rebuild per
 //!   corner of a fit on any shape.
 //! - [`normals`]: `bend.normals`, the rebuild a renderer does from the bake's arrays ([`Tables`]).
 //! - [`run`]: a whole build's fits (per bending mesh its fit frames' positions from `skin::SceneSkin` and corner normals
 //!   from `meshcache::Normals`; reuse of the last fit of the same inputs from a store) and the native self-check (the
-//!   fit's rebuild against `Normals` on the check frames); [`cli`]: `mkr-rig bend` (with the evaluator).
+//!   fit's rebuild against `Normals` on the check frames).
 //!
 //! Numerics are numpy's: 64-bit floats, the same operations in the same order (sums per fan in corner order,
 //! `np.round(err, 6)` as `rint(err·1e6)/1e6`, Python's `%`), so that the integer choices are the reference's but where
@@ -22,9 +22,6 @@ use std::f64::consts::{PI, TAU};
 use rayon::prelude::*;
 
 use crate::math::DVec3;
-
-/// A fan keeps the edge it had while that edge's rebuild is no worse than the best one's by this much a shape.
-pub const KEEP: f64 = 0.1 * (PI / 180.0);
 
 // ============================================================================================================ numbers
 
@@ -253,7 +250,7 @@ pub fn corner_faces(face_offsets: &[u32]) -> Vec<u32> {
 }
 
 /// A stable counting sort of `0..keys.len()` by `keys` (`< n`): (offsets `[n + 1]`, items).
-fn csr(keys: &[u32], n: usize) -> (Vec<u32>, Vec<u32>) {
+pub fn csr(keys: &[u32], n: usize) -> (Vec<u32>, Vec<u32>) {
     let mut off = vec![0u32; n + 1];
     for &k in keys {
         off[k as usize + 1] += 1;
@@ -460,10 +457,8 @@ impl Topology {
     }
 
     /// `bend.fit`: alpha and beta per corner and each fan's frame, from the rest shape (`rest` per vertex, Blender's
-    /// corner normals `rest_cn`) and the deformed `shapes` the reference edges are picked on; `prior`: the reference
-    /// and other edge per fan of an earlier fit of this mesh (its fans' vertices the same), kept where within
-    /// [`KEEP`] a shape of the best.
-    pub fn fit(&self, rest: &[DVec3], rest_cn: &[DVec3], shapes: &[Shape], prior: Option<(&[u32], &[u32])>) -> Fit {
+    /// corner normals `rest_cn`) and the deformed `shapes` the reference edges are picked on.
+    pub fn fit(&self, rest: &[DVec3], rest_cn: &[DVec3], shapes: &[Shape]) -> Fit {
         let nfan = self.fans.count;
         let fan = &self.fans.fan;
         let (ln0, ra0) = self.shape(rest);
@@ -512,22 +507,16 @@ impl Topology {
                 },
             );
         }
-        let keep = KEEP * shapes.len() as f64;
         let (reference, other): (Vec<u32>, Vec<u32>) = (0..nfan)
             .into_par_iter()
             .map(|f| {
                 let cands = range(&self.cand_offsets, f);
-                let best = err[cands.clone()].iter().fold(f64::INFINITY, |m, &e| if e < m { e } else { m });
-                let key = |i: usize| {
-                    let (r_, o_) = self.cand[i];
-                    let held = prior.is_some_and(|(pr, po)| r_ == pr[f] && o_ == po[f] && err[i] <= best + keep);
-                    (!held, (err[i] * 1e6).round_ties_even(), r_ != self.first_ref[f])
-                };
+                let key = |i: usize| ((err[i] * 1e6).round_ties_even(), self.cand[i].0 != self.first_ref[f]);
                 let mut pick = cands.start;
                 let mut pk = key(pick);
                 for i in cands.skip(1) {
                     let k = key(i);
-                    if k.0 < pk.0 || (k.0 == pk.0 && (k.1 < pk.1 || (k.1 == pk.1 && k.2 < pk.2))) {
+                    if k.0 < pk.0 || (k.0 == pk.0 && k.1 < pk.1) {
                         (pick, pk) = (i, k);
                     }
                 }

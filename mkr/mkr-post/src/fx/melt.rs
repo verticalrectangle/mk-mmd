@@ -1,5 +1,5 @@
-//! melt (mkmmd.core.remap.melt_field, RemapFx._melt): the picture breathing, swirling, rippling, dripping or wobbling,
-//! under a `mask` the ground or the figure alone (fx/masked.rs) (shaders/fx_melt.wgsl); mkmmd.gpufx.melt works the
+//! melt (remap.melt_field, RemapFx._melt): the picture breathing, swirling, rippling, dripping or wobbling,
+//! under a `mask` the ground or the figure alone (fx/masked.rs) (shaders/fx_melt.wgsl); melt works the
 //! mode's numbers and tables out with the CPU path's own code.
 
 use std::sync::Arc;

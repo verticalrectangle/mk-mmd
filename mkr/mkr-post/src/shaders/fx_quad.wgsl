@@ -1,4 +1,4 @@
-// mkmmd.core.quad: another shot's picture set into an opening of the host frame, a quad pinned to four scene points
+// quad: another shot's picture set into an opening of the host frame, a quad pinned to four scene points
 // (docs/design.md: Transitions and inserts). Each pixel inside the quad (its four edges' signed distances, antialiased
 // over a pixel) maps through the homography `hm` to the opening's (u, v) and from there to the plates (unpacked to
 // pictures, the shot's own with its frame effects drawn on it): the shot's own frame lies at `place` (middle, half

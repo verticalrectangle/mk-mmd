@@ -1,0 +1,596 @@
+"""Props), sized round a seated figure 1.5 m tall. Each keys its own motion on its step grid (`step`, `step_from`, `on`:
+give them her [[stepped]] window's, so they change pose on her frames).
+
+    [[prop]]
+    name = "toy"
+    card = "library:paper_toy_theatre"
+    at = [0.0, -0.29, 0.66]                      # on the table, its opening toward the lens
+    scale = 0.70
+    slots = { lift = [[7.5, 0.0], [8.1, 0.04]], tilt = [[8.52, 0], [8.69, 10], [8.95, 0]], step = 12, step_from = 0.0 }
+
+    [[prop]]
+    name = "say"
+    card = "library:paper_speech_balloon"
+    at = [-0.30, -0.25, 1.22]                    # where it rests
+    slots = { swing = { on = 0.73, out = 3.5 }, tail = [-1.0, -0.35], step = 12 }
+
+    [[prop]]
+    name = "cup"
+    card = "library:paper_coffee_cup"
+    at = [-0.24, -0.36, 0.66]                    # its place on the table
+    slots = { hold = [[0.0, 3.73]], held = [0.24, 0.12, 0.42], leap = 0.03, step = 12 }
+
+The theatre: `<name>_box` (the front with its opening, the sides, the roof with its slot, the back, the base),
+`<name>_decor` (the gilt band, the pillars' panels, the medallion), `<name>_valance`, `<name>_curtain_L` (+X) and
+`<name>_curtain_R`, `<name>_cross` (keyed), `<name>_thread_<head|back|L|R>` (each from its knot down through the slot,
+keyed), the empties `<name>_hand_L`, `<name>_hand_R` (riding the cross), a hidden collider `<name>_col`. The balloon:
+`<name>_balloon`
+(keyed), its drawings `<name>_scribble<k>` (one shown at a time), the empty `<name>_top`, `<name>_thread`. The cup:
+`<name>_cup` (keyed while held or jolted), `<name>_drop1` .. `3` (children of the cup). Flat card and paper are form
+exempt."""
+import math
+
+import numpy as np
+
+
+def curves(keys):
+    """`keys` as a list of curves: keys [[t, v], ...] are one curve, a list of such key lists several (a project's own
+    `crouch` and the one a move adds to it, moves.join_legs); none for no keys."""
+    if not keys:
+        return []
+    first = keys[0]
+    if isinstance(first, (list, tuple)) and first and isinstance(first[0], (list, tuple)):
+        return [list(c) for c in keys if c]
+    return [list(keys)]
+
+
+def _flow(keys):
+    """One curve's keys, sorted, and the rate it passes each at (per second): zero at the first and the last key, at a key
+    where it turns round and at the ends of a hold (two keys of one value); at a key it only passes on its way up or
+    down, the rate that keeps it rising or falling all the way without overshooting a key (a monotone cubic's)."""
+    ks = sorted((float(t), float(v)) for t, v in keys)
+    t, v = np.array([k[0] for k in ks]), np.array([k[1] for k in ks])
+    m = np.zeros(len(ks))
+    h = np.diff(t)
+    d = np.diff(v) / np.maximum(h, 1e-6)
+    for k in range(1, len(ks) - 1):
+        if h[k - 1] > 1e-6 and h[k] > 1e-6 and d[k - 1] * d[k] > 0.0:
+            w1, w2 = 2.0 * h[k] + h[k - 1], h[k] + 2.0 * h[k - 1]
+            m[k] = (w1 + w2) / (w1 / d[k - 1] + w2 / d[k])
+    return t, v, m
+
+
+def eased_keys(ts, keys):
+    """Values over time from keys [[t, v], ...]: eased from each stop to the next, held before the first key and after
+    the last; zeros without keys. A key the curve only passes on its way (rising through it, or falling) is passed
+    without stopping, so a lean keyed 2, 5, 9, 15 degrees is one lean with its pace set by the keys, not three pushes;
+    it stops where it turns round and at both ends of a hold (two keys of one value), and never goes beyond a key
+    (`_flow`). Two keys are a smoothstep. A list of such key lists (`curves`) is the sum of their curves."""
+    ts = np.asarray(ts, float)
+    cs = curves(keys)
+    if not cs:
+        return np.zeros(len(ts))
+    if len(cs) > 1:
+        return sum(eased_keys(ts, c) for c in cs)
+    t, v, m = _flow(cs[0])
+    out = np.full(len(ts), v[0])
+    for k in range(len(t) - 1):
+        on = ts >= t[k]
+        h = max(t[k + 1] - t[k], 1e-6)
+        u = np.clip((ts[on] - t[k]) / h, 0.0, 1.0)
+        out[on] = ((2 * u ** 3 - 3 * u ** 2 + 1) * v[k] + (u ** 3 - 2 * u ** 2 + u) * h * m[k]
+                   + (3 * u ** 2 - 2 * u ** 3) * v[k + 1] + (u ** 3 - u ** 2) * h * m[k + 1])
+    return out
+
+
+# ===================================================================================================================
+# 2D drawing: shapes as fields (positive inside), outlines by marching squares
+# ===================================================================================================================
+def polygon_area(P):
+    P = np.asarray(P, float)
+    return 0.5 * float(np.sum(P[:, 0] * np.roll(P[:, 1], -1) - np.roll(P[:, 0], -1) * P[:, 1]))
+
+
+def ccw(P):
+    P = np.asarray(P, float)
+    return P if polygon_area(P) > 0 else P[::-1].copy()
+
+
+def paper_theatre_resample(P, step):
+    """Points every `step` along the closed polygon P (from its first point)."""
+    P = np.asarray(P, float)
+    Q = np.vstack([P, P[:1]])
+    s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(Q, axis=0), axis=1))])
+    n = max(int(round(s[-1] / step)), 8)
+    q = np.linspace(0.0, s[-1], n + 1)[:-1]
+    return np.stack([np.interp(q, s, Q[:, 0]), np.interp(q, s, Q[:, 1])], 1)
+
+
+def inside(Q, P):
+    """Even-odd: are the points Q (q, 2) inside the closed polygon P."""
+    return geo.inside(Q, P)
+
+
+def edge_distance(Q, P):
+    """Distance from the points Q (q, 2) to the edges of the closed polygon P."""
+    return geo.distance(Q, P, least=1e-18)
+
+
+def shape(P):
+    """The closed polygon P as a field (signed distance, positive inside)."""
+    P = np.asarray(P, float)
+
+    def f(X, Z):
+        Q = np.stack([X.ravel(), Z.ravel()], 1)
+        d = edge_distance(Q, P)
+        return np.where(inside(Q, P), d, -d).reshape(X.shape)
+    return f
+
+
+def grow(f, d):
+    return lambda X, Z: f(X, Z) + d
+
+
+def paper_theatre_outline(field, lo, hi, px):
+    """The outline of {field > 0} inside the box lo..hi (x, z): the biggest loop marching squares finds on a grid of `px`,
+    counter-clockwise."""
+    xs = np.arange(lo[0] - 3 * px, hi[0] + 3 * px, px)
+    zs = np.arange(lo[1] - 3 * px, hi[1] + 3 * px, px)
+    X, Z = np.meshgrid(xs, zs)
+    loops = geo.contours(field(X, Z), xs, zs)
+    if not loops:
+        raise ValueError("paper_theatre: a drawing came out empty")
+    return ccw(max(loops, key=lambda L: abs(polygon_area(L))))
+
+
+def drawn(field, lo, hi, px, step=0.005):
+    return paper_theatre_resample(paper_theatre_outline(field, lo, hi, px), step)
+
+
+MIN_GAP = 3                 # frames: a step closer than this before an `on` moment is dropped (the pose before it holds)
+
+
+def steps(f0, f1, clip_fps, fps):
+    """The frames in [f0, f1) a new pose is drawn on: f0 + round(k x clip_fps / fps) for k = 0, 1, ..."""
+    out, k = [], 0
+    while True:
+        g = f0 + int(round(k * clip_fps / fps))
+        if g >= f1:
+            return out
+        if not out or g > out[-1]:
+            out.append(g)
+        k += 1
+
+
+def phased(f0, f1, clip_fps, fps, on=()):
+    """The frames in [f0, f1) a new pose is drawn on when some moments must each be drawn ON their own frame (a stick on
+    a drum, a foot on a beat): the grid of `steps` from f0, re-phased at each frame of `on` (a pose ON it, then every
+    clip_fps / fps frames after it until the next), a step closer than MIN_GAP frames before one of `on` dropped, so the
+    pose before it holds that much longer. Frames of `on` outside [f0, f1) are ignored."""
+    marks = sorted({int(round(f)) for f in on if f0 <= int(round(f)) < f1})
+    starts = [f0] + [m for m in marks if m > f0]
+    out = []
+    for i, s in enumerate(starts):
+        last = i + 1 == len(starts)
+        seg = steps(s, f1 if last else starts[i + 1], clip_fps, fps)
+        if not last and len(seg) > 1 and starts[i + 1] - seg[-1] < MIN_GAP:
+            seg = seg[:-1]
+        out.extend(seg)
+    return out
+
+
+EARLY = 0.01                   # s: what lands on a moment is there this much before the step held on its frame
+
+
+# ===================================================================================================================
+# options
+# ===================================================================================================================
+def number(v, what, lo=None, hi=None):
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+        raise ValueError(f"{what} = {v!r}: a number")
+    if (lo is not None and v < lo) or (hi is not None and v > hi):
+        raise ValueError(f"{what} = {v!r}: between {lo} and {hi}")
+    return float(v)
+
+
+def times(v, what):
+    """A clip second or a list of them, rising."""
+    v = [v] if isinstance(v, (int, float)) and not isinstance(v, bool) else v
+    if not isinstance(v, (list, tuple)):
+        raise ValueError(f"{what} = {v!r}: a clip second or a list of them")
+    out = tuple(number(x, what) for x in v)
+    if any(b <= a for a, b in zip(out, out[1:])):
+        raise ValueError(f"{what} = {list(v)!r}: rising clip seconds")
+    return out
+
+
+def keys(v, what, lo=None, hi=None, width=2):
+    """[[t, value], ...] (`width` - 1 values a key), the times rising."""
+    if not isinstance(v, (list, tuple)) or not all(isinstance(k, (list, tuple)) and len(k) == width for k in v):
+        raise ValueError(f"{what} = {v!r}: [[t, " + ", ".join(["value"] * (width - 1)) + "], ...]")
+    out = tuple((number(k[0], what),) + tuple(number(x, what, lo, hi) for x in k[1:]) for k in v)
+    if any(b[0] <= a[0] for a, b in zip(out, out[1:])):
+        raise ValueError(f"{what}: the keys' times rise")
+    return out
+
+
+def grid_options(o, slots, what):
+    """`step`, `step_from` and `on` (clip seconds the grid is re-phased at, as [[stepped]] `on` is) into `o`."""
+    if "step" in slots:
+        o["step"] = number(slots["step"], f"{what}: step", 0.0, 240.0)
+    if "step_from" in slots:
+        o["step_from"] = number(slots["step_from"], f"{what}: step_from")
+    if "on" in slots:
+        o["on"] = times(slots["on"], f"{what}: on")
+    if "seed" in slots:
+        o["seed"] = int(number(slots["seed"], f"{what}: seed"))
+    return o
+
+
+# ===================================================================================================================
+# the step grid
+# ===================================================================================================================
+def Grid(frame_start, frame_end, frame0, fps, step=0.0, step_from=0.0, on=()):
+    """The frames a paper toy is keyed on: every frame (`step` 0, LINEAR), or `step` poses a second on a grid through
+    clip second `step_from`, re-phased at each of `on` (a pose ON it, then every fps / step frames after it, as
+    [[stepped]] `on` does: stepped.phased), each keyed CONSTANT half a frame before its frame. `keys` (Blender
+    frames to key), `times` (the clip second each step shows), `interp`, `arrive(t)` (when what is there ON clip
+    second t must be there: a hair before the step held on t's frame, floor(t x fps); a step that starts on the frame t
+    rounds to, as an `on` moment's does, is that step)."""
+    self = record()
+
+    def frame_of(t):
+        return math.floor(self.frame0 + t * self.fps + 1e-6)
+
+    def arrive(t):
+        f = self.frame_of(t)
+        if self.step > 0.0:
+            r = int(round(self.frame0 + t * self.fps))
+            if r in self.frames:
+                f = r
+            held = self.frames[self.frames <= f]
+            f = held.max() if len(held) else f
+        return (f - self.frame0) / self.fps - EARLY
+
+    def until(t):
+        """When a window ending at clip second t closes: arrive(t), never (inf) for a t past the scene's last frame, so
+        a window to the clip's end stays open through its last frame (the loop's wrap)."""
+        return math.inf if self.frame_of(t) > self.frame_end else self.arrive(t)
+
+    self.frame_of = frame_of
+    self.arrive = arrive
+    self.until = until
+    self.frame0, self.fps, self.step, self.frame_end = float(frame0), float(fps), float(step), int(frame_end)
+    if step <= 0.0:
+        f = np.arange(frame_start, frame_end + 1, dtype=float)
+        self.frames, self.keys, self.interp = f, f, "LINEAR"
+    else:
+        if step > fps:
+            raise ValueError(f"step = {step:g} poses a second is more than the scene's {fps:g} frames")
+        period = fps / step
+        origin = int(round(frame0 + step_from * fps))
+        lo = int(round(origin - (math.ceil((origin - frame_start) / period) + 1) * period))
+        marks = [frame0 + t * fps for t in on] + [origin]
+        g = np.array(phased(lo, int(frame_end) + 2, fps, step, marks), float)
+        first = g[g <= frame_start].max()
+        g = np.concatenate([[first], g[(g > frame_start) & (g <= frame_end)]])
+        self.frames = g
+        self.keys = g - 0.5
+        self.keys[0] = frame_start - 0.5
+        self.interp = "CONSTANT"
+    self.times = (self.frames - self.frame0) / self.fps
+    return self
+
+
+def ease_keys(grid, t, ks):
+    """eased_keys over the clip seconds t of keys whose times are moved onto the grid (each there ON its moment)."""
+    if not ks:
+        return np.zeros(len(np.atleast_1d(t)))
+    return eased_keys(t, [[grid.arrive(k[0]), k[1]] for k in ks])
+
+
+JOLT = (0.012, 0.09)                   # m the cup jerks up, s it takes to sink back (a time constant)
+
+
+def paper_cup_place(o, grid, t):
+    """The cup's offset from its place on the table (n, 3) at the clip seconds t: `held` inside a `hold` window, with
+    the jolt of the leap."""
+    t = np.asarray(t, float)
+    out = np.zeros((len(t), 3))
+    inside = np.zeros(len(t), bool)
+    for a, b in o["hold"]:
+        inside |= (t >= grid.arrive(a)) & (t < grid.until(b))
+    if inside.any():
+        held = np.stack([ease_keys(grid, t, [[k[0], k[1 + c]] for k in o["held"]]) for c in range(3)], 1)
+        out[inside] = held[inside]
+    if o["leap"] is not None:
+        s = t - grid.arrive(o["leap"])
+        out[:, 2] += np.where(s >= 0.0, o["jolt"] * np.exp(-np.maximum(s, 0.0) / JOLT[1]), 0.0)
+    return out
+
+
+SHAPES = ("heart",)
+RIM = 0.0025                   # the pale card shows this far round the token
+PAPER = 0.0006                 # the token's paper
+CARD = 0.0008                  # the rim's card behind it
+TIP = 0.003                    # its point sits this far down in the pinch
+ROLES = {"paper": "love", "rim": "surface"}
+MATS = tuple(ROLES)
+# where a wrist goes for the pinch (the token's frame): under it, out to that hand's side and toward her
+WRISTS = {"wrist_L": (0.067, 0.037, -0.081), "wrist_R": (-0.067, 0.037, -0.081)}
+TOKEN = {"shape": "heart", "size": 0.034, "curl": 0.0015, "show": None, "hold": (), "held": ((0.0, 0.0, 0.0, 0.0),),
+         "step": 0.0, "step_from": 0.0, "on": (), "seed": 1}
+
+
+def _windows(v, what):
+    if not isinstance(v, (list, tuple)) or not all(isinstance(x, (list, tuple)) and len(x) == 2 for x in v):
+        raise ValueError(f"{what} = {v!r}: [[from, to], ...] clip seconds")
+    ws = tuple((number(a, what), number(b, what)) for a, b in v)
+    if any(b <= a for a, b in ws) or any(c[0] < p[1] for p, c in zip(ws, ws[1:])):
+        raise ValueError(f"{what} = {v!r}: each window's `to` after its `from`, the windows rising")
+    return ws
+
+
+def options(slots):
+    """The token's own slots (TOKEN) checked and filled; colour slots are left to the builder."""
+    o = dict(TOKEN)
+    w = "paper_token"
+    if "shape" in slots:
+        if slots["shape"] not in SHAPES:
+            raise ValueError(f"{w}: shape = {slots['shape']!r}: one of {list(SHAPES)}")
+        o["shape"] = slots["shape"]
+    if "size" in slots:
+        o["size"] = number(slots["size"], f"{w}: size", 0.005, 0.5)
+    if "curl" in slots:
+        o["curl"] = number(slots["curl"], f"{w}: curl", 0.0, 0.05)
+    if slots.get("show") is not None:
+        o["show"] = _windows(slots["show"], f"{w}: show")
+    if "hold" in slots:
+        o["hold"] = _windows(slots["hold"], f"{w}: hold")
+    if "held" in slots:
+        hv = slots["held"]
+        if isinstance(hv, (list, tuple)) and len(hv) == 3 and all(isinstance(c, (int, float)) for c in hv):
+            o["held"] = ((0.0,) + tuple(number(c, f"{w}: held") for c in hv),)
+        else:
+            o["held"] = keys(hv, f"{w}: held", -2.0, 2.0, width=4)
+    return grid_options(o, slots, w)
+
+
+def outline(o):
+    """The token's outline (x, z) in its frame: its point TIP under the pinch."""
+    t = np.linspace(0.0, 2.0 * math.pi, 160, endpoint=False)
+    x = 16.0 * np.sin(t) ** 3
+    z = 13.0 * np.cos(t) - 5.0 * np.cos(2 * t) - 2.0 * np.cos(3 * t) - np.cos(4 * t)
+    s = o["size"] / 32.0
+    return np.stack([x * s, (z + 17.0) * s - TIP], 1)
+
+
+def shown(o, grid, t):
+    """Is it seen at the clip seconds t: inside a `show` window (each there ON its `from`, gone ON its `to`); all along
+    without one."""
+    t = np.asarray(t, float)
+    if o["show"] is None:
+        return np.ones(t.shape, bool)
+    on = np.zeros(t.shape, bool)
+    for a, b in o["show"]:
+        on |= (t >= grid.arrive(a)) & (t < grid.until(b))
+    return on
+
+
+def place(o, grid, t):
+    """Its offset from its place (n, 3): `held` inside a `hold` window (the cup's hold)."""
+    return paper_cup_place(dict(o, leap=None, jolt=0.0), grid, t)
+
+
+def card(name, o, roles, objects):
+    """The token's card: use.anchor `pinch`, `wrist_L`, `wrist_R`, each riding an empty under `<name>_token`;
+    use.look `face`."""
+    s = o["size"]
+    use = {"anchor": [{"name": "pinch", "point": [0.0, 0.0, 0.0], "object": objects["pinch"], "dir": [0.0, 0.0, 1.0],
+                       "normal": [0.0, -1.0, 0.0]}]
+           + [{"name": k, "point": list(p), "object": objects[k], "dir": [0.0, 0.0, 1.0], "normal": [0.0, -1.0, 0.0]}
+              for k, p in WRISTS.items()],
+           "look": [{"name": "face", "point": [0.0, -PAPER, round(0.45 * s, 4)], "object": objects["token"]}]}
+    return {"size": [round(s + 2 * RIM, 4), round(PAPER + CARD + o["curl"], 4), round(0.9 * s + 2 * RIM, 4)],
+            "origin": "keep", "front": "-Y", "blocks": False, "colliders": [], "slots": dict(roles), "use": use,
+            "token": {"shape": o["shape"], "show": None if o["show"] is None else [list(w) for w in o["show"]],
+                      "hold": [list(w) for w in o["hold"]], "objects": objects}}
+
+
+# ===================================================================================================================
+# outlines (closed polygons (n, 2) of (x, z))
+# ===================================================================================================================
+def normals(P):
+    """Outward unit normals at the vertices of the counter-clockwise closed polygon P."""
+    a = np.roll(P, -1, 0) - P
+    b = P - np.roll(P, 1, 0)
+    t = a / np.maximum(np.linalg.norm(a, axis=1), 1e-12)[:, None] + b / np.maximum(np.linalg.norm(b, axis=1), 1e-12)[:, None]
+    t = t / np.maximum(np.linalg.norm(t, axis=1), 1e-12)[:, None]
+    return np.stack([t[:, 1], -t[:, 0]], 1)
+
+
+def resample(P, step):
+    """Points every `step` metres along the closed polygon P (from its first point)."""
+    P = np.asarray(P, float)
+    Q = np.vstack([P, P[:1]])
+    s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(Q, axis=0), axis=1))])
+    n = max(int(round(s[-1] / step)), 8)
+    q = np.linspace(0.0, s[-1], n + 1)[:-1]
+    return np.stack([np.interp(q, s, Q[:, 0]), np.interp(q, s, Q[:, 1])], 1)
+
+
+def subdivide(P, step):
+    """The closed polygon P with every edge cut into pieces no longer than `step` (its vertices kept)."""
+    P = np.asarray(P, float)
+    E = np.roll(P, -1, 0) - P
+    k = np.maximum(np.ceil(np.linalg.norm(E, axis=1) / step).astype(int), 1)
+    return np.concatenate([P[i] + E[i] * (np.arange(k[i])[:, None] / k[i]) for i in range(len(P))])
+
+
+def scissor(P, seed, step, snip=0.08, turn=7.0, wobble=0.0016, least=0.004, sag=0.00025):
+    """The smooth closed outline P as scissors cut it: straight snips at most `snip` long (varying) that turn at most `turn`
+    degrees of the curve (none shorter than `least`), their joints up to `wobble` off the line (less on short snips), cut
+    into pieces no longer than `step`; the points inside a snip sag in by `sag` (no three ring points in a line: the face's
+    Delaunay fill keeps every edge of a slightly concave run)."""
+    P = geo.ccw(resample(P, 0.003))
+    e = np.roll(P, -1, 0) - P
+    ang = np.arctan2(e[:, 1], e[:, 0])
+    bend = np.degrees(np.abs((np.diff(np.concatenate([ang, ang[:1]])) + math.pi) % (2.0 * math.pi) - math.pi))
+    seg = np.linalg.norm(e, axis=1)
+    rng = np.random.default_rng(seed)
+    keep, s, b = [0], 0.0, 0.0
+    lim = snip * rng.uniform(0.6, 1.3)
+    for i in range(1, len(P)):
+        s += seg[i - 1]
+        b += bend[i - 1]
+        if s >= least and (s >= lim or b >= turn):
+            keep.append(i)
+            s, b = 0.0, 0.0
+            lim = snip * rng.uniform(0.6, 1.3)
+    if len(keep) > 3 and np.linalg.norm(P[keep[-1]] - P[0]) < least:
+        keep.pop()
+    Q = P[keep]
+    ln = np.linalg.norm(np.roll(Q, -1, 0) - Q, axis=1)
+    short = np.minimum(ln, np.roll(ln, 1))
+    Q = Q + normals(Q) * (rng.uniform(-wobble, wobble, len(Q)) * np.clip(short / 0.02, 0.0, 1.0))[:, None]
+    k = np.maximum(np.ceil(np.linalg.norm(np.roll(Q, -1, 0) - Q, axis=1) / step).astype(int), 1)
+    out = subdivide(Q, step)
+    inner = np.ones(len(out), bool)
+    inner[np.concatenate([[0], np.cumsum(k)[:-1]])] = False             # the snips' joints stay where they are
+    out[inner] -= sag * normals(out)[inner]
+    return out
+
+
+R_EDGE = 0.005                                        # the largest rolled edge (card); paper rolls 0.35 of its thickness
+
+
+def paper_theatre_cut(P, seed, spec, hole=False):
+    """The outline P as scissors cut it, `spec` (snip, wobble, step) (None: as drawn, counter-clockwise). The points
+    inside a snip sag a hair into the paper (a hole's: away from the hole), so the face's fill keeps every edge."""
+    if spec is None:
+        return geo.ccw(np.asarray(P, float))
+    snip, wobble, step = spec
+    return scissor(P, seed, step, snip=snip, wobble=wobble, least=min(0.004, 0.25 * snip),
+                       sag=(-1.0 if hole else 1.0) * min(0.00025, 0.04 * step))
+
+
+TOY_SNIP = (0.02, 0.0004, 0.003)       # scissors at the toy's scale: snip, wobble, step
+TINY_SNIP = (0.006, 0.0002, 0.001)     # a drop, a star
+
+
+def plate(outline, y, thick, mat, seed, cut=TOY_SNIP, holes=(), true_holes=(), front=None, spacing=None, back_mat=None):
+    """A flat piece in the x-z plane, its face toward -y at y (or at `front(x, z)`), `thick` deep: the outline and
+    `holes` cut by scissors (`cut` None: as drawn), `true_holes` as drawn; edges rolled. Material `mat`, its back face
+    (toward +y) `back_mat` when given."""
+    ring = paper_theatre_cut(outline, seed, cut)
+    hs = [paper_theatre_cut(h, seed + 1 + k, cut, hole=True) for k, h in enumerate(holes)]
+    hs += [geo.ccw(np.asarray(h, float)) for h in true_holes]
+    r = min(R_EDGE, 0.35 * thick)
+    size = ring.max(0) - ring.min(0)
+    step = cut[2] if cut else 0.003
+    if spacing is None:
+        spacing = float(np.clip(0.2 * size.min(), max(1.6 * step, 0.0015), 0.012))
+
+    def top(x, z):
+        return (np.full(np.shape(x), y) if front is None else front(x, z))
+
+    def back(x, z):
+        return top(x, z) + thick
+    if hs:
+        m = geo.holed_slab(ring, hs, top, back, r, spacing, mat)
+    else:
+        m = geo.slab(ring, top, back, r=r, n=2, wall=1, spacing=spacing, mat=mat)
+    if back_mat is not None and len(m.T):
+        P = m.V[m.T]
+        n = np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0])
+        m.Tm = np.where(n[:, 1] > 0.5 * np.linalg.norm(n, axis=1), back_mat, m.Tm).astype(m.Tm.dtype)
+    return m
+
+
+# ===================================================================================================================
+# a token
+# ===================================================================================================================
+def token_meshes(o, seed):
+    """The token in its frame: its paper (material 0, face toward -Y) on its pale rim card (material 1), cut by
+    scissors, both curled a little across (the middle nearer the lens)."""
+    P = outline(o)
+    w = float(np.ptp(P[:, 0]))
+    lo, hi = P.min(0) - 0.01, P.max(0) + 0.01
+    rim = drawn(grow(shape(P), RIM), lo, hi, w / 200.0, w / 70.0)
+
+    def curl(y0):
+        return lambda x, z: y0 - o["curl"] * (1.0 - np.minimum((2.0 * np.asarray(x) / (w + 2 * RIM)) ** 2, 1.0))
+    return geo.merge([plate(P, 0.0, PAPER, 0, kit.seed_of(seed, "token"), cut=TINY_SNIP, front=curl(-PAPER),
+                          spacing=0.002),
+                    plate(rim, 0.0, CARD, 1, kit.seed_of(seed, "token rim"), cut=TINY_SNIP, front=curl(0.0),
+                          spacing=0.002)])
+
+
+FLAT = "card and paper: a toy on a café table"
+
+
+def _paper(name, spec, slots, what):
+    c = kit.rgb(spec, slots, what)
+    return kit.materials.parent_cutout_mats.paper(name, c, tuple(min(1.0, 1.1 * v + 0.02) for v in c))
+
+
+def _mats(name, roles, slots, kind, order):
+    return [_paper(f"{name}_{role}", roles[role], slots, f"{kind}: {role}") for role in order]
+
+
+def _obj(name, mesh, parent, mats, loc=(0.0, 0.0, 0.0)):
+    o = kit.mesh_object(name, mesh, parent, lambda i: mats[i], loc=loc)
+    o.rotation_mode = "XYZ"
+    return o
+
+
+def _empty(name, parent, loc=(0.0, 0.0, 0.0), size=0.01):
+    o = kit.empty(name, parent, size=size, loc=loc)
+    return o
+
+
+def _grid(o):
+    clock = kit.clock
+    f0, fps = clock.frame0, clock.fps
+    return Grid(clock.start, clock.end, f0, fps, o["step"], o["step_from"], o["on"])
+
+
+def _key(o, path, grid, values, index=None):
+    """Keys on the grid: values (n,) on one index, or (n, k) on indices 0..k-1; a channel that never changes is set."""
+    V = np.asarray(values, float)
+    cols = [(index, V)] if V.ndim == 1 else list(enumerate(V.T))
+    for i, v in cols:
+        if np.ptp(v) < 1e-9:
+            now = list(getattr(o, path))
+            now[i] = float(v[0])
+            setattr(o, path, now)
+        else:
+            kit.set_fcurve(o, path, i, grid.keys, v, interp=grid.interp)
+
+
+def _key_shown(o, keys, shown):
+    """hide_render and hide_viewport keyed CONSTANT where `shown` (per key) changes, and on the first key."""
+    shown = np.asarray(shown, bool)
+    for attr in ("hide_render", "hide_viewport"):
+        setattr(o, attr, not bool(shown[0]))
+    if shown.all() or not shown.any():
+        return
+    ch = np.concatenate([[True], shown[1:] != shown[:-1]])
+    for attr in ("hide_render", "hide_viewport"):
+        kit.set_fcurve(o, attr, 0, np.asarray(keys, float)[ch], (~shown[ch]).astype(float), interp="CONSTANT")
+
+
+name = kit.name
+root = kit.root
+slots = dict(slots or {})
+O = options(slots)
+roles = kit.roles(slots, ROLES, "paper_token")
+mats = _mats(name, roles, slots, "paper_token", MATS)
+tok = kit.exempt(_obj(f"{name}_token", token_meshes(O, O["seed"]), root, mats), FLAT)
+names = {"token": tok.name, "pinch": _empty(f"{name}_pinch", tok).name}
+for k, at in WRISTS.items():
+    names[k] = _empty(f"{name}_{k}", tok, at).name
+grid = _grid(O)
+_key(tok, "location", grid, place(O, grid, grid.times))
+_key_shown(tok, grid.keys, shown(O, grid, grid.times))
+kit.card(card(name, O, roles, names))

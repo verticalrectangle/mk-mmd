@@ -1,4 +1,4 @@
-// turn (fx/turn.rs; mkmmd.gpufx.turn): one look's lines turning into another look.
+// turn (fx/turn.rs; turn): one look's lines turning into another look.
 //   wake    each pixel's wake time (seconds of the turn's clock): the first time a source reaches it, from its point at
 //           its speed, within its reach, and for a sweep only once its direction on that step lies within its spread;
 //           with the source that woke it, into `wake`

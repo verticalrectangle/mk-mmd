@@ -1,0 +1,28 @@
+[package]
+name = "mk-stage-body"
+description = "The stages that move the cast: pose, moves, motion, flight, perform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+mk-kit.workspace = true
+anyhow.workspace = true
+glam.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+blake3.workspace = true
+bytemuck.workspace = true
+mk-base.workspace = true
+mk-geo.workspace = true
+mk-scene.workspace = true
+mk-build.workspace = true
+mkr-rig.workspace = true
+mk-ctx.workspace = true
+mkr-solve.workspace = true
+
+[dev-dependencies]
+flate2.workspace = true

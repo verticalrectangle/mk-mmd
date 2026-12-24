@@ -1,4 +1,4 @@
-//! doodle: pen strokes over the picture (mkmmd.picturefx.draw_strokes; PictureFx._doodle). Python (mkmmd.gpufx.doodle)
+//! doodle: pen strokes over the picture (picturefx.draw_strokes; PictureFx._doodle). Python (doodle)
 //! works out each mark's strokes and draws their masks with OpenCV's antialiased lines in the box they cover (a few
 //! hundred px; written for this frame); the rim, the ink and the strength's mix are laid here (shaders/fx_doodle.wgsl).
 

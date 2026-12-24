@@ -1,5 +1,5 @@
-//! columns: the melt, a game's screen wipe as a transition (mkmmd.core.wipe; mkmmd.cutfx.CutFx.melt_op gives each
-//! column's place on this frame), and `hold`, which keeps the finished frame a melt shows (mkmmd.cutfx.CutFx.hold_op).
+//! columns: the melt, a game's screen wipe as a transition (wipe; cutfx.CutFx.melt_op gives each
+//! column's place on this frame), and `hold`, which keeps the finished frame a melt shows (cutfx.CutFx.hold_op).
 //! Drawn after the frame's effects on finished frames, in a pass that draws them in order: a picture slid down in
 //! columns `width` px wide by whole pixels, the other above each column's top (shaders/fx_columns.wgsl). The kept
 //! picture (`held`, kept by a `hold` op on frame `held_frame`) is the one slid down over this live frame (`over`: the
@@ -68,14 +68,13 @@ impl Effect for Hold {
 impl Effect for Columns {
     fn inputs(&self) -> Vec<Input> {
         let mut v = Vec::new();
-        if self.held.is_none() {
-            if let Some(path) = &self.incoming {
+        if self.held.is_none()
+            && let Some(path) = &self.incoming {
                 v.push(Input::Png(path.clone(), Kind::Picture));
                 for op in &self.incoming_ops {
                     v.extend(op.effect().inputs());
                 }
             }
-        }
         v
     }
 

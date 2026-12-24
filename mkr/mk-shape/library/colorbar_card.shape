@@ -1,0 +1,337 @@
+"""colorbar_card: a TV colour-bar test card as a printed card (`card = "library:colorbar_card"`).
+
+    [[prop]]
+    name = "bars"
+    card = "library:colorbar_card"
+    at = [0.4, -0.6, 1.5]
+    rot = [0.0, 20.0, 10.0]
+    slots = { style = "dawn", size = [0.6, 0.45] }
+
+`style` "both" the palette's bars over the true ones, "dawn", "true"), its back with `colorbars.back`, its cut edge
+cream paper (role `edge`). The bars take the palette from the slots (the project's palette and the prop's overrides;
+rose-pine-dawn without one). No drivers: a project keys the root (an [[fx]] card tumbles its own). Card: `use.surface`
+`face` (the picture's rectangle on the face, normal -Y), `use.look` `centre`. colorbar_card_layout has the geometry and
+the card."""
+import math
+
+import numpy as np
+
+STYLES = ("dawn", "true", "both")
+TRUE = ((0.75, 0.75, 0.75), (0.75, 0.75, 0.0), (0.0, 0.75, 0.75), (0.0, 0.75, 0.0), (0.75, 0.0, 0.75),
+        (0.75, 0.0, 0.0), (0.0, 0.0, 0.75))           # 75 % bars: grey, yellow, cyan, green, magenta, red, blue
+MINUS_I, PLUS_Q = (0.0, 0.129, 0.298), (0.196, 0.0, 0.416)   # the I and Q chroma patches of SMPTE's bottom row
+SETUP = 0.075                                         # black at 7.5 IRE; the pluge's bars 4 below it and 4 above
+ACCENTS = ("gold", "rose", "foam", "iris", "love", "pine")
+NEUTRALS = ("base", "surface", "overlay", "muted", "subtle", "text", "hl_low", "hl_med", "hl_high")
+BOTTOM = (1.25, 1.25, 1.25, 1.25, 1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0, 1.0)   # the bottom row's patches, in bar widths
+SPLIT = {"true": (0.67, 0.75), "dawn": (0.67, 0.75), "both": (0.5, 0.75)}   # where the middle and bottom rows start
+
+
+def _palette(palette):
+    return kit.PALETTES["rose-pine-dawn"] if palette is None else palette
+
+
+def luminance(rgb):
+    """Relative luminance of a display-space colour (sRGB decoded, Rec. 709 weights)."""
+    lin = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb]
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+
+def colours(palette=None, style="dawn"):
+    """The seven bars of the top row, brightest first: the palette's lightest neutral and its accents by luminance
+    ("dawn"), or the true 75 % bars ("true")."""
+    if style == "true":
+        return [tuple(c) for c in TRUE]
+    pal = _palette(palette)
+    light = max((kit.srgb(pal[s]) for s in NEUTRALS if s in pal), key=luminance)
+    accents = sorted((kit.srgb(pal[s]) for s in ACCENTS if s in pal), key=luminance, reverse=True)
+    return [light] + accents
+
+
+def ends(palette=None):
+    """(lightest, darkest) neutral of the palette: its white and its black."""
+    pal = _palette(palette)
+    ns = [kit.srgb(pal[s]) for s in NEUTRALS if s in pal]
+    return max(ns, key=luminance), min(ns, key=luminance)
+
+
+def _row(out, y0, y1, cols, widths=None):
+    """Fill rows y0..y1 of `out` with vertical bars of `cols`, as wide as `widths` say (equal without), edges on
+    whole pixels."""
+    w = out.shape[1]
+    widths = [1.0] * len(cols) if widths is None else list(widths)
+    edges = np.rint(np.concatenate([[0.0], np.cumsum(widths)]) / sum(widths) * w).astype(int)
+    for c, a, b in zip(cols, edges[:-1], edges[1:]):
+        out[y0:y1, a:b] = c
+
+
+def _mix(a, b, t):
+    return tuple(x * (1.0 - t) + y * t for x, y in zip(a, b))
+
+
+def texture(width, height, palette=None, style="both"):
+    """The face of a colour-bar card, (height, width, 3) float32: seven bars brightest first over two thirds of it,
+    under them a strip of the castellation (every other bar of the top row backwards, black between: SMPTE's) and at
+    the foot the chroma patches, a white and the pluge (black and a bar just under and just over it). "dawn" in the
+    palette's colours, "true" in true ones, "both" the palette's bars over a row of the true ones and the true foot."""
+    if style not in STYLES:
+        raise ValueError(f"colour bars style {style!r} is none of {', '.join(STYLES)}")
+    w, h = int(width), int(height)
+    if w < 7 or h < 4:
+        raise ValueError(f"colour bars of {w} x {h} px: at least 7 x 4")
+    out = np.zeros((h, w, 3), np.float32)
+    mid, foot = (int(round(f * h)) for f in SPLIT[style])
+    white, black = ends(palette)
+    top = colours(palette, "true" if style == "true" else "dawn")
+    _row(out, 0, mid, top)
+    if style == "both":
+        _row(out, mid, foot, colours(palette, "true"))
+    else:
+        castle = [top[6], black, top[4], black, top[2], black, top[0]] if style == "dawn" else \
+            [TRUE[6], (SETUP,) * 3, TRUE[4], (SETUP,) * 3, TRUE[2], (SETUP,) * 3, TRUE[0]]
+        _row(out, mid, foot, castle)
+    if style == "dawn":
+        pal = _palette(palette)
+        deep = _mix(kit.srgb(pal["pine"]), black, 0.45) if "pine" in pal else MINUS_I
+        violet = _mix(kit.srgb(pal["iris"]), black, 0.45) if "iris" in pal else PLUS_Q
+        lo, hi = _mix(black, white, -0.04 / 0.9), _mix(black, white, 0.04)
+        bottom = [deep, white, violet, black, tuple(max(c, 0.0) for c in lo), black, hi, black]
+    else:
+        bottom = [MINUS_I, (1.0, 1.0, 1.0), PLUS_Q, (SETUP,) * 3, (SETUP - 0.04,) * 3, (SETUP,) * 3,
+                  (SETUP + 0.04,) * 3, (SETUP,) * 3]
+    _row(out, foot, h, bottom, BOTTOM)
+    return out
+
+
+def _ring(xx, yy, cx, cy, r, half):
+    """Coverage 0..1 of a ring of radius r about (cx, cy), `half` px either side of it, antialiased."""
+    d = np.abs(np.hypot(xx - cx, yy - cy) - r)
+    return np.clip(half - d + 0.5, 0.0, 1.0)
+
+
+def _lines(n, period, half, offset=0.0):
+    """Coverage 0..1 along a side of `n` px of lines every `period` px, `half` px either side of each, antialiased."""
+    x = np.arange(n, dtype=np.float32) + 0.5 - offset
+    d = np.abs((x + period / 2.0) % period - period / 2.0)
+    return np.clip(half - d + 0.5, 0.0, 1.0)
+
+
+def back(width, height, palette=None):
+    """The back of a colour-bar card, (height, width, 3) float32: the palette's lightest neutral ruled in a fine grid
+    of squares (nine down), a ring in the middle and the top row's accents along its foot."""
+    w, h = int(width), int(height)
+    if w < 7 or h < 4:
+        raise ValueError(f"a card back of {w} x {h} px: at least 7 x 4")
+    pal = _palette(palette)
+    white, black = ends(palette)
+    rule = kit.srgb(pal["hl_med"]) if "hl_med" in pal else _mix(white, black, 0.15)
+    out = np.empty((h, w, 3), np.float32)
+    out[:] = white
+    period, half = h / 9.0, max(h / 600.0, 0.5)
+    gx, gy = _lines(w, period, half, (w / 2.0) % period), _lines(h, period, half, (h / 2.0) % period)
+    grid = np.maximum(gx[None, :], gy[:, None])[..., None]
+    out = out * (1.0 - grid) + np.asarray(rule, np.float32) * grid
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32) + 0.5
+    ring = _ring(xx, yy, w / 2.0, h / 2.0, 0.3 * h, max(h / 90.0, 0.75))[..., None]
+    out = out * (1.0 - ring) + np.asarray(_mix(black, white, 0.25), np.float32) * ring
+    foot = max(int(round(h / 14.0)), 1)
+    _row(out, h - foot, h, colours(palette, "dawn")[1:])
+    return np.clip(out, 0.0, 1.0).astype(np.float32)
+
+
+MOON = kit.PALETTES["rose-pine-moon"]
+
+
+def convertible_palette_Pal(slots=None, roles=None):
+    """Role colours from the palette slots (and per-prop overrides), as linear RGB. `roles` is the prop's own
+    {role: default spec} table (default: the convertible's ROLES)."""
+    self = record()
+
+    def slot_hex(name):
+        if name.startswith("#"):
+            return name
+        if name not in self.palette:
+            raise KeyError(f"colour {name!r} is neither a hex value nor a palette slot ({sorted(self.palette)})")
+        return self.palette[name]
+
+    def slot_lin(name):
+        return kit.linear(self.slot_hex(name))
+
+    def lin(spec):
+        """Linear RGB of a role name, a slot, a hex or a 'slot:weight,slot:weight' blend (weights are normalised), whose
+        parts may be 'a:b:t' mixes."""
+        if spec in self.specs:
+            spec = self.specs[spec]
+        rgb, tot = [0.0, 0.0, 0.0], 0.0
+        for part in spec.split(","):
+            bits = part.strip().split(":")
+            if len(bits) == 3:
+                c, w = kit.linear(kit.mix(self.slot_hex(bits[0]), self.slot_hex(bits[1]), float(bits[2]))), 1.0
+            else:
+                name, w = kit.parse(part)
+                c = self.slot_lin(name)
+            for i in range(3):
+                rgb[i] += c[i] * w
+            tot += w
+        return tuple(v / tot for v in rgb)
+
+    def mix(*pairs, k=1.0):
+        """Linear blend of colours (spec strings or linear tuples), each bare or as a (colour, weight) pair, times k."""
+        rgb, tot = [0.0, 0.0, 0.0], 0.0
+        for item in pairs:
+            c, w = (item, 1.0) if isinstance(item, str) or len(item) == 3 else item      # a colour, or (colour, weight)
+            c = self.lin(c) if isinstance(c, str) else c
+            for i in range(3):
+                rgb[i] += c[i] * w
+            tot += w
+        return tuple(min(max(v / tot * k, 0.0), 1.0) for v in rgb)
+
+    def my_roles():
+        """{role: colour spec} as the card's `slots` (what a project can override)."""
+        return dict(self.specs)
+
+    self.slot_hex = slot_hex
+    self.slot_lin = slot_lin
+    self.lin = lin
+    self.mix = mix
+    self.roles = my_roles
+    slots = dict(slots or {})
+    self.palette = {k: slots.get(k, v) for k, v in MOON.items()}
+    self.specs = {r: str(slots.get(r, d)) for r, d in (roles or {}).items()}
+    return self
+
+
+SIZE = (0.60, 0.45)                 # w, h (m)
+THICK = 0.012
+P = 5.0                             # the outline's superellipse exponent: a rounded TV screen
+N_OUT = 96                          # points round the outline
+R_EDGE = 0.004                      # the rolled edges, front and back
+DOME = 0.0015                       # the face bulges out this much at its centre
+FACE_PX = (1024, 768)               # the pictures' pixels (w, h)
+STYLE = "both"
+SLOTS = tuple(kit.PALETTES["rose-pine-dawn"])       # the 15 Rose Pine slots the bars take
+MATS = ("face", "back", "edge")                     # material index -> what it is
+ROLES = {"edge": "chalk:5,gold:1"}                  # cream paper
+
+
+def Pal(slots=None):
+    """The card's colour role over the palette; `chalk` is the lighter of the palette's base and text."""
+    self = convertible_palette_Pal(slots)
+    base_slot_lin = self.slot_lin
+
+    def slot_lin(name):
+        if name == "chalk":
+            a, b = (kit.linear(self.palette[k]) for k in ("base", "text"))
+            lum = lambda c: 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+            return a if lum(a) > lum(b) else b
+        return base_slot_lin(name)
+
+    self.slot_lin = slot_lin
+    slots = dict(slots or {})
+    self.specs = {r: str(slots.get(r, d)) for r, d in ROLES.items()}
+    return self
+
+
+def options(slots):
+    """(size (w, h), thick, style) from the prop's slots, checked (the style by colorbars when the bars are drawn)."""
+    slots = dict(slots or {})
+    size = slots.get("size", list(SIZE))
+    if (not isinstance(size, (list, tuple)) or len(size) != 2 or
+            any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in size)):
+        raise ValueError(f"colorbar_card: size is [width, height] in metres, got {size!r}")
+    w, h = (float(v) for v in size)
+    if not (0.05 <= w <= 10.0 and 0.05 <= h <= 10.0):
+        raise ValueError(f"colorbar_card: size is 0.05 .. 10 m each way, got [{w:g}, {h:g}]")
+    t = slots.get("thick", THICK)
+    if isinstance(t, bool) or not isinstance(t, (int, float)) or not math.isfinite(t):
+        raise ValueError(f"colorbar_card: thick is metres, got {t!r}")
+    t = float(t)
+    if not 0.002 <= t <= 0.25 * min(w, h):
+        raise ValueError(f"colorbar_card: thick is 0.002 m .. a quarter of the card's smaller side "
+                         f"({0.25 * min(w, h):g}), got {t:g}")
+    return (w, h), t, str(slots.get("style", STYLE))
+
+
+def palette(slots):
+    """The palette the bars are drawn in: {slot: '#hex'} of the 15 Rose Pine slots from the prop's slots (a slot naming
+    another is followed; rose-pine-dawn's for the slots not given), or None (rose-pine-dawn) when none is given."""
+    slots = dict(slots or {})
+    if not any(k in slots for k in SLOTS):
+        return None
+    dawn = kit.PALETTES["rose-pine-dawn"]
+    out = {}
+    for k in SLOTS:
+        v, seen = str(slots.get(k, dawn[k])), {k}
+        while not v.startswith("#"):
+            if v not in SLOTS or v in seen:
+                raise ValueError(f"colorbar_card: palette slot {k} = {slots.get(k)!r}: give a '#rrggbb' hex or another slot")
+            seen.add(v)
+            v = str(slots.get(v, dawn[v]))
+        if len(v) != 7 or any(c not in "0123456789abcdefABCDEF" for c in v[1:]):
+            raise ValueError(f"colorbar_card: palette slot {k} = {v!r} is not a '#rrggbb' hex")
+        out[k] = v
+    return out
+
+
+def outline(size):
+    """The card's outline (N_OUT, 2) of (x, z), counter-clockwise: a rounded TV screen filling w x h."""
+    return geo.superellipse(size[0], size[1], P, N_OUT)
+
+
+def mesh(size, thick):
+    """The card: a plate cut to `outline`, its face (material `face`) toward -Y at y = -thick / 2 (domed DOME further),
+    its back (`back`) at +thick / 2, the rolled rim between (`edge`). uv per vertex: the face's over w x h as seen from the
+    front (u right, v up), the back's as seen from behind."""
+    w, h = size
+    m = geo.rounded_panel(outline(size), thick, r_edge=R_EDGE, n=3, dome=DOME, rings=4, r_back=R_EDGE)
+    m = m.rot(rx=90.0).moved((0.0, 0.5 * thick, 0.0))          # the panel's face (+z) -> -y, its back at y = thick / 2
+    u = (m.V[:, 0] + 0.5 * w) / w
+    v = (m.V[:, 2] + 0.5 * h) / h
+    m.UV = np.stack([np.where(m.V[:, 1] > 0.0, 1.0 - u, u), v], 1)
+    m.Qm[:] = MATS.index("edge")
+    m.Tm[:] = MATS.index("edge")
+    m.assign(MATS.index("face"), lambda c, n: n[:, 1] < -0.7)
+    m.assign(MATS.index("back"), lambda c, n: n[:, 1] > 0.7)
+    return m
+
+
+def pictures(size, pal, style):
+    """(face, back): EraLooks' pictures at FACE_PX, (h, w, 3) float32 display RGB 0..1, row 0 the top."""
+    w, h = FACE_PX
+    return texture(w, h, palette=pal, style=style), back(w, h, palette=pal)
+
+
+def _r(v, nd=5):
+    return [round(float(x), nd) for x in v]
+
+
+def card(name, size, thick, style, roles=None):
+    """The prop card (docs/design.md: Prop card): `use.surface` `face` (the printed picture's rectangle on the face) and
+    `use.look` `centre`."""
+    w, h = size
+    face = [0.0, -0.5 * thick, 0.0]
+    return {"size": _r([w, thick, h], 4), "origin": "center", "front": "-Y", "style": style, "slots": dict(roles or {}),
+            "use": {"surface": [{"name": "face", "center": face, "normal": [0.0, -1.0, 0.0], "up": [0.0, 0.0, 1.0],
+                                 "size": _r([w, h], 4)}],
+                    "look": [{"name": "centre", "point": face}]},
+            "colliders": [], "params": {}, "objects": [f"{name}_card"]}
+
+
+def colorbar_card(name, root, slots=None):
+    slots = dict(slots or {})
+    size, thick, style = options(slots)
+    pal = Pal(slots)
+    try:
+        edge = pal.lin("edge")
+    except KeyError as e:
+        raise ValueError(f"colorbar_card: colour role edge = {pal.specs['edge']!r}: give a palette slot, a hex or a blend "
+                         f"'slot:weight,...' ({e})") from None
+    face, back = pictures(size, palette(slots), style)
+    mats = {"face": kit.materials.colorbar_card.print(f"{name}_face", kit.image(f"{name}_face", face)),
+            "back": kit.materials.colorbar_card.print(f"{name}_back", kit.image(f"{name}_back", back)),
+            "edge": kit.materials.colorbar_card.edge(f"{name}_edge", edge)}
+    kit.mesh_object(f"{name}_card", mesh(size, thick), root, lambda i: mats[MATS[i]])
+    return card(name, size, thick, style, pal.roles())
+
+
+kit.card(colorbar_card(kit.name, kit.root, slots))

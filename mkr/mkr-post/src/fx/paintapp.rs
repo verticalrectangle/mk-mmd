@@ -1,4 +1,4 @@
-//! paintapp: a toy paint app as pixel art on a grid (mkmmd.gpufx.paintgrid plans it; docs/design.md: Toy paint app,
+//! paintapp: a toy paint app as pixel art on a grid (paintgrid plans it; docs/design.md: Toy paint app,
 //! the pixel style). Everything it draws is decided per cell of a grid of `cell` px from the frame's top left corner,
 //! at the cell's middle (shaders/fx_paintapp.wgsl): the picture drawn back into a rect on the canvas (`base`), the
 //! bucket's fills (each a colour region of the grid found again on this frame round its seed, spread out from it in
@@ -46,7 +46,7 @@ pub struct Fill {
     pub rounds: u32,
 }
 
-/// A sprite's tile (mkmmd.gpufx.figure.tile_files: premultiplied rgb and coverage, w x h vec4 float32), laid at the
+/// A sprite's tile (figure.tile_files: premultiplied rgb and coverage, w x h vec4 float32), laid at the
 /// texel offset the shapes name (the tiles one after another in the order given).
 #[derive(Debug, Clone, Deserialize)]
 pub struct TileFile {
@@ -132,14 +132,13 @@ impl Paintapp {
     }
 
     fn hold(&self, cx: &mut Ctx, after: i32) {
-        if let Some(h) = &self.held {
-            if h.hold && h.after == after {
+        if let Some(h) = &self.held
+            && h.hold && h.after == after {
                 let (w, h2, dst) = (cx.w, cx.h, cx.dst.clone());
                 let (buf, _) = cx.held(&h.key, plane_bytes(w, h2));
                 figure::copy(cx, &dst, &buf, w, h2);
                 cx.hold(&h.key, h.of);
             }
-        }
     }
 }
 

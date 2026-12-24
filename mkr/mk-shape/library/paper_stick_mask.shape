@@ -1,0 +1,327 @@
+"""Props), sized round a figure 1.5 m tall.
+
+    [[prop]]
+    name = "pointer"
+    card = "library:paper_pointer"
+    attach = "<cast>:wrist.R"                    # in a hand (use.grip `handle`); its tip: "pointer:tip"
+    slots = { tip = "star" }
+
+    [[prop]]
+    name = "stamp"
+    card = "library:paper_stamp"                 # its face: "stamp:face"
+
+    [[prop]]
+    name = "hat"
+    card = "library:paper_party_hat"
+    attach = "<cast>:head"
+
+    [[prop]]
+    name = "dolls"
+    card = "library:paper_doll_chain"
+    at = [0.0, 0.1, 0.0]
+    slots = { picture = "pictures/her_arms_out.png", count = 4, open = [[7.0436, 0], [8.1652, 4]], hop = [8.39],
+              hats = 23.025, step = 12 }
+
+    [[prop]]
+    name = "mask"
+    card = "library:paper_stick_mask"            # key its root (location, rotation_euler) to work it
+    slots = { picture = "pictures/face.png", height = 0.3, stick = 0.9 }
+
+The pointer: `<name>_stick` (turned wood, its cap and its tape), `<name>_tip` (the paper star or hand), the empty
+`<name>_tip_point`. The stamp: `<name>_stamp` (block, neck, knob, rubber) and `<name>_relief` (the hanamaru in relief on
+its face). The hat: `<name>_hat`. The chain: the empty `<name>_body` (the hop: its location z and scale z) and under it
+per side and place `<name>_R<p>` / `<name>_L<p>` (a doll: its origin the hand it hangs on, turned about z as it
+unfolds, keyed on the `step` grid), its hat `<name>_R<p>_hat` (hidden until `hats`), the empties `<name>_hand_R`,
+`<name>_hand_L` on the end dolls' free hands. The stick mask: `<name>_card` (the printed card) and `<name>_stick` (the
+dowel). Card and paper are flat on purpose (`mk_form_exempt`) but the turned pieces (the sticks, the stamp, the hat's
+cone)."""
+import math
+
+import numpy as np
+
+CARD_RIM = 0.006               # the white card left round a picture's figure when it is cut out
+
+
+def _err(msg):
+    return ValueError(f"paper_theatre: {msg}")
+
+
+def _grow(m, k):
+    """The mask m grown by k pixels all round (an octagon: steps across and diagonal in turn), nothing wrapping."""
+    m = np.asarray(m, bool).copy()
+    for i in range(k):
+        n = m.copy()
+        n[1:] |= m[:-1]
+        n[:-1] |= m[1:]
+        n[:, 1:] |= m[:, :-1]
+        n[:, :-1] |= m[:, 1:]
+        if i % 2:
+            n[1:, 1:] |= m[:-1, :-1]
+            n[1:, :-1] |= m[:-1, 1:]
+            n[:-1, 1:] |= m[1:, :-1]
+            n[:-1, :-1] |= m[1:, 1:]
+        m = n
+    return m
+
+
+def card_outline(front, back, mpp, axis, rim=CARD_RIM, px=0.004):
+    """A picture card's outline (n, 2) in metres, counter-clockwise, x = 0 on her axis and z = 0 on the bottom edge (her
+    seat): round the front picture's figure and the back's mirrored (`front`, `back` their alphas (h, w), row 0 the
+    top, of one size; `mpp` metres a pixel, `axis` the column of her vertical axis), grown by `rim` of white card all
+    round but along the bottom edge."""
+    F, B = np.asarray(front, float), np.asarray(back, float)
+    if F.shape != B.shape:
+        raise _err(f"cafe.stage.cards: the front picture is {F.shape[1]} x {F.shape[0]} px, the back "
+                   f"{B.shape[1]} x {B.shape[0]}: they are cut as one card")
+    h, w = F.shape
+    k = int(math.ceil(rim / mpp))
+    m = _grow(np.pad((F > 0.5) | (B[:, ::-1] > 0.5), k), k)
+    m[h + k:] = False                                      # nothing under her seat
+    xs = np.arange(-(axis + k) * mpp - 3 * px, (w + k - axis) * mpp + 3 * px, px)
+    zs = np.arange(-3 * px, (h + k) * mpp + 3 * px, px)
+    X, Z = np.meshgrid(xs, zs)
+    G = _bilinear(m.astype(float), h + k - Z / mpp - 0.5, axis + k + X / mpp - 0.5) - 0.5
+    loops = geo.contours(G, xs, zs)
+    if not loops:
+        raise _err("cafe.stage.cards: a picture's figure came out empty")
+    return resample(ccw(max(loops, key=lambda L: abs(polygon_area(L)))), 0.006)
+
+
+def _bilinear(A, row, col):
+    """A (h, w) sampled at fractional (row, col), 0 outside."""
+    h, w = A.shape
+    P = np.pad(A, 1)
+    r, c = np.clip(row + 1.0, 0.0, h + 0.999), np.clip(col + 1.0, 0.0, w + 0.999)
+    i, j = np.floor(r).astype(int), np.floor(c).astype(int)
+    fr, fc = r - i, c - j
+    i1, j1 = np.minimum(i + 1, h + 1), np.minimum(j + 1, w + 1)
+    return (P[i, j] * (1 - fr) * (1 - fc) + P[i1, j] * fr * (1 - fc) + P[i, j1] * (1 - fr) * fc + P[i1, j1] * fr * fc)
+
+
+def card_uv(V, mpp, axis, shape, back=False):
+    """uv (n, 2) of a card's points V (n, 3) in its frame (x across from her axis, z up from the bottom edge) on its
+    picture of `shape` (h, w); the back's picture flipped left to right (seen from behind, as it was drawn)."""
+    h, w = shape
+    V = np.asarray(V, float)
+    u = np.clip((axis + V[:, 0] / mpp) / w, 0.0, 1.0)
+    return np.stack([1.0 - u if back else u, np.clip(V[:, 2] / (mpp * h), 0.0, 1.0)], 1)
+
+
+def on_card(rgba, paper):
+    """A picture printed on white card: its colours laid over `paper` (display-space RGB, the card's) by its alpha,
+    opaque, so the card's rim round the figure is the card's own paper."""
+    P = np.asarray(rgba, float)
+    a = P[..., 3:4]
+    out = np.ones(P.shape)
+    out[..., :3] = P[..., :3] * a + np.asarray(paper, float)[:3] * (1.0 - a)
+    return out
+
+
+# ===================================================================================================================
+# options and colours
+# ===================================================================================================================
+def _number(v, what, lo=None, hi=None):
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)):
+        raise ValueError(f"paper_theatre: {what} = {v!r} is not a number")
+    v = float(v)
+    if (lo is not None and v < lo) or (hi is not None and v > hi):
+        raise ValueError(f"paper_theatre: {what} = {v:g} is out of range ({lo:g} .. {hi:g})")
+    return v
+
+
+# ===================================================================================================================
+# 2D drawing: shapes as fields (positive inside), outlines by marching squares
+# ===================================================================================================================
+def polygon_area(P):
+    P = np.asarray(P, float)
+    return 0.5 * float(np.sum(P[:, 0] * np.roll(P[:, 1], -1) - np.roll(P[:, 0], -1) * P[:, 1]))
+
+
+def ccw(P):
+    P = np.asarray(P, float)
+    return P if polygon_area(P) > 0 else P[::-1].copy()
+
+
+def resample(P, step):
+    """Points every `step` along the closed polygon P (from its first point)."""
+    P = np.asarray(P, float)
+    Q = np.vstack([P, P[:1]])
+    s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(Q, axis=0), axis=1))])
+    n = max(int(round(s[-1] / step)), 8)
+    q = np.linspace(0.0, s[-1], n + 1)[:-1]
+    return np.stack([np.interp(q, s, Q[:, 0]), np.interp(q, s, Q[:, 1])], 1)
+
+
+# ===================================================================================================================
+# the layout
+# ===================================================================================================================
+# a paper plate: role (material), outline (n, 2) CCW (x, z) as drawn, holes, y of its front face (its back at y + thick),
+# bow (the face bulges toward -y by `amount` across x0..x1, 0 at the sides) or None, cut: scissor (snip, wobble, step)
+# or None (an uncut edge), frame: None or (R (3, 3), t (3,)) taking the plate's own (x, y, z) to the object's, edge: the
+# role of its rim and back when they are another material (paper glued on card) or None, spacing: its fill's lattice
+# (None: from its size and its holes)
+def Plate(role, outline, holes, y, thick, bow, cut, frame, edge=None, spacing=None):
+    return record(role=role, outline=outline, holes=holes, y=y, thick=thick, bow=bow, cut=cut, frame=frame, edge=edge, spacing=spacing)
+
+
+SNIP = (0.08, 0.0016, 0.012)             # paper pieces
+SNIP_FINE = (0.04, 0.0008, 0.006)        # small details
+
+
+def _plate(role, P, y, thick, cut=SNIP, bow=None, holes=(), frame=None, edge=None):
+    return Plate(role, ccw(P), tuple(ccw(h) for h in holes), float(y), float(thick), bow, cut, frame, edge)
+
+
+CARD = 0.002                     # a doll's card
+# --- the stick mask (its frame: the card's middle at the origin, its face to -Y, +Z up; the stick down from it)
+MASK = {"picture": None, "height": 0.3, "stick": 0.9, "seed": 1}
+MASK_ROLES = {"card_edge": "surface", "wood": "gold:surface:0.35"}
+MASK_STICK = (0.006, 0.45)       # the dowel's radius, the share of the card's height it runs up its back
+MASK_PAD = 0.06                  # the margin round the cropped picture, a share of its height
+
+
+def _num(v, what, lo=None, hi=None):
+    try:
+        return _number(v, what, lo, hi)
+    except ValueError as e:
+        raise ValueError(str(e).replace("paper_theatre: ", "")) from None
+
+
+def _lathe(profile, seg, mat):
+    m = geo.lathe(profile, seg=seg, mat=mat)
+    return m if m.volume() > 0 else m.flip()
+
+
+# ===================================================================================================================
+# the stick mask
+# ===================================================================================================================
+def mask_options(slots):
+    """The stick mask's own slots (MASK) checked and filled; colour slots are left to the builder."""
+    o = dict(MASK)
+    p = slots.get("picture")
+    if not isinstance(p, str) or not p:
+        raise ValueError(f"paper_stick_mask: picture = {p!r}: a picture file's path (a face, RGBA)")
+    o["picture"] = p
+    for k, lo, hi in (("height", 0.05, 2.0), ("stick", 0.0, 3.0)):
+        if k in slots:
+            o[k] = _num(slots[k], f"paper_stick_mask: {k}", lo, hi)
+    if "seed" in slots:
+        o["seed"] = int(slots["seed"])
+    return o
+
+
+def mask_picture(rgba):
+    """The picture cropped to its figure (alpha over 0.5) with a margin of MASK_PAD of its height all round, so the
+    card's rim of white card runs round the whole face (rows from the top); and the margin in pixels."""
+    P = np.asarray(rgba, float)
+    A = P[..., 3] > 0.5
+    rows, cols = np.flatnonzero(A.any(1)), np.flatnonzero(A.any(0))
+    if not len(rows):
+        raise ValueError("paper_stick_mask: the picture has no figure (its alpha is empty)")
+    P = P[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1]
+    pad = max(2, int(round(MASK_PAD * P.shape[0])))
+    return np.pad(P, ((pad, pad), (pad, pad), (0, 0))), pad
+
+
+def mask_frame(shape, pad, height):
+    """(metres a pixel, the axis column, the lift taking the card's bottom edge (z 0 of card_outline) to its frame):
+    the figure (the picture less its margin `pad`) `height` m tall, the origin at the middle of the picture."""
+    h, w = shape[:2]
+    mpp = height / max(1, h - 2 * pad)
+    return mpp, 0.5 * (w - 1), -0.5 * h * mpp
+
+
+def stick_meshes(o, mat):
+    """The dowel glued up the card's back (+y), from its bottom end (the hand's) up MASK_STICK[1] of the card's height
+    past the card's bottom, in the mask's frame (the card's middle at the origin)."""
+    r, share = MASK_STICK
+    z0 = -0.5 * o["height"] - o["stick"]
+    z1 = -0.5 * o["height"] + share * o["height"]
+    prof = [(0.0, z0), (r, z0 + 0.002)] + [(r, z) for z in np.linspace(z0 + 0.004, z1 - 0.004, 12)] + \
+        [(0.7 * r, z1), (0.0, z1)]
+    return [_lathe(prof, 12, mat).apply(np.eye(3), (0.0, CARD + r, 0.0))]
+
+
+def mask_card(name, o, roles, width):
+    """The mask's card: use.look `face` (the card's middle), use.anchor `stick` (the stick's bottom end, where a hand
+    holds it), and `mask` (its numbers)."""
+    z0 = round(-0.5 * o["height"] - o["stick"], 4)
+    return {"size": [round(width, 4), round(2 * (CARD + MASK_STICK[0]), 4), round(o["height"] + o["stick"], 4)],
+            "origin": "keep", "front": "-Y", "blocks": False, "colliders": [], "slots": dict(roles),
+            "use": {"anchor": [{"name": "stick", "point": [0.0, round(CARD + MASK_STICK[0], 4), z0],
+                                "dir": [0.0, 0.0, -1.0], "normal": [0.0, -1.0, 0.0]}],
+                    "look": [{"name": "face", "point": [0.0, 0.0, 0.0]}]},
+            "mask": {"height": o["height"], "stick": o["stick"], "width": round(width, 4), "picture": o["picture"],
+                     "objects": [f"{name}_card", f"{name}_stick"]}}
+
+
+def card_mesh(plate, seed, uv_front, uv_back):
+    """A card that shows a picture front and back (paper_theatre_stage's crowd): the Plate cut and rolled as any, its
+    faces toward -y material 0 (the front's picture), toward +y material 1 (the back's), its cut edge 2; uv per vertex
+    from `uv_front(V)` on the front's points and `uv_back(V)` on the back's."""
+    m = geo.plate_mesh(plate, seed)
+    V = m.V
+    front = (V[:, 1] < plate.y + 0.5 * plate.thick)[:, None]
+    UV = np.where(front, uv_front(V), uv_back(V))
+
+    def side(F):
+        if not len(F):
+            return np.zeros(0, np.int32)
+        P = V[F[:, :3]]
+        n = np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0])
+        ny = n[:, 1] / np.maximum(np.linalg.norm(n, axis=1), 1e-12)
+        return np.where(ny < -0.7, 0, np.where(ny > 0.7, 1, 2)).astype(np.int32)
+    return geo.Mesh(V, m.Q, m.T, side(m.Q), side(m.T), UV=UV)
+
+
+def _print(name, rgba):
+    """A picture printed on card: its image, on the colour input straight from it."""
+    mean = np.asarray(rgba)[..., :3].reshape(-1, 3).mean(0)
+    return kit.materials.paper_theatre.print(name, kit.image(name, rgba), [kit.srgb_to_linear(float(v)) for v in mean])
+
+
+FLAT = "card and paper: the paper office"
+
+
+def _mats(name, roles, slots, kind):
+    mats = {}
+    for role, spec in roles.items():
+        c = kit.rgb(spec, slots, f"{kind}: {role}")
+        mats[role] = kit.materials.parent_cutout_mats.paper(f"{name}_{role}", c, tuple(min(1.0, 1.1 * v + 0.02) for v in c))
+    return mats
+
+
+def _object(name, meshes, parent, mats, order, loc=(0.0, 0.0, 0.0)):
+    o = kit.mesh_object(name, geo.merge(meshes), parent, lambda i: mats[order[i]], loc=loc)
+    o.rotation_mode = "XYZ"
+    return o
+
+
+def _picture(path, kind="paper_doll_chain"):
+    """The picture file as (h, w, 4) floats, row 0 its top."""
+    return kit.picture(path, f"{kind}: picture")
+
+
+name = kit.name
+root = kit.root
+slots = dict(slots or {})
+O = mask_options(slots)
+roles = kit.roles(slots, MASK_ROLES, "paper_stick_mask")
+mats = _mats(name, roles, slots, "paper_stick_mask")
+rgba, pad = mask_picture(_picture(O["picture"], "paper_stick_mask"))
+alpha = rgba[..., 3]
+mpp, axis, lift = mask_frame(rgba.shape, pad, O["height"])
+outline = card_outline(alpha, alpha[:, ::-1], mpp, axis)
+paper = tuple(float(v) for v in kit.resolve_colour(roles["card_edge"], kit.palette(slots, False)))
+art = _print(f"{name}_print", on_card(rgba, paper))
+plate = _plate("card_edge", ccw(outline), -0.5 * CARD, CARD, SNIP_FINE)
+
+def uv(V):
+    return card_uv(V, mpp, axis, rgba.shape[:2])
+m = card_mesh(plate, kit.seed_of(O["seed"], name, "mask"), uv, uv)
+mesh = geo.Mesh(m.V + (0.0, 0.0, lift), m.Q, m.T, np.where(m.Qm == 2, 1, 0), np.where(m.Tm == 2, 1, 0), UV=m.UV)
+order = [art, mats["card_edge"], mats["wood"]]
+kit.exempt(kit.mesh_object(f"{name}_card", mesh, root, lambda i: order[i]), FLAT)
+_object(f"{name}_stick", stick_meshes(O, 0), root, mats, ("wood",))
+width = float(np.ptp(outline[:, 0]))
+kit.card(mask_card(name, O, roles, width))

@@ -1,5 +1,5 @@
 // needs sample.wgsl
-// mkmmd.remap.kaleido and mkmmd.core.remap.kaleido_coords: the frame folded into n wedges about the centre c, each
+// remap.kaleido and remap.kaleido_coords: the frame folded into n wedges about the centre c, each
 // showing the source wedge about s (mirrored in turn), turned, spun and zoomed. With d = (x - cx, cy - y) (y up):
 //   r = |d|, rel = atan2(d) - off1, folded into the first wedge (mirror: mod(rel, 2a), reflected past a; plain copies:
 //   mod(rel, a)), psi = fold + off2, rho = r * inv_zoom (with a radius R folded back, R - |mod(rho, 2R) - R|), and the

@@ -1,0 +1,507 @@
+"""Bedroom tech props: a spring-arm desk lamp, a radio-cassette player and a compact cassette, for the 80s bedroom (`card =
+"library:desk_lamp"`, `"library:cassette_player"`, `"library:cassette_tape"`).
+
+All three: metres, Z up. The origin is on the support surface (the desk top) under the middle of the base ("floor_center"),
+the front is -Y (the side a person faces). Everything is named `<prop name>_<part>`, builds deterministically (no clock; the
+random picks are seeded from the instance name) and colours only by palette slot (blended in linear light, so a project can
+switch palettes; the dark tones are overlay / surface / base, never black). Materials are procedural Principled shaders for
+EEVEE Next. `[[prop]] slots` may carry options next to the palette (non-colour keys, listed per prop). Every card has the
+usual `size` (exact extent of the visible meshes), `origin`, `front`, `slots`, `use`, `colliders`, plus `bounds`
+{min, max} in the prop frame (the lamp's origin is under its base, its arms reach over one side of it) and, where the prop
+has custom properties on its root, `params` (their default values).
+
+Form. Nothing visible is a box. Small edges: every hard edge (two faces turning by 55 deg or more, convex or concave) is
+rounded by bedroom_tech_geo.soften (a bevel of 0.3-1.5 mm in one or two steps, 3.5 mm on the lamp's cross pieces; the
+new strips are smooth shaded, the flat faces stay flat); parts too thin for a bevel (tape ribbons, hub teeth, spring
+wire, pins) have no hard edges, and a frame whose back is hidden is built open. Big forms: the `form` check counts a
+part as a box when most of its surface faces along three orthogonal axes, bevelled or not, so the player's cabinet and
+the cassette's shell are moulded: real 5-12 mm fillets, domed ends, a dished underside and leaning walls, which keep
+less than 60 % of their surface within 10 deg of three axes (see the cabinet and the shell below). The blockiness audit
+(hard edges = dihedral >= 75 deg) is 0 m on the player and the cassette; on the lamp 0.06 m remain, the straight hook
+legs where each spring wire leaves its rivet.
+
+desk_lamp   an articulated spring-arm desk lamp that owns a warm spot light.
+  Pose: lower arm up and back, upper arm forward, the shade over the desk looking toward -Y, 35 deg below the horizon.
+    pivot (0, 0.012, 0.056); lower arm 0.38 m long, 12 deg back from vertical; elbow (0, 0.091, 0.428); upper arm 0.36 m,
+    3 deg below horizontal; head pivot (0, -0.269, 0.409); bulb centre (0, -0.328, 0.368). Size 0.160 x 0.512 x 0.446
+    (base diameter 0.160, height 0.446 to the elbow knob, the shade's rim 0.402 m in front of the base axis, the lower arm
+    leans 0.11 m behind it: bounds y -0.402 .. +0.110).
+  Options: `paint` = slot name (default "love"; also "iris", "pine", "gold" ...) or "#rrggbb" of the enamel; `power` = the
+    default of the custom property `power` (W).
+  Objects, a chain that can be posed by turning each part about its local X: `base` (weighted disc, felt pad, pivot boss,
+    two cheeks) > `arm_lower` (origin = base pivot, +Z along the arm: two bars, hinge barrels, steel pin, two springs) >
+    `arm_upper` (origin = elbow: forks, elbow knob, springs) > `shade` (origin = bulb centre, +Z toward the socket neck, the
+    opening toward -Z: dome with a rolled lip, enamel outside, glowing pale enamel inside, socket) > `bulb` (frosted glass,
+    emissive, casts no shadow) and `light`. Materials `paint`, `inner`, `steel`, `rubber`, `knob`, `bulb`.
+  Light: `<name>_light`, a SPOT in the shade frame at (0, 0, -0.002) (the bulb), colour of K.light(gold .75, rose .15, text
+    .10) (about 1.0, 0.59, 0.31), spot_size 75 deg, blend 0.5, soft radius 0.03 m, shadows on, energy driven as
+    `power * on`. A Blender spot shines along its local -Z, which is the shade's -Z: with the prop unrotated the beam axis is
+    (0, -0.819, -0.574) in the prop frame (35 deg below the horizon toward -Y). With the bulb 0.368 m over the desk top the
+    axis meets it 0.85 m from the base axis; the pool begins about 0.44 m from the base and runs on, fading, past 1.5 m.
+  Aiming: rotate the prop about Z. yaw 0 looks toward -Y; the beam's horizontal heading is (sin yaw, -cos yaw): yaw 90 ->
+    +X, -90 -> -X, 180 -> +Y. Keep the base about 0.15 m off a wall (the lower arm leans 0.11 m behind it).
+  Custom properties on the root: `power` (60 W, >= 0) the spot's energy at `on` = 1; `on` (1, 0..1) multiplies the spot's
+    energy, the bulb's emission (strength 7) and the glow of the shade's inside (up to 1.8), so keying `on` switches the lamp.
+  Card: use.look `shade` (centre of the opening, 0, -0.362, 0.344) and `bulb` (0, -0.328, 0.368); `lights` ["<name>_light"];
+    four hidden colliders: `col_base` cylinder R 0.080 half_h 0.0136 about the base, `col_arm_lower` / `col_arm_upper`
+    capsules R 0.030 on the arm objects (a (0,0,0), b (0,0,0.38) / (0,0,0.36) in their frames), `col_shade` sphere R 0.0675
+    on the shade. About 33k triangles.
+
+cassette_player   a compact 80s boombox: radio-cassette player, 0.340 x 0.115 x 0.155 on 5 mm feet.
+  Frame: origin = centre of the underside of the feet; size 0.346 x 0.127 x 0.160 (the domed ends reach x = +-0.172, the
+    side switches 1.5 mm further on the right, keys and knobs stand up to 7 mm off the front, the folded antenna 4 mm off
+    the back: bounds x -0.1723 .. +0.1735, y -0.065 .. +0.062); the top face is at z = 0.160.
+  Options: `label` = the colour (slot name or hex) of the label of the cassette in the bay (default "iris").
+  Cabinet (bedroom_tech_cabinet): a closed quad mesh swept along X from the side section (y, z): flat front (y = -0.0575, z
+    0.017 - 0.152), flat top (z = 0.160, y -0.0495 .. +0.0455) and vertical upper back (y = +0.0575, z >= 0.085), fillets of
+    8 mm (front-top) and 12 mm (top-back, front-bottom, back-bottom), a lower back that leans 16 mm in (13 deg) below z =
+    0.085, an underside dished 6 mm in the middle (quartic: horizontal where it meets the fillets), and ends that run out
+    in 5 mm quarter-round rims into a 4 mm parabolic dome (flat sides at x = +-0.168, the domes reach +-0.172). Every arc is
+    sampled with an ease (short segments next to the flat faces), long straight edges are cut every 20 mm so the domes
+    bend smoothly. The bay (a pocket 121 x 75 mm, 22 mm deep, walls leaning 12 deg) and the handle recess (240 x 22.5 mm, 4.5
+    mm deep, walls leaning 15 deg) are cut into the flat front and top.
+  Front, in the front plane y = -0.0575 (x to the right, z up): two speakers (centres x = +-0.1145, z = 0.0845: bezel radius
+    0.0455, cloth radius 0.0405 with six concentric ribs and a centre dome); between them a control column of three dark
+    plates 0.134 wide with 1 mm seams: the dial row (z 0.130 - 0.153: the dial window x -0.0605 .. 0.0175 in a chamfered
+    bezel, a backlit gold scale with ticks and a red pointer, a level meter of two columns of six segments at x 0.0325 /
+    0.0405, an LED at x 0.0555), the cassette door (z 0.049 - 0.129: a countersunk frame round a clear window x +-0.0585, z
+    0.0537 - 0.1245, two hinge knuckles at its foot, a cassette with two white six-tooth hubs and brown tape standing in
+    the pocket behind it) and the key row (z 0.015 - 0.048: five chunky keys at x -0.0551 + 0.0176 k, rec love, play pine,
+    rew and ff iris, stop gold, with their symbols, then three small knobs at x 0.0345 / 0.0455 / 0.0565 with scale dots).
+    Two thin accent stripes (pine, love) run along the foot of the front at z 0.0195 / 0.0221, behind the key plate.
+    Body: silver-grey satin plastic (subtle / text / hl_high), dark trim (overlay / surface), cloth overlay / muted, rubber
+    feet (four, at x +-0.145, y -0.035 / +0.018, standing 9.4 mm tall with their tops inside the dished underside). Sides
+    (built on the end planes and carried onto the domes): a seam, on the right a headphone socket and three slide switches,
+    on the left vent slots. Back: vents on the vertical part, the battery door, rating label and DC socket on the leaning
+    part, a telescopic antenna folded along the back at z 0.1385 with its rounded hinge bar at the right. Top: a handle
+    folded flat in the recess, flush with the top face.
+  Objects: `body` (one mesh: shell, plates, keys, knobs, bezels, details), `grilles`, `glass` (door window and dial glass,
+    clear, casts no shadow), `glow` (dial scale, ticks, LED, meter: emissive), `hinges`, `feet`, `antenna`, `cassette`
+    (opaque parts of the cassette) and `cassette_shell` (its smoky translucent shell, no shadow), the hidden collider
+    `col_body`. Materials `plastic`, `cloth`, `metal`, `rubber`, `glass`, `glow` and the cassette's `cass_*`.
+  Custom property on the root: `glow` (1, 0..1): scales the emission of the dial (strength 0.9 at 1, brightest in the middle
+    of the strip), the LED (strength 1.4) and the lit meter segments (0.9) through drivers; unlit segments keep 5 %.
+  Card: use.look `dial` (-0.0215, -0.060, 0.1415) and `bay` (0, -0.0595, 0.0891); use.surface `dial` (centre (-0.0215, -0.0597,
+    0.143), normal [0, -1, 0], up [0, 0, 1], size [0.072, 0.007]: the part of the strip above its tick marks, for text);
+    use.rest `top` (plane, centre (0, 0, 0.160), normal +Z, size [0.30, 0.09]); one hidden box collider `col_body`
+    (0.340 x 0.115 x 0.160, rnd 0.006). About 24k triangles.
+
+cassette_tape   a compact cassette lying on the desk, 0.100 x 0.0635 x 0.0125.
+  Frame: origin = centre of the underside, the long side along X, the label side up (+Z), the tape openings on the -Y edge.
+  Options: `label` = the label colour: a slot name (love, gold, foam, iris, rose, pine ...) or "#rrggbb". Without it the
+    colour is picked from (love, gold, foam, iris, rose, pine) by the instance name (bedroom_tech_maths.label_index: an md5
+    of the name without its trailing number, plus that number): tape1 ... tape6 get six different colours, any name always
+    gets the same one. The stripes and tabs use the colour's partner accent (love-pine, gold-love, foam-iris, iris-gold,
+    rose-foam, pine-gold), the paper and ink come from text and pine / base.
+  Objects: `shell` (smoky translucent overlay / hl_med plastic with a clear window; casts no shadow so the inside is lit
+    through it) and `body` (the label: a pastel ground, dark / light / accent stripes, two tabs, a paper writing field with
+    ruled lines and two lines of handwriting-like scribble that differ per instance, no text; two white hubs with six teeth
+    and brown tape on them, rollers, the run of tape and the openings on the near edge, three screws). Materials `shell`,
+    `window`, `label`, `hub`, `tape`, `dark`, `steel`. The shell is moulded, not a box: 3.5 mm top and 2.5 mm bottom
+    fillets, side walls leaning 13 deg (the base is 3.9 mm narrower per side than the top of the wall), plan corners of 4.5
+    mm, and a window hole whose wall tapers 14 deg; its size stays 0.100 x 0.0635 x 0.0125 (0.01245 to the label's ink).
+  Card: use.rest `top` (plane, centre (0, 0, 0.0125), normal +Z, size [0.1, 0.0635]: tapes can be stacked), use.look `label`
+    (0, 0.0161, 0.0125); no colliders; the extra key `label` is the colour spec used. About 2.7k triangles."""
+import math
+
+import numpy as np
+
+VC = "vc"                                   # name of the per-corner colour layer
+
+
+def Frame(o, u, v, d):
+    """origin `o`, plane axes `u`, `v` and outward depth axis `d` (unit vectors)."""
+    self = record()
+
+    def pt(u, v, d=0.0):
+        return self.o + self.u * u + self.v * v + self.d * d
+
+    self.pt = pt
+    self.o, self.u, self.v, self.d = geo.vec(o), geo.vec(u), geo.vec(v), geo.vec(d)
+    return self
+
+
+def front_frame(y, z=0.0):
+    """Frame of a face looking toward -Y: u = +X (right), v = +Z (up), depth outward = -Y."""
+    return Frame((0.0, y, z), (1, 0, 0), (0, 0, 1), (0, -1, 0))
+
+
+def top_frame(z, y=0.0):
+    """Frame of a face looking up: u = +X, v = +Y, depth = +Z."""
+    return Frame((0.0, y, z), (1, 0, 0), (0, 1, 0), (0, 0, 1))
+
+
+# ================================================================= outlines
+def rrect(cx, cy, w, h, r, n=5):
+    """Counter-clockwise outline of a rounded rectangle, 4 * (n + 1) points: corner arcs bottom-right, top-right,
+    top-left, bottom-left, n + 1 points each. -> [(u, v)]. The radius is limited to what fits."""
+    hw, hh = w / 2.0, h / 2.0
+    r = max(min(r, hw - 1e-6, hh - 1e-6), 1e-5)
+    pts = []
+    for ccx, ccy, a0 in ((cx + hw - r, cy - hh + r, -90.0), (cx + hw - r, cy + hh - r, 0.0),
+                         (cx - hw + r, cy + hh - r, 90.0), (cx - hw + r, cy - hh + r, 180.0)):
+        for k in range(n + 1):
+            a = math.radians(a0 + 90.0 * k / n)
+            pts.append((ccx + r * math.cos(a), ccy + r * math.sin(a)))
+    return pts
+
+
+def circle(cx, cy, r, n=24):
+    return [(cx + r * math.cos(2 * math.pi * i / n), cy + r * math.sin(2 * math.pi * i / n)) for i in range(n)]
+
+
+# ================================================================= faces
+def make_face(bm, verts, want=None, mat=0, smooth=False, col=None):
+    """A face on `verts`, flipped to look along `want` (a vector, or a callable of the face centre -> vector). None for
+    a degenerate or duplicate face. `col` paints its corners."""
+    if len(set(verts)) < len(verts):
+        return None
+    if callable(want):
+        want = want(bm.centre(verts))
+    return bm.face(verts, mat, smooth, facing=want, **({} if col is None else {VC: col}))
+
+
+def bridge(bm, A, B, want=None, mat=0, smooth=False, col=None, close=True):
+    """Quads between two loops of equal length (the loops may be closed or open)."""
+    n = len(A)
+    out = []
+    for i in range(n if close else n - 1):
+        j = (i + 1) % n
+        out.append(make_face(bm, (A[i], A[j], B[j], B[i]), want, mat, smooth, col))
+    return out
+
+
+def loop_at(bm, fr, pts, d):
+    return [bm.vert(fr.pt(x, y, d)) for x, y in pts]
+
+
+def frame_ring(bm, fr, outer, inner, d_base, d_top, d_in, lip=0.0, n=5, ln=3, mat=0, col=None, inner_mat=None, lip0=0.0,
+               ln0=3, draft=0.0, in_shrink=0.0, closed=True):
+    """A window frame (an annulus solid): outer outline `outer` = (cx, cy, w, h, r) rises from d_base to d_top, the flat top
+    runs to the opening `inner` = (cx, cy, w, h, r), whose wall goes down to depth d_in (may be below d_base: a deep bezel);
+    the underside closes the ring unless `closed` is False (a frame whose back is hidden: no hard edge there). The outer top
+    edge has a fillet `lip` (ln steps), the outer bottom edge one of `lip0` (ln0 steps); `draft` leans the outer wall: it is
+    `draft` m inset at the bottom of the wall, full size at its top. `in_shrink` moves the lower edge of the opening wall in
+    by that much per side (negative: out), so the wall is not vertical. Returns the top faces."""
+    im = mat if inner_mat is None else inner_mat
+    ocx, ocy, ow, oh, orr = outer
+    icx, icy, iw, ih, irr = inner
+    c_out = fr.pt(ocx, ocy, 0.0)
+    c_in = fr.pt(icx, icy, 0.0)
+
+    def o_out(c):
+        v = c - c_out
+        return v - fr.d * v.dot(fr.d)
+
+    def o_in(c):
+        v = c_in - c
+        return v - fr.d * v.dot(fr.d)
+
+    def oring(inset, d):
+        return loop_at(bm, fr, rrect(ocx, ocy, ow - 2 * inset, oh - 2 * inset, max(orr - inset, 1e-4), n), d)
+
+    def iring(d, shrink=0.0):
+        return loop_at(bm, fr, rrect(icx, icy, iw - 2 * shrink, ih - 2 * shrink, max(irr - shrink, 1e-4), n), d)
+
+    prof = []                                          # (inset, depth, smooth, side) of the outer rings; side +1 top, -1 bottom
+    if lip0 > 0.0:
+        prof.append((draft + lip0, d_base, False, -1))
+        for k in range(1, ln0 + 1):
+            ps = 0.5 * math.pi * k / ln0
+            prof.append((draft + lip0 * (1.0 - math.sin(ps)), d_base + lip0 * (1.0 - math.cos(ps)), True, -1))
+    else:
+        prof.append((draft, d_base, False, -1))
+    prof.append((0.0, d_top - lip, False, 0))
+    if lip > 0.0:
+        for k in range(1, ln + 1):
+            ph = 0.5 * math.pi * k / ln
+            prof.append((lip * (1.0 - math.cos(ph)), d_top - lip + lip * math.sin(ph), True, 1))
+    base = oring(*prof[0][:2])
+    prev = base
+    for inset, d, sm, side in prof[1:]:
+        cur = oring(inset, d)
+        bridge(bm, prev, cur, (lambda c, s=side: o_out(c) + fr.d * s) if sm else o_out, mat, sm, col)
+        prev = cur
+    top_in = iring(d_top)
+    tops = bridge(bm, prev, top_in, fr.d, mat, False, col)
+    bot_in = iring(d_in, in_shrink)
+    bridge(bm, top_in, bot_in, o_in, im, False, col)
+    if closed:
+        bridge(bm, bot_in, base, -fr.d, mat, False, col)
+    return tops
+
+
+def flat_quad(bm, fr, cx, cy, w, h, d, mat=0, col=None, r=0.0, n=3):
+    """A flat rectangle (rounded when r > 0) facing +d at depth d: an n-gon face."""
+    pts = rrect(cx, cy, w, h, r, n) if r > 0 else [(cx + w / 2, cy - h / 2), (cx + w / 2, cy + h / 2),
+                                                   (cx - w / 2, cy + h / 2), (cx - w / 2, cy - h / 2)]
+    return make_face(bm, loop_at(bm, fr, pts, d), fr.d, mat, False, col)
+
+
+def flat_disc(bm, fr, cx, cy, r, d, n=24, mat=0, col=None):
+    return make_face(bm, loop_at(bm, fr, circle(cx, cy, r, n), d), fr.d, mat, False, col)
+
+
+def ribbon(bm, fr, pts, width, d, mat=0, col=None):
+    """A flat strip of constant width along the 2D polyline `pts` at depth d, facing +d (a pen stroke)."""
+    n = len(pts)
+    left, right = [], []
+    for i in range(n):
+        a = pts[max(i - 1, 0)]
+        b = pts[min(i + 1, n - 1)]
+        tx, ty = b[0] - a[0], b[1] - a[1]
+        ln = math.hypot(tx, ty) or 1.0
+        nx, ny = -ty / ln * width / 2, tx / ln * width / 2
+        left.append(bm.vert(fr.pt(pts[i][0] + nx, pts[i][1] + ny, d)))
+        right.append(bm.vert(fr.pt(pts[i][0] - nx, pts[i][1] - ny, d)))
+    out = []
+    for i in range(n - 1):
+        out.append(make_face(bm, (right[i], right[i + 1], left[i + 1], left[i]), fr.d, mat, False, col))
+    return out
+
+
+# ================================================================= placing round parts
+def put(dst, src, loc=(0, 0, 0), rot=None, scale=1.0):
+    """Append the polygons `src` to `dst` transformed by rotation (a matrix, default none), uniform scale and `loc`; colour
+    layers are kept."""
+    geo.bm_append(dst, src, geo.translation(loc) @ (rot if rot is not None else np.eye(4)) @ geo.scaling(scale))
+
+
+def soften(bm, width, segments=2, angle=55.0, smooth=True):
+    """Round the hard edges of the solids in `bm`: every edge shared by two faces whose normals differ by `angle` degrees or
+    more (convex or concave) is beveled `width` m wide in `segments` steps (clamped so neighbouring bevels never overlap); the
+    new faces are smooth shaded, the flat faces stay flat. Returns the number of edges beveled."""
+    # the roundings are of material 0 whatever they round, as Blender's operator leaves them
+    return bm.bevel(width, segments, angle=angle, clamp=True, smooth=smooth, mat=0)
+
+
+# ================================================================= label colours
+LABEL_SLOTS = ("love", "gold", "foam", "iris", "rose", "pine")      # the palette slots a tape label is picked from
+
+
+def label_index(name, n=len(LABEL_SLOTS)):
+    """Stable index into LABEL_SLOTS for an instance name. A trailing number steps through the list (tape1, tape2, ...
+    get consecutive colours, so a scatter of up to six tapes never repeats one); the rest of the name picks the start
+    with an md5 digest (not Python's randomised hash), so a name always gets the same colour in every run."""
+    base = name.rstrip("0123456789")
+    return (md5(base)[0] + int(name[len(base):] or 0)) % n
+
+
+def seed_of(name):
+    """Stable 32-bit seed from a name (for random.Random)."""
+    return md5(name)[1]
+
+
+# ================================================================= handwriting-like scribble
+def scribble(rng, width, height, lines=2, size=0.0030, step=0.0005):
+    """Strokes that look like a line or two of cursive handwriting without being text: words of looped, wavy curves
+    on baselines. Returns a list of polylines [(x, y), ...] inside [0, width] x [0, height] (metres, y up). `size`
+    is the x-height; the strokes lean right and loop on the ascenders."""
+    out = []
+    pitch = height / max(lines, 1)
+    for ln in range(lines):
+        base = pitch * (ln + 0.28)
+        x = rng.uniform(0.0, 0.08) * width
+        limit = width * (0.97 if ln == 0 else rng.uniform(0.55, 0.9))      # the last line stops short
+        while x < limit - 0.012:
+            n_letters = rng.randint(3, 8)
+            wlen = min(n_letters * size * rng.uniform(0.85, 1.15), limit - x)
+            if wlen < 0.006:
+                break
+            pts = []
+            steps = max(int(wlen / step), 8)
+            om = 2.0 * math.pi * n_letters / wlen                 # loops per metre
+            ph = rng.uniform(0.0, 2.0 * math.pi)
+            asc = [rng.random() < 0.28 for _ in range(n_letters + 1)]
+            for i in range(steps + 1):
+                s = i / steps
+                xx = x + wlen * s
+                k = min(int(s * n_letters), n_letters)
+                loop = size * 0.30 * math.cos(om * wlen * s + ph)           # backward loop of the stroke: x wiggle
+                yy = base + size * (0.5 + 0.5 * math.sin(om * wlen * s + ph + 1.1)) * (1.9 if asc[k] else 1.0)
+                pts.append((min(max(xx + loop, 0.0), width), min(max(yy, 0.0), height)))
+            out.append(pts)
+            x += wlen + size * rng.uniform(1.2, 2.2)                # a space
+    return out
+
+
+def new_rng(name, salt=""):
+    return random.Random(seed_of(name + salt))
+
+
+W, D, T = 0.100, 0.0635, 0.0125            # the cassette (x, y, z); the label's ink is the top
+ZS = T - 0.00025                            # top face of the shell (decals stand on it, up to T)
+CORNER = 0.0045                             # plan corner radius of the shell
+LIP_TOP, LIP_BOT, DRAFT = 0.0035, 0.0025, 0.0016    # edge fillets of the shell (top, bottom) and the lean of its side walls
+LABEL = (-0.046, 0.046, 0.0030, 0.0292)     # label sticker rectangle on the top face: x0, x1, y0, y1
+WINDOW = (-0.0265, 0.0265, -0.0185, 0.0005)         # clear window below the label
+HUB_X, HUB_Y = 0.0210, -0.0090              # hub centres (+-HUB_X, HUB_Y)
+HUB_R, HUB_HOLE = 0.0056, 0.0031            # hub outer radius and the radius of its toothed bore
+PACK_L, PACK_R = 0.0132, 0.0104             # radius of the tape wound on the left and right hub
+ROLLER_X, ROLLER_Y, ROLLER_R = 0.0300, -0.0268, 0.0033
+TAPE_Y = -0.0299                            # the exposed run of tape along the front edge
+ACCENT_PAIR = {"love": "pine", "gold": "love", "foam": "iris", "iris": "gold", "rose": "foam", "pine": "gold"}
+
+
+def accent(K, spec):
+    """(rgba, slot name or None) of a label colour spec: a palette slot name, or a '#rrggbb' value."""
+    if isinstance(spec, str) and spec.startswith("#"):
+        return (*kit.linear(spec), 1.0), None
+    return K.slot(spec), spec
+
+
+def label_spec(K, name):
+    """The label colour spec of a tape: slots['label'] when given, else picked from M.LABEL_SLOTS by the instance
+    name (see M.label_index)."""
+    given = K.slots.get("label")
+    if given:
+        return given
+    return LABEL_SLOTS[label_index(name)]
+
+
+def colours(K, spec):
+    """The colours of one cassette: shell smoke, label ground / dark stripe / light stripe / second accent / paper /
+    ink / rules, hub white, tape brown, floor. `spec`: the label colour (see label_spec)."""
+    a, slot = accent(K, spec)
+    other = K.slot(ACCENT_PAIR.get(slot, "gold"))
+    paper = K.blend(text=.9, rose=.1)
+    dark = kit.mix(a, K.slot("base"), 0.72)
+    return record(
+        smoke=K.blend(overlay=.55, hl_med=.45), glass=K.blend(hl_high=.6, text=.4),
+        ground=kit.mix(a, K.slot("text"), 0.20), dark=dark, light=K.blend(text=.9, gold=.1), second=other,
+        paper=paper, ink=K.blend(pine=.30, base=.70), rule=kit.mix(paper, K.slot("subtle"), 0.55),
+        hub=K.blend(text=.9, gold=.05, rose=.05), tape=K.blend(k=.55, base=.80, gold=.12, rose=.08),
+        floor=K.blend(surface=.7, base=.3), steel=K.blend(subtle=.5, text=.5), accent=a)
+
+
+# ================================================================= mesh
+def _paint_label(bm, fr, C, rng):
+    """The printed label on the top face: pastel ground, stripes, a paper writing field with ruled lines and a
+    handwriting-like scribble (no text), at depths just above the shell."""
+    x0, x1, y0, y1 = LABEL
+    d0 = ZS + 0.00005
+    step = 0.00005
+    cx, cy, w, h = (x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0
+    flat_quad(bm, fr, cx, cy, w, h, d0, 0, C.ground, r=0.0008)
+    # stripes along the lower edge of the label: dark, light, second accent
+    sy = y0
+    for hh, col in ((0.0014, C.dark), (0.0006, C.light), (0.0018, C.second)):
+        flat_quad(bm, fr, cx, sy + hh / 2, w, hh, d0 + step, 0, col)
+        sy += hh
+    # a small second-accent tab at the top right corner of the label, a dark one at the left
+    flat_quad(bm, fr, x1 - 0.0075, y1 - 0.0033, 0.0100, 0.0042, d0 + step, 0, C.second, r=0.0010)
+    flat_quad(bm, fr, x0 + 0.0050, y1 - 0.0033, 0.0060, 0.0042, d0 + step, 0, C.dark, r=0.0010)
+    # writing field
+    fx0, fx1, fy0, fy1 = x0 + 0.0045, x1 - 0.0045, y0 + 0.0075, y1 - 0.0075
+    flat_quad(bm, fr, (fx0 + fx1) / 2, (fy0 + fy1) / 2, fx1 - fx0, fy1 - fy0, d0 + step, 0, C.paper, r=0.0005)
+    n_rules = 3
+    for i in range(n_rules):
+        yy = fy0 + (fy1 - fy0) * (i + 0.8) / (n_rules + 0.1)
+        flat_quad(bm, fr, (fx0 + fx1) / 2, yy, fx1 - fx0 - 0.002, 0.00022, d0 + 2 * step, 0, C.rule)
+    # scribble on the field: two lines of cursive-like strokes in ink
+    sx0, sy0 = fx0 + 0.0020, fy0 + 0.0008
+    for pts in scribble(rng, fx1 - fx0 - 0.0040, fy1 - fy0 - 0.0016, lines=2, size=0.0028):
+        ribbon(bm, fr, [(sx0 + p[0], sy0 + p[1]) for p in pts], 0.00034, d0 + 3 * step, 0, C.ink)
+
+
+def _hub(bm, x, y):
+    """One reel hub: a white tube standing from the floor to just under the window, with six flat white teeth reaching over
+    its bore (thin tabs: no edges to round)."""
+    zt, zb = T - 0.0013, 0.0016
+    b = geo.Poly()
+    geo.bm_lathe(b, [(HUB_HOLE, zb), (HUB_R, zb), (HUB_R, zt), (HUB_HOLE, zt), (HUB_HOLE, zb)], segs=16, mat=1, uv=False)
+    for k in range(6):
+        a = 2 * math.pi * k / 6
+        c, s = math.cos(a), math.sin(a)
+        r0, r1, w = HUB_HOLE + 0.0004, HUB_HOLE - 0.0010, 0.0007            # a tab: base on the rim, tip toward the axis
+        tab = [(r0 * c - w * s, r0 * s + w * c, zt), (r0 * c + w * s, r0 * s - w * c, zt), (r1 * c, r1 * s, zt)]
+        b.face([b.vert(p) for p in tab], 1)
+    put(bm, b, loc=(x, y, 0.0))
+
+
+def _pack(bm, x, y, r):
+    """Tape wound on a hub: a brown ring from the hub to radius r (a visible rim, a groove-less side)."""
+    z0, z1 = 0.0034, 0.0080
+    b = geo.Poly()
+    geo.bm_lathe(b, [(HUB_R, z0), (r, z0), (r, z1), (HUB_R, z1)], segs=28, mat=2, uv=False)
+    put(bm, b, loc=(x, y, 0.0))
+
+
+def _tape_run(bm, p0, p1, z0=0.0034, z1=0.0072):
+    """A length of tape standing on edge between two points: one open face (a ribbon: it has no edges to round)."""
+    bm.face([bm.vert((p0[0], p0[1], z0)), bm.vert((p1[0], p1[1], z0)), bm.vert((p1[0], p1[1], z1)), bm.vert((p0[0], p0[1], z1))], 2)
+
+
+def build_cassette(K, C, rng, with_label=True):
+    """The cassette as two bmeshes in the prop frame: (shell, body), materials as in the module docstring (`vc` corner
+    colours on the label and the dark parts)."""
+    shell = geo.Poly()
+    bm = geo.Poly()
+    fr = top_frame(0.0)
+    wx0, wx1, wy0, wy1 = WINDOW
+    grey = (0.5, 0.5, 0.5, 1.0)
+    # shell: a plate with the window hole through the top (its wall tapers in), and the clear window a little below the top
+    # face. Every edge is a real fillet and the side walls lean (13 deg), so no face of the shell stands on a box axis.
+    frame_ring(shell, fr, (0.0, 0.0, W, D, CORNER), ((wx0 + wx1) / 2, (wy0 + wy1) / 2, wx1 - wx0, wy1 - wy0, 0.0012),
+                 0.0, ZS, 0.0, lip=LIP_TOP, n=4, ln=4, mat=0, col=grey, lip0=LIP_BOT, ln0=3, draft=DRAFT, in_shrink=0.0030)
+    flat_quad(shell, fr, (wx0 + wx1) / 2, (wy0 + wy1) / 2, wx1 - wx0, wy1 - wy0, ZS - 0.0004, 1, grey, r=0.0012)
+    # inside: floor plate, hubs with their tape, rollers and the run of tape across the front
+    flat_quad(bm, fr, 0.0, 0.0, W - 0.0050, D - 0.0050, 0.0014, 3, grey, r=0.0022)
+    for sgn, r in ((-1, PACK_L), (1, PACK_R)):
+        _pack(bm, sgn * HUB_X, HUB_Y, r)
+        _hub(bm, sgn * HUB_X, HUB_Y)
+    for sgn in (-1, 1):
+        b = geo.Poly()
+        geo.bm_lathe(b, [(0.0, 0.0016), (ROLLER_R, 0.0016), (ROLLER_R, 0.0090), (0.0, 0.0090)], segs=14, mat=3, uv=False)
+        put(bm, b, loc=(sgn * ROLLER_X, ROLLER_Y, 0.0))
+    soften(bm, 0.0004, segments=1)           # the solid parts (a 0.4 mm chamfer); the pins and the tape ribbons below have none
+    for sgn in (-1, 1):
+        b = geo.Poly()
+        geo.bm_lathe(b, [(0.0, 0.0016), (0.0006, 0.0016), (0.0009, 0.0020), (0.0009, 0.0098), (0.0006, 0.0102), (0.0, 0.0102)],
+                 segs=12, mat=4, uv=False)
+        put(bm, b, loc=(sgn * ROLLER_X, ROLLER_Y, 0.0))
+    # tape path: pack -> roller -> along the front edge (round the rollers' near side) -> roller -> pack
+    for sgn, r in ((-1, PACK_L), (1, PACK_R)):
+        _tape_run(bm, (sgn * (HUB_X + 0.0025), HUB_Y - r * 0.99), (sgn * ROLLER_X, ROLLER_Y + ROLLER_R * 0.9))
+    _tape_run(bm, (-ROLLER_X, TAPE_Y + 0.0002), (ROLLER_X, TAPE_Y + 0.0002))
+    # the near (-Y) edge: openings for the rollers and the head and the run of tape, just behind the shell's wall (seen
+    # through it), so the cassette keeps its 63.5 mm depth
+    fy = front_frame(-D / 2)
+    for sgn in (-1, 1):
+        flat_quad(bm, fy, sgn * ROLLER_X, 0.0063, 0.0090, 0.0064, -0.00030, 3, grey, r=0.0012)
+    flat_quad(bm, fy, 0.0, 0.0063, 0.0200, 0.0068, -0.00030, 3, grey, r=0.0006)
+    flat_quad(bm, fy, 0.0, 0.0063, 0.0640, 0.0010, -0.00020, 2)
+    if with_label:
+        _paint_label(bm, fr, C, rng)
+    # three small screws on the top face below the window
+    for sx in (-0.0455, 0.0, 0.0455):
+        flat_disc(bm, fr, sx, -0.0262, 0.0017, ZS + 0.00004, 12, 3, grey)
+    soften(shell, 0.0005)
+    return shell, bm
+
+
+def _bounds(seen):
+    """Exact (min, max) of the visible meshes' vertices in the prop frame -> (size, {"min", "max"}); `seen`: (matrix, vertices) of
+    each. The origin of the lamp is not the centre of its footprint, so the card also carries the extent on each side."""
+    V = np.concatenate([moved(M_, V_) for M_, V_ in seen])
+    lo, hi = V.min(axis=0), V.max(axis=0)
+    r5 = lambda v: [round(float(x), 5) for x in v]            # 0.01 mm: a cassette's 0.0635 must stay 0.0635 (stacking)
+    return r5(hi - lo), {"min": r5(lo), "max": r5(hi)}
+
+
+name = kit.name
+root = kit.root
+K = kit.Kit(name, root, slots)
+spec = label_spec(K, name)
+C = colours(K, spec)
+rng = new_rng(name, "label")
+shell_bm, body_bm = build_cassette(K, C, rng)
+shell_m, body_m = kit.materials.bedroom_tech_tape.cassette_materials(K, C)
+K.to_obj("body", body_bm, body_m)
+K.to_obj("shell", shell_bm, shell_m).visible_shadow = False
+x0, x1, y0, y1 = LABEL
+use = {"rest": [{"name": "top", "type": "plane", "center": [0.0, 0.0, T], "normal": [0, 0, 1],
+                 "size": [W, D]}],
+       "look": [{"name": "label", "point": [0.0, round((y0 + y1) / 2, 4), T]}]}
+size, bounds = _bounds([(np.eye(4), body_bm.V), (np.eye(4), shell_bm.V)])
+kit.card(K.card(use=use, colliders=[], origin="floor_center", front="-Y", size=size, bounds=bounds, label=spec))

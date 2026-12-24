@@ -1,0 +1,434 @@
+"""Bedroom decor props: `poster_80s`, `alarm_clock`, `bedroom_nightstand`, `wall_shelf`.
+
+Conventions. Metres, Z up, floor z = 0, front = local -Y (the side a person faces), everything named `<name>_<part>`,
+colours only from palette slots (blended in linear light; `paper` / `ink` = the brightest / darkest neutral slot of the
+palette), built deterministically (random choices come from the instance name or `seed`). Builder options are
+non-colour keys of `[[prop]] slots`. Hidden helpers are empties or objects flagged `mk_collider` (not rendered, not part
+of the card's `size`). Procedural materials only, no image files; for EEVEE.
+
+poster_80s - a printed paper poster on a wall. Frame: origin = the centre of the sheet on the wall plane (the wall is
+y = 0), the sheet faces -Y, +Z up, +X right as seen from the room ("wall_center", as cafe_poster). The sheet is slightly
+bowed paper whose mean plane stands ~3 mm off the wall (1.2 mm at a fixing, up to ~5 mm between). Options (slots):
+  style    sunset_grid (default) | memphis | trio | car | sunburst
+             sunset_grid  synthwave: striped sun behind faceted mountains with a neon ridge line, stars, a perspective
+                          neon grid floor (foam / iris), chrome logotype blocks, keyline
+             memphis      pale field with terrazzo specks and confetti, flat stickers with drop shadows and pattern
+                          fills (zigzags, hex dots, stripes, checker, triangle), squiggle, rainbow arcs
+             trio         a circle, a triangle and a square mixing light over concentric rings, sparkles, a chrome
+                          logotype and rows of small print (abstract blocks: no readable text anywhere)
+             car          a low wedge coupe in side view (dark body, lit roof edge, tinted glass, wheels, head and tail
+                          light) on a road against banded sunset stripes and a pale sun, chrome title
+             sunburst     banded sun on the horizon, rays, glints on the sea, two palm silhouettes (overlay)
+  width, height  sheet size in metres (default 0.50 x 0.70; 0.60 x 0.90 and 0.40 x 0.30 work: the layout adapts to the
+                 aspect)
+  margin   white paper margin around the print, metres (default 0)
+  mount    pins (default: four push-pins at the corners, `<name>_pin1..4`) | tape (two strips across the top corners,
+           `<name>_tape1..2`, the free end curls out) | none
+  folds    cross (default: one vertical and one horizontal crease, faint) | thirds (two letter folds) | none
+  torn     corners torn off: "TR", "TL,BR", ["BL"] ... (default none; pins / tape are left out at a torn corner)
+  variant  colourway: 0 as drawn, 1 warm <-> cool slots swapped, 2 rotated (a re-assignment of the accent slots)
+  seed     changes the random layout (mountain ridge, ...);   accent  slot name of the pins / tape (default by name)
+The print is shader-node maths (`bedroom_decor_prints`, compiled by `bedroom_decor_nodes`): resolution independent,
+anti-aliased, with a faint warm paper cast, fibre grain and bump, softly worn creases, and a printed-look sheen: the ink
+is a little glossier than the bare paper (no emission). The designs are mid-value with bright accents (checked on
+rose-pine-moon: nothing near-black, readable at 2-3 m under a weak light).
+  Objects: `<name>_print` (material `<name>_paper`), `<name>_pin1..4` (materials `_pin`, `_needle`) or
+  `<name>_tape1..2` (`_tape`), empties `<name>_TL / TR / BR / BL` (the sheet's corners on its front face).
+  Card: origin "wall_center", front "-Y"; use.anchor TL TR BR BL; use.surface `print` (centre = the sheet's centre on its
+  front face, normal [0, -1, 0], up [0, 0, 1], size [width, height]); use.look `print`; no colliders; extra keys `style`
+  and `printed` (size of the printed area).
+
+alarm_clock - a bedside digital alarm clock, 0.16 x 0.07 x 0.07 m. Frame: origin on the table under the centre of the
+footprint ("floor_center"), the display faces -Y (the face leans back 15 degrees). Options: `time` "HH:MM" or "H:MM"
+(default "02:47"; a one-digit hour leaves the first digit blank), `led` slot of the lit segments (default love; gold
+works), `light` watts of the small point light that spills the display's glow on the table (default 0.2, 0 = none).
+Objects: `_shell` (moulded pale case: the side profile with fillets of 3 / 9 / 11 / 5.5 mm, both ends rolled over by 10 mm,
+one cage from `bedroom_decor_soft.clock_shell`), `_plinth` (rolled slab, plan corners 14 mm), `_stripe`, `_feet` (domes),
+`_plate` and `_glass` (display plate and
+smoked pane) on the empty `_face`, `_seg_on` / `_seg_off` (lit segments are emissive meshes; unlit ones glow faintly),
+`_colon`, `_alarm_led`, `_btn1/2` (gold, iris), `_grille`, `_slot` / `_knob` (alarm slider), `_col_body` (collider), light
+`_light`. Custom properties on the root, all keyable: `glow` (gain of the display's emission and of the light, 0..4,
+default 1), `colon` (0/1, the colon's lit state: key it to blink), `alarm` (0/1: alarm LED and the slider knob, driven).
+Card: use.look `display` (a point 3.6 mm in front of the plate), use.surface `display` (centre, normal
+[0, -0.964, 0.266], up [0, 0.266, 0.964], size [0.132, 0.042]); one box collider (rnd 4 mm); extra keys `time` and
+`properties`.
+
+bedroom_nightstand - a small Memphis bedside cabinet, 0.40 x 0.35 x 0.55 m, origin on the floor under the centre
+("floor_center"), the drawer faces -Y. Moulded, not boxy (`form` score 0.02): every slab is a `bedroom_decor_soft.soft_slab`,
+a plan outline with large corner radii and both rims rolled over. Parts: `_top` (terrazzo laminate, 25 mm, plan corners
+45 mm, bullnose teal edge), `_body` (drawer carcass z 0.405-0.525, plan corners 50 mm, rims rolled 26 / 22 mm), `_reveal`,
+`_drawer` (a crowned pad, 4 mm crown, rolled rim; pink front with an iris triangle, gold zigzags and a foam dot patch: a
+procedural
+pattern in object metres), `_pull` (gold tube), `_legs` (four splayed teal tubes), `_feet` (metal caps), `_shelf` (iris
+board at z 0.20), colliders `_col_top` (the slab) and `_col_body` (the drawer unit). The drawer is fixed (closed).
+Card: use.rest `top` (plane, centre [0, 0, 0.55], normal +Z, size [0.40, 0.35]) and `shelf` (plane at z 0.209, size
+[0.304, 0.253]); use.look `top`; 2 box colliders (rnd 4 mm). No options. The pull stands 7 mm proud of the slab's front
+(visible size 0.40 x 0.357 x 0.55).
+
+wall_shelf - a floating wall shelf with things on it. Frame: origin = the centre of the board's top-back edge on the wall
+plane ("wall_center", the wall is y = 0): the board is x -0.40..0.40, y -0.20..0, z -0.03..0 (its top is z = 0), front
+-Y, +Z up. Option `seed` (default 0) varies the books. Parts: `_board` (pale lacquer, teal front edge, no visible
+brackets), `_books` (nine real books in one mesh at the LEFT end, x -0.37..-0.06, 15-27 cm tall: a round spine, boards
+a little larger than the page block, a bowed fore-edge, bands and a label printed on the curved spine, a few pulled out
+by up to 7 mm, the last one leaning on its neighbour), `_tapes` (four compact cassettes 100 x 63.5 x 12.5 mm lying flat
+in a stack, rounded shells, coloured printed spines, the top one with label, window and hubs; x about -0.04..0.07, 5 cm
+tall), `_ornament` (a Memphis totem: rounded cylinder, ball, soft-tipped cone, at x 0.345, 12 cm tall),
+colliders `_col_board`, `_col_books`. Card: use.rest `top` (the whole board: centre [0, -0.10, 0], size [0.80, 0.20]) and
+`free` (the stretch NOT taken by the books, tapes and totem, x 0.10..0.30: centre [0.20, -0.10, 0], size [0.20, 0.17]:
+put the clock or another small prop there); use.look `top`; 2 box colliders; extra key `zones` (x ranges of books, tapes,
+ornament, free). The books stand with their backs 12 mm in front of the wall."""
+import math
+
+import numpy as np
+
+# ================================================================= wall shelf
+# Frame: origin at the centre of the board's top-back edge on the wall plane (y = 0), +Z up, the shelf sticks out toward
+# -Y; the board's top is z = 0.
+SH_W, SH_D, SH_T = 0.80, 0.20, 0.030
+BOOK_SLOTS = ("iris", "love", "gold", "pine", "foam", "rose", "overlay", "muted", "hl_high")
+TAPE_SLOTS = ("love", "foam", "gold", "iris")
+TAPE_W, TAPE_D, TAPE_H = 0.110, 0.070, 0.015
+ORN_X = 0.345
+
+
+def shelf_layout(seed=0):
+    """Deterministic contents of the shelf: a row of books at the left end (the last one leaning on its neighbour), a
+    stack of cassettes, a small totem at the right end and the free stretch of board between. Returns
+    {books: [{x, w, h, d, slot, lean_deg, bands}], tapes: [{x, y, yaw, slot}], ornament_x, free: (x0, x1), books_x: (x0, x1),
+    tapes_x: (x0, x1)}; x of a book is its left side, books stand on z = 0 with their spines toward -Y."""
+    rng = random.Random(seed * 7919 + 11)
+    books, x = [], -SH_W / 2 + 0.030
+    for i in range(9):
+        w = rng.uniform(0.016, 0.038)
+        h = rng.uniform(0.17, 0.27) if i < 8 else rng.uniform(0.15, 0.19)
+        books.append({"x": x, "w": w, "h": h, "d": rng.uniform(0.130, 0.165), "slot": BOOK_SLOTS[(i * 4 + rng.randrange(3)) % len(BOOK_SLOTS)],
+                      "lean_deg": 0.0, "bands": rng.choice((1, 2, 2, 3))})
+        x += w + 0.0012
+    last = books[-1]
+    last["x"] += 0.040                                           # leave a gap at the foot, the top rests on the neighbour
+    last["lean_deg"] = math.degrees(math.atan2(0.040, 0.92 * last["h"]))
+    books_x = (books[0]["x"], max(b["x"] + b["w"] for b in books))
+    tx = books_x[1] + 0.075
+    tapes = [{"x": tx + rng.uniform(-0.004, 0.004), "y": -0.105 + rng.uniform(-0.006, 0.006), "yaw": rng.uniform(-4.0, 4.0),
+              "slot": TAPE_SLOTS[i % len(TAPE_SLOTS)]} for i in range(4)]
+    tapes_x = (tx - TAPE_W / 2 - 0.004, tx + TAPE_W / 2 + 0.004)
+    free = (tapes_x[1] + 0.025, ORN_X - 0.045)
+    return {"books": books, "tapes": tapes, "ornament_x": ORN_X, "free": free, "books_x": books_x, "tapes_x": tapes_x}
+
+
+# ================================================================= rounded outlines, books and cassettes
+CASSETTE = (0.1004, 0.0635, 0.0125)                 # a compact cassette lying flat: x, y (spine at -y), z (as cassette_tape)
+CASSETTE_CORNER = 0.0028                            # plan corner radius of its shell
+BOOK_COVER_T = 0.0022                               # thickness of a book's cover boards
+BOOK_OVER = 0.0025                                  # the covers overhang the page block by this much (head, tail, fore-edge)
+
+
+def rounded_poly(pts, radii, n=6):
+    """Polygon `pts` [(u, v)] with corner i rounded by radii[i] (a float for all; 0 keeps a corner sharp). A radius that
+    does not fit between its neighbours' tangent points is reduced. Returns the outline, n segments per arc."""
+    out, m = [], len(pts)
+    for i, (px, py) in enumerate(pts):
+        r = radii[i] if hasattr(radii, "__len__") else radii
+        ax, ay = pts[i - 1]
+        bx, by = pts[(i + 1) % m]
+        ux, uy, vx, vy = ax - px, ay - py, bx - px, by - py
+        lu, lv = math.hypot(ux, uy), math.hypot(vx, vy)
+        ux, uy, vx, vy = ux / lu, uy / lu, vx / lv, vy / lv
+        ang = math.acos(max(-1.0, min(1.0, ux * vx + uy * vy)))             # interior angle at the corner
+        if r <= 0.0 or ang < 1e-6 or abs(ang - math.pi) < 1e-6:
+            out.append((px, py))
+            continue
+        t = min(r / math.tan(ang / 2), 0.45 * min(lu, lv))
+        r = t * math.tan(ang / 2)
+        bxs, bys = ux + vx, uy + vy
+        lb = math.hypot(bxs, bys)
+        cx, cy = px + bxs / lb * r / math.sin(ang / 2), py + bys / lb * r / math.sin(ang / 2)
+        a1 = math.atan2(py + uy * t - cy, px + ux * t - cx)
+        a2 = math.atan2(py + vy * t - cy, px + vx * t - cx)
+        da = (a2 - a1 + math.pi) % (2.0 * math.pi) - math.pi                # the short way round
+        out += [(cx + r * math.cos(a1 + da * k / n), cy + r * math.sin(a1 + da * k / n)) for k in range(n + 1)]
+    return out
+
+
+def rounded_rect(hw, hh, r, n=5):
+    """Counter-clockwise outline of a rectangle (half sizes hw, hh) with corner radius r."""
+    return rounded_poly([(hw, hh), (-hw, hh), (-hw, -hh), (hw, -hh)], r, n)
+
+
+def book_sag(w):
+    """How far the rounded spine bulges beyond the ends of the covers (m)."""
+    return min(0.0065, 0.24 * w)
+
+
+def _spine_circle(w, d):
+    s = book_sag(w)
+    R = (w * w / 4.0 + s * s) / (2.0 * s)
+    return R, w / 2.0, -d + R                                                # radius, centre x, centre y
+
+
+def spine_point(w, d, x, off=0.0):
+    """Point of a book's spine curve at x across its thickness (0..w), pushed outward by `off`: (x, y). The book stands
+    with its fore-edge at y = 0 and the spine toward -y (the outermost point is y = -d)."""
+    R, cx, cy = _spine_circle(w, d)
+    dx = x - cx
+    s = math.sqrt(max(R * R - dx * dx, 0.0))
+    return x + dx / R * off, cy - s - s / R * off
+
+
+def book_case_outline(w, d, tc=BOOK_COVER_T, n=10):
+    """Counter-clockwise top view of the book's case (front board, round spine, back board): a U-shaped outline with
+    open fore-edge; boards `tc` thick, the spine a circular arc."""
+    R, cx, cy = _spine_circle(w, d)
+    outer = [spine_point(w, d, w * k / n) for k in range(n + 1)]
+    R2 = R - tc
+    inner = []
+    for k in range(n + 1):
+        x = (w - tc) + (2.0 * tc - w) * k / n
+        inner.append((x, cy - math.sqrt(max(R2 * R2 - (x - cx) ** 2, 0.0))))
+    return [(0.0, 0.0)] + outer + [(w, 0.0), (w - tc, 0.0)] + inner + [(tc, 0.0)]
+
+
+def book_block_outline(w, d, tc=BOOK_COVER_T, over=BOOK_OVER, gap=0.0003, n=8):
+    """Counter-clockwise top view of the page block inside the case: a rounded back that follows the spine, a fore-edge
+    inset by `over` that bows out 0.8 mm in the middle."""
+    R, cx, cy = _spine_circle(w, d)
+    R3 = R - tc - gap
+    xl, xr = tc + gap, w - tc - gap
+    arc = []
+    for k in range(n + 1):
+        x = xl + (xr - xl) * k / n
+        arc.append((x, cy - math.sqrt(max(R3 * R3 - (x - cx) ** 2, 0.0))))
+    half = (xr - xl) / 2.0
+    bow = [(xr + (xl - xr) * k / n, -over + 0.0008 * (1.0 - ((xr + (xl - xr) * k / n - cx) / half) ** 2))
+           for k in range(n + 1)]
+    return [(xl, -over)] + arc + bow[:-1]
+
+
+# ------------------------------------------------------------------ palette roles
+NEUTRAL_LIGHT = ("text", "base", "surface", "overlay")
+NEUTRAL_DARK = ("base", "surface", "overlay", "text")
+
+
+def _lum(hexstr):
+    h = hexstr.lstrip("#")
+    lin = [(v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4)
+           for v in (int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4))]
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+
+def Palette(slots=None, colors=None):
+    """Resolves colour recipes to linear RGB. `slots` is {slot: '#hex'} (the project palette; slots it lacks come
+    from the Rose Pine Dawn defaults of the cafe kit), or pass `colors=` an existing `Colors` (a Kit's, so that the
+    card lists the slots used). `paper` is the brightest and `ink` the darkest of the neutral slots, whatever the
+    palette."""
+    self = record()
+
+    def my_rgb(attrs):
+        """attrs of a `col` expression -> (r, g, b) linear."""
+        weights, k, hue, chroma = attrs
+        w = {}
+        for s, v in weights:
+            s = self.roles.get(s, s)
+            w[s] = w.get(s, 0.0) + v
+        return tuple(self.colors.blend(k=k, hue=hue, chroma=chroma, **w)[:3])
+
+    def blend(k=1.0, hue=0.0, chroma=1.0, **w):
+        """Like `Colors.blend` (linear RGBA), with the roles `paper` and `ink` as weights."""
+        rgb = self.rgb((tuple(sorted(w.items())), float(k), float(hue), float(chroma)))
+        return (*rgb, 1.0)
+
+    def resolved():
+        return self.colors.resolved()
+
+    self.rgb = my_rgb
+    self.blend = blend
+    self.resolved = resolved
+    self.colors = colors or kit.Colors(slots)
+    p = self.colors.p
+    self.roles = {"paper": max(NEUTRAL_LIGHT, key=lambda s: _lum(p[s])),
+                  "ink": min(NEUTRAL_DARK, key=lambda s: _lum(p[s]))}
+    return self
+
+
+def _extrude(bm, pts, w0, w1, mats, to3=None, smooth=True):
+    """Prism of the counter-clockwise outline `pts` [(u, v)] from w0 to w1 along the third axis; `to3(u, v, w)` places a
+    vertex (default x, y, z = u, v, w; a right-handed mapping, so the faces stay outward). mats = material indices
+    (at w0, at w1, sides). Returns the new verts."""
+    to3 = to3 or (lambda u, v, w: (u, v, w))
+    lo = [bm.vert(to3(u, v, w0)) for u, v in pts]
+    hi = [bm.vert(to3(u, v, w1)) for u, v in pts]
+    n = len(pts)
+    mb, mt, ms = mats
+    faces = [(lo[::-1], mb), (hi, mt)] + [((lo[i], lo[(i + 1) % n], hi[(i + 1) % n], hi[i]), ms) for i in range(n)]
+    for vs, mi in faces:
+        bm.face(vs, mi, smooth)
+    return lo + hi
+
+
+def _rim(bm, width, segments=3, angle=35.0):
+    """Rounds the sharp edges of `bm`."""
+    bm.bevel(width, segments, angle=angle, clamp=True)
+    return bm
+
+
+def _lacquer(K, base, colour, rough=0.32, coat=0.35):
+    return K.simple_mat(base, colour, rough=rough, coat=coat, spec=0.5)
+
+
+def _sheet(bm, pts, mat):
+    """One single-sided polygon (a printed decal): pts in order, counter-clockwise seen from the front."""
+    return bm.face([bm.vert(p) for p in pts], mat)
+
+
+def _disc(bm, cx, cy, z, r, mat, n=20):
+    return bm.face([bm.vert((cx + r * math.cos(2 * math.pi * k / n), cy + r * math.sin(2 * math.pi * k / n), z))
+                    for k in range(n)], mat)
+
+
+# ================================================================= wall shelf
+def _spine_sheet(bm, w, d, x0, x1, z0, z1, off, mat, n=8):
+    """Printing on a book's round spine: a single-sided strip over x0..x1 (across the thickness) and z0..z1, laid `off`
+    over the curve."""
+    pts = [spine_point(w, d, x0 + (x1 - x0) * k / n, off) for k in range(n + 1)]
+    lo = [bm.vert((x, y, z0)) for x, y in pts]
+    hi = [bm.vert((x, y, z1)) for x, y in pts]
+    for k in range(n):
+        bm.face((lo[k], lo[k + 1], hi[k + 1], hi[k]), mat, True)
+
+
+def _book(bm, b, M, mi, rng):
+    """One book in its own frame (x across the spine from 0, y from the fore-edge 0 to the spine at -d, z up) moved by M:
+    the case (boards + round spine) a little taller and deeper than the page block, the page block with a bowed
+    fore-edge, bands and a label printed on the spine."""
+    w, h, d = b["w"], b["h"], b["d"]
+    tc = BOOK_COVER_T * rng.uniform(0.9, 1.25)
+    over = BOOK_OVER * rng.uniform(0.85, 1.25)
+    ci = mi[b["slot"]]
+    one = geo.Poly()
+    _extrude(one, book_case_outline(w, d, tc), 0.0, h, (ci, ci, ci))
+    _extrude(one, book_block_outline(w, d, tc, over), over, h - over, (mi["pages"],) * 3)
+    for z, key in [(h - 0.032, "gold"), (0.030, "gold"), (h - 0.044, "ink")][: b["bands"]]:
+        _spine_sheet(one, w, d, 0.0, w, z - 0.0025, z + 0.0025, 0.00025, mi[key])
+    zl = h * 0.60
+    _spine_sheet(one, w, d, w * 0.13, w * 0.87, zl - 0.024, zl + 0.024, 0.0004, mi["paper"])
+    for dz, f in ((-0.012, 0.52), (0.0, 0.42), (0.012, 0.52)):
+        _spine_sheet(one, w, d, w * (0.5 - 0.45 * f), w * (0.5 + 0.45 * f), zl + dz - 0.0018, zl + dz + 0.0018, 0.0006,
+                     mi["ink"])
+    geo.bm_append(bm, one, M)
+
+
+def _cassette(bm, cm, tp, top, mi):
+    """A cassette lying flat (spine toward -y) at tp = {x, y, yaw}, centre height `z`: shell with rounded plan corners
+    (the bevel modifier rounds its edges), a printed spine and, on the top one, the label, window and hubs."""
+    W, D, H = CASSETTE
+    z = tp["z"]
+    whole, bm = bm, geo.Poly()                                      # the cassette in its own frame, put in place below
+    _extrude(bm, rounded_rect(W / 2, D / 2, CASSETTE_CORNER), -H / 2, H / 2, (mi["case"],) * 3)
+    yf = -D / 2 - 0.0002
+    _sheet(bm, [(-0.041, yf, -H / 2 + 0.0026), (0.041, yf, -H / 2 + 0.0026), (0.041, yf, H / 2 - 0.0026),
+                (-0.041, yf, H / 2 - 0.0026)], mi["paper"])
+    yf -= 0.0001
+    _sheet(bm, [(-0.041, yf, -H / 2 + 0.0026), (-0.014, yf, -H / 2 + 0.0026), (-0.014, yf, H / 2 - 0.0026),
+                (-0.041, yf, H / 2 - 0.0026)], mi[tp["slot"]])
+    for x0, x1 in ((-0.006, 0.020), (0.026, 0.034)):
+        _sheet(bm, [(x0, yf - 0.0001, -0.0006), (x1, yf - 0.0001, -0.0006), (x1, yf - 0.0001, 0.0006),
+                    (x0, yf - 0.0001, 0.0006)], mi["ink"])
+    if top:
+        zt = H / 2 + 0.0002
+        _sheet(bm, [(-0.0385, -0.0105, zt), (0.0385, -0.0105, zt), (0.0385, 0.0275, zt), (-0.0385, 0.0275, zt)], mi["paper"])
+        zt += 0.0001
+        _sheet(bm, [(-0.0385, 0.0205, zt), (0.0385, 0.0205, zt), (0.0385, 0.0275, zt), (-0.0385, 0.0275, zt)], mi[tp["slot"]])
+        _sheet(bm, [(-0.0245, -0.0062, zt), (0.0245, -0.0062, zt), (0.0245, 0.0062, zt), (-0.0245, 0.0062, zt)], mi["case"])
+        for y in (0.0135, 0.0165):
+            _sheet(bm, [(-0.030, y, zt), (0.012, y, zt), (0.012, y + 0.0011, zt), (-0.030, y + 0.0011, zt)], mi["ink"])
+        for sx in (-1, 1):
+            _disc(bm, sx * 0.0128, 0.0, zt + 0.0001, 0.0057, mi["paper"])
+            _disc(bm, sx * 0.0128, 0.0, zt + 0.0002, 0.0036, mi["case"])
+    M = geo.translation((tp["x"], tp["y"], z)) @ geo.rotation(math.radians(tp["yaw"]), "Z")
+    geo.bm_append(whole, bm, M)
+
+
+def build_wall_shelf(name, root, slots=None):
+    K = kit.Kit(name, root, slots)
+    pal = Palette(colors=K.colors)
+    seed = int(float(K.slots.get("seed", 0)))
+    lay = shelf_layout(seed)
+    d, t = SH_D, SH_T
+
+    # ---- the board: pale lacquer with a teal front edge, plan corners r = 9 mm, edges rounded
+    top_m = _lacquer(K, "board", pal.blend(paper=.72, gold=.12, rose=.16), rough=0.42, coat=0.2)
+    edge_m = _lacquer(K, "edge", K.blend(pine=.9, foam=.1))
+    bm = geo.Poly()
+    pts = rounded_poly([(SH_W / 2, 0.0), (-SH_W / 2, 0.0), (-SH_W / 2, -d), (SH_W / 2, -d)],
+                           [0.0, 0.0, 0.009, 0.009], 5)
+    _extrude(bm, pts, -t, 0.0, (1, 0, 1))
+    kit.by_box(K.to_obj("board", _rim(bm, 0.006, 4), [top_m, edge_m]))
+
+    # ---- the books: real books, one mesh, one material per cover colour
+    used = list({b["slot"]: 1 for b in lay["books"]})
+    mats = [K.simple_mat(f"book_{s}", K.blend(**{s: .80, "overlay": .20}), rough=0.62, sheen=0.3) for s in used]
+    mats += [K.simple_mat("pages", pal.blend(paper=.85, gold=.15), rough=0.85),
+             K.simple_mat("band_gold", K.blend(gold=.9, rose=.1), rough=0.4, metal=0.5),
+             K.simple_mat("band_ink", pal.blend(ink=1.0), rough=0.6),
+             K.simple_mat("label", pal.blend(paper=.9, gold=.1), rough=0.7)]
+    mi = {s: i for i, s in enumerate(used)}
+    mi.update({"pages": len(used), "gold": len(used) + 1, "ink": len(used) + 2, "paper": len(used) + 3})
+    rng = random.Random(seed * 101 + 5)
+    bm = geo.Poly()
+    for b in lay["books"]:
+        pull = rng.choice((0.0, 0.0, 0.0, 0.004, 0.007))                # a few stand proud of the row
+        M = geo.translation((b["x"], -0.012 - pull, 0.0)) @ geo.rotation(-math.radians(b["lean_deg"]), "Y")
+        _book(bm, b, M, mi, rng)
+    kit.by_box(K.to_obj("books", _rim(bm, 0.0008, 2, angle=40.0), mats))
+
+    # ---- a stack of cassettes lying flat, spines out
+    W, D, H = CASSETTE
+    cm = [K.simple_mat("tape_case", K.blend(base=.8, overlay=.2), rough=0.25, coat=0.3),
+          K.simple_mat("tape_label", pal.blend(paper=.9, gold=.1), rough=0.7),
+          K.simple_mat("tape_ink", pal.blend(ink=1.0), rough=0.5)]
+    cm += [K.simple_mat(f"tape_{s}", K.blend(**{s: .9, "text": .1}), rough=0.4) for s in TAPE_SLOTS]
+    tmi = {"case": 0, "paper": 1, "ink": 2, **{s: 3 + i for i, s in enumerate(TAPE_SLOTS)}}
+    bm = geo.Poly()
+    for i, tp in enumerate(lay["tapes"]):
+        _cassette(bm, cm, {**tp, "z": i * H + H / 2}, i == len(lay["tapes"]) - 1, tmi)
+    kit.by_box(K.to_obj("tapes", _rim(bm, 0.0011, 3, angle=40.0), cm))
+
+    # ---- a small totem: a rounded cylinder, a ball, a cone with a soft tip
+    bm = geo.Poly()
+    ox, oy = lay["ornament_x"], -0.10
+    geo.bm_lathe(bm, [(0.0, 0.0), (0.0245, 0.0), (0.0272, 0.0020), (0.0280, 0.0050), (0.0280, 0.0200), (0.0272, 0.0235),
+                  (0.0245, 0.0258), (0.0, 0.0260)], segs=32, mat=0, center=(ox, oy, 0.0))
+    geo.bm_lathe(bm, [(0.0, 0.0260), (0.0123, 0.0275), (0.0218, 0.0345), (0.0261, 0.0485), (0.0218, 0.0625), (0.0123, 0.0695),
+                  (0.0, 0.0710)], segs=32, mat=1, center=(ox, oy, 0.0))
+    geo.bm_lathe(bm, [(0.0, 0.0705), (0.0212, 0.0705), (0.0234, 0.0716), (0.0236, 0.0735), (0.0200, 0.0830), (0.0100, 0.1010),
+                  (0.0030, 0.1140), (0.0, 0.1180)], segs=32, mat=2, center=(ox, oy, 0.0))
+    K.to_obj("ornament", bm, [K.simple_mat("orn_base", K.blend(foam=.85, text=.15), rough=0.35, coat=0.3),
+                              K.simple_mat("orn_ball", K.blend(love=.9, rose=.1), rough=0.3, coat=0.4),
+                              K.simple_mat("orn_cone", K.blend(gold=.9, rose=.1), rough=0.35, coat=0.3)])
+
+    # ---- hidden collision boxes: the board and the row of books
+    bm = geo.Poly()
+    geo.bm_box(bm, (SH_W, d, t), (0.0, -d / 2, -t / 2))
+    col_board = K.collider(K.to_obj("col_board", bm, []))
+    bx0, bx1 = lay["books_x"]
+    top_h = max(b["h"] for b in lay["books"])
+    bm = geo.Poly()
+    geo.bm_box(bm, (bx1 - bx0, 0.17, top_h), ((bx0 + bx1) / 2, -0.012 - 0.085, top_h / 2))
+    col_books = K.collider(K.to_obj("col_books", bm, []))
+
+    f0, f1 = lay["free"]
+    use = {"rest": [{"name": "top", "type": "plane", "center": [0.0, -d / 2, 0.0], "normal": [0, 0, 1], "size": [SH_W, d]},
+                    {"name": "free", "type": "plane", "center": [round((f0 + f1) / 2, 4), -d / 2, 0.0], "normal": [0, 0, 1],
+                     "size": [round(f1 - f0, 4), round(d - 0.03, 4)]}],
+           "look": [{"name": "top", "point": [0.0, -d / 2, 0.0]}]}
+    colliders = [{"type": "box", "object": col_board.name, "rnd": 0.004, "tag": name},
+                 {"type": "box", "object": col_books.name, "rnd": 0.004, "tag": name}]
+    return K.card(use=use, colliders=colliders, origin="wall_center", front="-Y",
+                  zones={"books": [round(v, 4) for v in lay["books_x"]], "tapes": [round(v, 4) for v in lay["tapes_x"]],
+                         "ornament": [round(lay["ornament_x"] - 0.03, 4), round(lay["ornament_x"] + 0.03, 4)],
+                         "free": [round(v, 4) for v in lay["free"]]})
+
+
+name = kit.name
+root = kit.root
+kit.card(build_wall_shelf(name, root, slots))

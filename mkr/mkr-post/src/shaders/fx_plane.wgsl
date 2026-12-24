@@ -66,6 +66,15 @@ fn unpack(@builtin(global_invocation_id) id: vec3<u32>) {
     fb[i] = lut[packed[framed(id.x, id.y)] & 255u];
 }
 
+// A colour times a plane over the box.
+@compute @workgroup_size(16, 16)
+fn tinted(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = here(id);
+    if (i >= 0) {
+        pic[i] = P.colour * fa[i];
+    }
+}
+
 // crop: the box of the frame's picture `src`, its .x.
 @compute @workgroup_size(16, 16)
 fn crop(@builtin(global_invocation_id) id: vec3<u32>) {
