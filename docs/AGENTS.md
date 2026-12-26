@@ -31,8 +31,8 @@ with `[project] include`. Times in `mk.toml` are clip seconds, frames are scene 
 
 Go back as often as needed: build, check and look are cheap (seconds); render and post are not. Repeat 5-8 until the checks pass and
 the sheets look right, then render a draft, post it, and render the final once the draft is approved. A person judges motion from
-a playing video, not from your sheets and not from the checks: after a fix, render the changed shot in draft with mkr (`mk render
---engine mkr --preset draft --frames A:B`: seconds; a whole 22 s show in three sizes drew in two minutes where its final took
+a playing video, not from your sheets and not from the checks: after a fix, render the changed shot in draft (`mk render
+--preset draft --frames A:B`: seconds; a whole 22 s show in three sizes drew in two minutes where its final took
 nineteen), post that, show it, and render the final only once it is approved. A render after a rebuild draws what the change
 reaches and keeps the rest (the report's `reused`), so the final after a fix is the fix's frames, not the clip's.
 

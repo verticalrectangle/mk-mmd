@@ -14,14 +14,13 @@ playbook.
 
 ```sh
 mk model new mika                          # ./mika/model.toml: [model] name, out and include = ["base:girl"]
-mk model build mika/model.toml             # PMX, textures, rig.json and a review .blend in [model] out (~40 s)
-mk look ~/mk-assets/models/mika/mika.blend --frames 1 --view=0:0,30:10,90:0,180:0 \
-    --target "(0, 0, 0.78)" --dist 3.6 --lens 70 --out /tmp/mika_look
+mk model build mika/model.toml             # PMX, textures, VRM and rig.json in [model] out (~10 s)
+mk model shoot mika/model.toml --views turn,head     # her pictures, in the folder shoot beside the PMX
 ```
 
-The fixed target frames the whole figure, shoes included, and keeps two builds at one scale for `--ab OTHER.blend`: a
-bone target (`--target "bone('head').head"`) frames each model on itself, so a change of height does not show. Without
-`--out` the frames go to `~/.cache/mk/look/<time>`; one jpg per view reads better than a `--sheet` strip.
+`mk model shoot` frames her by her own measures, so a change of height does not show. To compare two builds,
+`mk model lab mika/model.toml OTHER.pmx --parts all --out lab.png` draws them side by side at one scale, with their numbers
+in millimetres.
 
 `mk model new NAME --from rin` starts from the example instead; `--dir` and `--out` place the spec and the build. `mk model
 build base:girl --out DIR` builds a base on its own.

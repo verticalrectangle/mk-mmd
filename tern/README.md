@@ -12,13 +12,13 @@ The [Tern](https://stencil.so/tern) plugin of mk-mmd: mk's reviews and PMX model
 
 ## Install
 
-From the mk-mmd checkout (the plugin runs the `mk` of the checkout it sits in, through `uv run`):
+Install `mk` first ([how](../README.md#install)): the plugin runs the `mk` on your PATH. Then, from the mk-mmd checkout:
 
 ```sh
 tern plugin link tern/              # use it where it is; edits reload it
 ```
 
-or, with mk installed as a tool (`uv tool install` in the checkout, so `mk` is on PATH):
+or, without a checkout:
 
 ```sh
 tern plugin install github.com/verticalrectangle/mk-mmd/tern
